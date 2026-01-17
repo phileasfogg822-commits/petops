@@ -45,6 +45,26 @@ Preferred communication style: Simple, everyday language.
 
 ## Recent Changes (January 2026)
 
+### Interactive Navigation (Latest)
+- **Dashboard Clickable Elements**: All stats cards, appointments, and reminders are now clickable
+  - Stats cards navigate to relevant tabs (Patients, Calendar)
+  - Appointments navigate to patient details
+  - Reminders navigate to Patients tab
+- **Calendar Clickable Appointments**: Appointments in calendar view navigate to patient details
+
+### Medical Records Management (Latest)
+- **History Tab Enhancements**:
+  - "Add History Entry" button to create new checkup records
+  - Form with fields: Symptoms, Diagnosis, Notes (optional)
+  - Entries persist to AsyncStorage and display chronologically
+- **Prescriptions Tab with Full CRUD**:
+  - "Add Prescription" button with comprehensive form
+  - Fields: Medicine Name, Dosage, Duration, Instructions
+  - **Media Upload Support**: Attach images, videos, X-rays, and documents
+  - **Editable Table Format**: View prescriptions in table with inline editing
+  - Edit/Delete actions for each prescription
+  - Attachment badges showing file types
+
 ### Patient Detail Screen Enhancements
 - **Editable Patient Data**: All patient information is now editable directly from the detail screen
   - Pet details: name, breed, age, species, gender
@@ -61,9 +81,9 @@ Preferred communication style: Simple, everyday language.
   - Currently uses mock data, ready for API integration
 
 ### App Features Summary
-1. **Dashboard**: Stats overview, quick actions, today's appointments, reminders
+1. **Dashboard**: Stats overview (clickable), quick actions, today's appointments (clickable), reminders (clickable)
 2. **Patients**: Searchable list, add new patients, detailed patient profiles
-3. **Calendar**: Week view, appointment scheduling, day selection
+3. **Calendar**: Week view, appointment scheduling (clickable appointments), day selection
 4. **AI Chat**: Conversational AI assistant with suggested prompts
 5. **Profile**: Doctor profile with editable information
 6. **Reports**: Analytics with pie charts, bar charts, lead distribution
