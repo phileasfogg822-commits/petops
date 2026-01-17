@@ -8,6 +8,7 @@ import DashboardStackNavigator from "@/navigation/DashboardStackNavigator";
 import PatientsStackNavigator from "@/navigation/PatientsStackNavigator";
 import CalendarStackNavigator from "@/navigation/CalendarStackNavigator";
 import ChatStackNavigator from "@/navigation/ChatStackNavigator";
+import ReportsStackNavigator from "@/navigation/ReportsStackNavigator";
 import ProfileStackNavigator from "@/navigation/ProfileStackNavigator";
 import { useTheme } from "@/hooks/useTheme";
 
@@ -16,6 +17,7 @@ export type MainTabParamList = {
   PatientsTab: undefined;
   CalendarTab: undefined;
   ChatTab: undefined;
+  ReportsTab: undefined;
   ProfileTab: undefined;
 };
 
@@ -88,6 +90,16 @@ export default function MainTabNavigator() {
           title: "Chats",
           tabBarIcon: ({ color, size }) => (
             <Feather name="message-circle" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tab.Screen
+        name="ReportsTab"
+        component={ReportsStackNavigator}
+        options={{
+          title: "Reports",
+          tabBarIcon: ({ color, size }) => (
+            <Feather name="bar-chart-2" size={size} color={color} />
           ),
         }}
       />
