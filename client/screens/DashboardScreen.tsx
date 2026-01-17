@@ -97,18 +97,42 @@ export default function DashboardScreen() {
           <View style={styles.statsContainer}>
             <View style={styles.statsRow}>
               <View style={styles.statHalf}>
-                <StatCard title="Total Patients" value={pets.length} icon="heart" color="primary" />
+                <StatCard 
+                  title="Total Patients" 
+                  value={pets.length} 
+                  icon="heart" 
+                  color="primary" 
+                  onPress={() => navigation.navigate("PatientsTab")}
+                />
               </View>
               <View style={styles.statHalf}>
-                <StatCard title="Today's Appointments" value={todayAppointments.length} icon="calendar" color="success" />
+                <StatCard 
+                  title="Today's Appointments" 
+                  value={todayAppointments.length} 
+                  icon="calendar" 
+                  color="success" 
+                  onPress={() => navigation.navigate("CalendarTab")}
+                />
               </View>
             </View>
             <View style={styles.statsRow}>
               <View style={styles.statHalf}>
-                <StatCard title="Open Reminders" value={upcomingReminders.length} icon="bell" color="warning" />
+                <StatCard 
+                  title="Open Reminders" 
+                  value={upcomingReminders.length} 
+                  icon="bell" 
+                  color="warning" 
+                  onPress={() => navigation.navigate("PatientsTab")}
+                />
               </View>
               <View style={styles.statHalf}>
-                <StatCard title="This Week" value={appointments.length} icon="activity" color="danger" />
+                <StatCard 
+                  title="This Week" 
+                  value={appointments.length} 
+                  icon="activity" 
+                  color="danger" 
+                  onPress={() => navigation.navigate("CalendarTab")}
+                />
               </View>
             </View>
           </View>
@@ -180,7 +204,11 @@ export default function DashboardScreen() {
             </View>
             {todayAppointments.length > 0 ? (
               todayAppointments.map((apt) => (
-                <AppointmentCard key={apt.id} appointment={apt} />
+                <AppointmentCard 
+                  key={apt.id} 
+                  appointment={apt} 
+                  onPress={() => navigation.navigate("CalendarTab")}
+                />
               ))
             ) : (
               <View style={[styles.emptyCard, { backgroundColor: theme.backgroundDefault }]}>
@@ -201,7 +229,15 @@ export default function DashboardScreen() {
             </View>
             {upcomingReminders.length > 0 ? (
               upcomingReminders.map((reminder) => (
-                <ReminderCard key={reminder.id} reminder={reminder} />
+                <ReminderCard 
+                  key={reminder.id} 
+                  reminder={reminder} 
+                  onPress={() => {
+                    if (reminder.petId) {
+                      navigation.navigate("PatientsTab");
+                    }
+                  }}
+                />
               ))
             ) : (
               <View style={[styles.emptyCard, { backgroundColor: theme.backgroundDefault }]}>

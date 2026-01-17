@@ -1,6 +1,7 @@
 import React from "react";
-import { View, StyleSheet } from "react-native";
+import { View, StyleSheet, Pressable } from "react-native";
 import { Feather } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
 
 import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
@@ -11,9 +12,10 @@ interface StatCardProps {
   value: string | number;
   icon: keyof typeof Feather.glyphMap;
   color: "primary" | "success" | "warning" | "danger";
+  onPress?: () => void;
 }
 
-export function StatCard({ title, value, icon, color }: StatCardProps) {
+export function StatCard({ title, value, icon, color, onPress }: StatCardProps) {
   const { theme } = useTheme();
 
   const colorMap = {
@@ -25,8 +27,19 @@ export function StatCard({ title, value, icon, color }: StatCardProps) {
 
   const colors = colorMap[color];
 
+  const handlePress = () => {
+    if (onPress) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      onPress();
+    }
+  };
+
   return (
-    <View style={[styles.card, { backgroundColor: theme.backgroundDefault }]}>
+    <Pressable 
+      onPress={handlePress} 
+      style={[styles.card, { backgroundColor: theme.backgroundDefault }]}
+      disabled={!onPress}
+    >
       <View style={styles.content}>
         <ThemedText type="small" style={{ color: theme.textSecondary }}>
           {title}
@@ -38,7 +51,7 @@ export function StatCard({ title, value, icon, color }: StatCardProps) {
       <View style={[styles.iconContainer, { backgroundColor: colors.bg }]}>
         <Feather name={icon} size={24} color={colors.icon} />
       </View>
-    </View>
+    </Pressable>
   );
 }
 

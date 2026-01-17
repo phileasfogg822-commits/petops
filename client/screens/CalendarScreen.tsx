@@ -193,7 +193,14 @@ export default function CalendarScreen() {
             </View>
             {filteredAppointments.length > 0 ? (
               filteredAppointments.map((apt) => (
-                <AppointmentCard key={apt.id} appointment={apt} />
+                <AppointmentCard 
+                  key={apt.id} 
+                  appointment={apt} 
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    navigation.navigate("PatientsTab");
+                  }}
+                />
               ))
             ) : (
               <EmptyState

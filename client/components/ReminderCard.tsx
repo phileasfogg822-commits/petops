@@ -11,9 +11,10 @@ import type { Reminder } from "@/types";
 interface ReminderCardProps {
   reminder: Reminder;
   onToggle?: () => void;
+  onPress?: () => void;
 }
 
-export function ReminderCard({ reminder, onToggle }: ReminderCardProps) {
+export function ReminderCard({ reminder, onToggle, onPress }: ReminderCardProps) {
   const { theme } = useTheme();
 
   const getTypeIcon = (): keyof typeof Feather.glyphMap => {
@@ -47,6 +48,13 @@ export function ReminderCard({ reminder, onToggle }: ReminderCardProps) {
     onToggle?.();
   };
 
+  const handlePress = () => {
+    if (onPress) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      onPress();
+    }
+  };
+
   const typeColor = getTypeColor();
 
   const formatDate = (dateStr: string) => {
@@ -65,7 +73,11 @@ export function ReminderCard({ reminder, onToggle }: ReminderCardProps) {
   };
 
   return (
-    <View style={[styles.card, { backgroundColor: theme.backgroundDefault }]}>
+    <Pressable 
+      onPress={handlePress}
+      style={[styles.card, { backgroundColor: theme.backgroundDefault }]}
+      disabled={!onPress}
+    >
       <View style={[styles.iconContainer, { backgroundColor: typeColor.bg }]}>
         <Feather name={getTypeIcon()} size={20} color={typeColor.icon} />
       </View>
@@ -92,7 +104,7 @@ export function ReminderCard({ reminder, onToggle }: ReminderCardProps) {
       >
         {reminder.completed ? <Feather name="check" size={14} color="#FFFFFF" /> : null}
       </Pressable>
-    </View>
+    </Pressable>
   );
 }
 
