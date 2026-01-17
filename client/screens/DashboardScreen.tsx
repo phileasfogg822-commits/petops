@@ -117,7 +117,7 @@ export default function DashboardScreen() {
       case "quickActions":
         return (
           <View style={styles.sectionContainer}>
-            <ThemedText type="h4" style={styles.sectionTitle}>
+            <ThemedText type="body" style={[styles.sectionTitle, { fontWeight: "600" }]}>
               Quick Actions
             </ThemedText>
             <View style={styles.quickActionsRow}>
@@ -126,9 +126,9 @@ export default function DashboardScreen() {
                 onPress={() => handleQuickAction("AIChat")}
               >
                 <View style={[styles.quickActionIcon, { backgroundColor: theme.primary }]}>
-                  <Feather name="message-circle" size={24} color="#FFFFFF" />
+                  <Feather name="message-circle" size={18} color="#FFFFFF" />
                 </View>
-                <ThemedText type="small" style={{ fontWeight: "500" }}>
+                <ThemedText type="small" style={{ fontWeight: "500", fontSize: 11 }}>
                   AI Chat
                 </ThemedText>
               </Pressable>
@@ -137,9 +137,9 @@ export default function DashboardScreen() {
                 onPress={() => handleQuickAction("Patients")}
               >
                 <View style={[styles.quickActionIcon, { backgroundColor: theme.success }]}>
-                  <Feather name="plus" size={24} color="#FFFFFF" />
+                  <Feather name="plus" size={18} color="#FFFFFF" />
                 </View>
-                <ThemedText type="small" style={{ fontWeight: "500" }}>
+                <ThemedText type="small" style={{ fontWeight: "500", fontSize: 11 }}>
                   New Patient
                 </ThemedText>
               </Pressable>
@@ -148,10 +148,21 @@ export default function DashboardScreen() {
                 onPress={() => handleQuickAction("Calendar")}
               >
                 <View style={[styles.quickActionIcon, { backgroundColor: theme.warning }]}>
-                  <Feather name="calendar" size={24} color="#FFFFFF" />
+                  <Feather name="calendar" size={18} color="#FFFFFF" />
                 </View>
-                <ThemedText type="small" style={{ fontWeight: "500" }}>
+                <ThemedText type="small" style={{ fontWeight: "500", fontSize: 11 }}>
                   Schedule
+                </ThemedText>
+              </Pressable>
+              <Pressable
+                style={[styles.quickAction, { backgroundColor: theme.dangerLight }]}
+                onPress={() => navigation.navigate("ReportsTab")}
+              >
+                <View style={[styles.quickActionIcon, { backgroundColor: theme.danger }]}>
+                  <Feather name="bar-chart-2" size={18} color="#FFFFFF" />
+                </View>
+                <ThemedText type="small" style={{ fontWeight: "500", fontSize: 11 }}>
+                  Reports
                 </ThemedText>
               </Pressable>
             </View>
@@ -259,17 +270,17 @@ const styles = StyleSheet.create({
   quickAction: {
     flex: 1,
     alignItems: "center",
-    paddingVertical: Spacing.lg,
-    borderRadius: BorderRadius.lg,
-    marginHorizontal: Spacing.xs,
+    paddingVertical: Spacing.md,
+    borderRadius: BorderRadius.md,
+    marginHorizontal: 3,
   },
   quickActionIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: BorderRadius.md,
+    width: 36,
+    height: 36,
+    borderRadius: BorderRadius.sm,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: Spacing.sm,
+    marginBottom: Spacing.xs,
   },
   emptyCard: {
     alignItems: "center",

@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from "react";
-import { View, ScrollView, StyleSheet, Image, Pressable, TextInput, Alert } from "react-native";
+import { View, ScrollView, StyleSheet, Image, Pressable, TextInput, Alert, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useRoute, useNavigation } from "@react-navigation/native";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import * as ImagePicker from "expo-image-picker";
 
 import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
@@ -94,6 +95,8 @@ export default function PetDetailScreen() {
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [replyText, setReplyText] = useState<{ [key: string]: string }>({});
+  const [petImageUri, setPetImageUri] = useState<string | null>(null);
 
   useEffect(() => {
     loadData();
@@ -149,10 +152,47 @@ export default function PetDetailScreen() {
   };
 
   const getSpeciesImage = () => {
+    if (petImageUri) {
+      return { uri: petImageUri };
+    }
+    if (pet?.photoUrl) {
+      return { uri: pet.photoUrl };
+    }
     if (pet?.species === "dog") {
       return require("../../assets/images/pet-dog.png");
     }
     return require("../../assets/images/pet-cat.png");
+  };
+
+  const handlePickImage = async () => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== "granted") {
+      Alert.alert("Permission needed", "Please grant camera roll permissions to change the photo.");
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.8,
+    });
+
+    if (!result.canceled && result.assets[0]) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      setPetImageUri(result.assets[0].uri);
+      if (editedPet) {
+        setEditedPet({ ...editedPet, photoUrl: result.assets[0].uri });
+      }
+    }
+  };
+
+  const handleSendMessage = (convId: string) => {
+    const message = replyText[convId];
+    if (!message?.trim()) return;
+    
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setReplyText({ ...replyText, [convId]: "" });
   };
 
   const getCategoryColor = (category: string) => {
@@ -516,6 +556,22 @@ export default function PetDetailScreen() {
                         </ThemedText>
                       </View>
                     </View>
+
+                    <View style={styles.replySection}>
+                      <TextInput
+                        style={[styles.replyInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                        placeholder="Send a message to client..."
+                        placeholderTextColor={theme.textSecondary}
+                        value={replyText[conv.id] || ""}
+                        onChangeText={(text) => setReplyText({ ...replyText, [conv.id]: text })}
+                      />
+                      <Pressable
+                        style={[styles.sendButton, { backgroundColor: theme.primary }]}
+                        onPress={() => handleSendMessage(conv.id)}
+                      >
+                        <Feather name="send" size={16} color="#FFFFFF" />
+                      </Pressable>
+                    </View>
                   </View>
                 );
               })
@@ -543,7 +599,12 @@ export default function PetDetailScreen() {
       showsVerticalScrollIndicator={false}
     >
       <View style={styles.header}>
-        <Image source={getSpeciesImage()} style={styles.petImage} />
+        <Pressable onPress={handlePickImage} style={styles.imageContainer}>
+          <Image source={getSpeciesImage()} style={styles.petImage} />
+          <View style={[styles.editImageBadge, { backgroundColor: theme.primary }]}>
+            <Feather name="camera" size={12} color="#FFFFFF" />
+          </View>
+        </Pressable>
         <View style={styles.headerInfo}>
           <View style={styles.headerRow}>
             <ThemedText type="h3">{pet.name}</ThemedText>
@@ -613,11 +674,24 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     marginBottom: Spacing["2xl"],
   },
+  imageContainer: {
+    position: "relative",
+    marginRight: Spacing.lg,
+  },
   petImage: {
     width: 100,
     height: 100,
     borderRadius: BorderRadius.lg,
-    marginRight: Spacing.lg,
+  },
+  editImageBadge: {
+    position: "absolute",
+    bottom: 0,
+    right: 0,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
   },
   headerInfo: {
     flex: 1,
@@ -834,5 +908,25 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     padding: Spacing["4xl"],
     borderRadius: BorderRadius.lg,
+  },
+  replySection: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: Spacing.md,
+  },
+  replyInput: {
+    flex: 1,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    fontSize: 14,
+  },
+  sendButton: {
+    width: 40,
+    height: 40,
+    borderRadius: BorderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: Spacing.sm,
   },
 });
