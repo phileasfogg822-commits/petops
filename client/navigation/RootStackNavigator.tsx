@@ -1,12 +1,19 @@
 import React from "react";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+
 import MainTabNavigator from "@/navigation/MainTabNavigator";
-import ModalScreen from "@/screens/ModalScreen";
+import PetDetailScreen from "@/screens/PetDetailScreen";
+import AddPetScreen from "@/screens/AddPetScreen";
+import AddAppointmentScreen from "@/screens/AddAppointmentScreen";
+import ReportsScreen from "@/screens/ReportsScreen";
 import { useScreenOptions } from "@/hooks/useScreenOptions";
 
 export type RootStackParamList = {
   Main: undefined;
-  Modal: undefined;
+  PetDetail: { petId: string };
+  AddPet: undefined;
+  AddAppointment: { date?: string };
+  Reports: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -22,11 +29,33 @@ export default function RootStackNavigator() {
         options={{ headerShown: false }}
       />
       <Stack.Screen
-        name="Modal"
-        component={ModalScreen}
+        name="PetDetail"
+        component={PetDetailScreen}
         options={{
+          headerTitle: "Patient Details",
+        }}
+      />
+      <Stack.Screen
+        name="AddPet"
+        component={AddPetScreen}
+        options={{
+          headerTitle: "Add Patient",
           presentation: "modal",
-          headerTitle: "Modal",
+        }}
+      />
+      <Stack.Screen
+        name="AddAppointment"
+        component={AddAppointmentScreen}
+        options={{
+          headerTitle: "New Appointment",
+          presentation: "modal",
+        }}
+      />
+      <Stack.Screen
+        name="Reports"
+        component={ReportsScreen}
+        options={{
+          headerTitle: "Reports & Analytics",
         }}
       />
     </Stack.Navigator>

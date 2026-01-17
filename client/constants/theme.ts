@@ -1,30 +1,64 @@
 import { Platform } from "react-native";
 
-const tintColorLight = "#007AFF";
-const tintColorDark = "#0A84FF";
+const tintColorLight = "#2563EB";
+const tintColorDark = "#3B82F6";
 
 export const Colors = {
   light: {
     text: "#11181C",
+    textSecondary: "#687076",
     buttonText: "#FFFFFF",
     tabIconDefault: "#687076",
     tabIconSelected: tintColorLight,
-    link: "#007AFF",
-    backgroundRoot: "#FFFFFF", // Elevation 0
-    backgroundDefault: "#F2F2F2", // Elevation 1
-    backgroundSecondary: "#E6E6E6", // Elevation 2
-    backgroundTertiary: "#D9D9D9", // Elevation 3
+    link: "#2563EB",
+    backgroundRoot: "#FFFFFF",
+    backgroundDefault: "#F8FAFC",
+    backgroundSecondary: "#F1F5F9",
+    backgroundTertiary: "#E2E8F0",
+    primary: "#2563EB",
+    primaryLight: "#DBEAFE",
+    success: "#22C55E",
+    successLight: "#DCFCE7",
+    warning: "#F97316",
+    warningLight: "#FFEDD5",
+    danger: "#EF4444",
+    dangerLight: "#FEE2E2",
+    border: "#E2E8F0",
+    cardBorder: "#E2E8F0",
+    hotLead: "#EF4444",
+    hotLeadBg: "#FEE2E2",
+    warmLead: "#F97316",
+    warmLeadBg: "#FFEDD5",
+    coldLead: "#2563EB",
+    coldLeadBg: "#DBEAFE",
   },
   dark: {
     text: "#ECEDEE",
+    textSecondary: "#9BA1A6",
     buttonText: "#FFFFFF",
     tabIconDefault: "#9BA1A6",
     tabIconSelected: tintColorDark,
-    link: "#0A84FF",
-    backgroundRoot: "#1F2123", // Elevation 0
-    backgroundDefault: "#2A2C2E", // Elevation 1
-    backgroundSecondary: "#353739", // Elevation 2
-    backgroundTertiary: "#404244", // Elevation 3
+    link: "#3B82F6",
+    backgroundRoot: "#0F172A",
+    backgroundDefault: "#1E293B",
+    backgroundSecondary: "#334155",
+    backgroundTertiary: "#475569",
+    primary: "#3B82F6",
+    primaryLight: "#1E3A5F",
+    success: "#22C55E",
+    successLight: "#14532D",
+    warning: "#F97316",
+    warningLight: "#7C2D12",
+    danger: "#EF4444",
+    dangerLight: "#7F1D1D",
+    border: "#334155",
+    cardBorder: "#334155",
+    hotLead: "#F87171",
+    hotLeadBg: "#7F1D1D",
+    warmLead: "#FB923C",
+    warmLeadBg: "#7C2D12",
+    coldLead: "#60A5FA",
+    coldLeadBg: "#1E3A5F",
   },
 };
 
@@ -89,17 +123,18 @@ export const Typography = {
     lineHeight: 24,
     fontWeight: "400" as const,
   },
+  caption: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: "500" as const,
+  },
 };
 
 export const Fonts = Platform.select({
   ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
     sans: "system-ui",
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
     serif: "ui-serif",
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
     rounded: "ui-rounded",
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
     mono: "ui-monospace",
   },
   default: {
