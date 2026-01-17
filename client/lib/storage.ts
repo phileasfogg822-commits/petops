@@ -145,6 +145,13 @@ export const storage = {
     }
   },
 
+  async setCheckups(petId: string, checkups: Checkup[]): Promise<void> {
+    const data = await AsyncStorage.getItem(STORAGE_KEYS.CHECKUPS);
+    const allCheckups: Checkup[] = data ? JSON.parse(data) : [];
+    const otherCheckups = allCheckups.filter((c) => c.petId !== petId);
+    await AsyncStorage.setItem(STORAGE_KEYS.CHECKUPS, JSON.stringify([...otherCheckups, ...checkups]));
+  },
+
   async addCheckup(checkup: Checkup): Promise<void> {
     const data = await AsyncStorage.getItem(STORAGE_KEYS.CHECKUPS);
     const checkups: Checkup[] = data ? JSON.parse(data) : [];
@@ -160,6 +167,13 @@ export const storage = {
     } catch {
       return [];
     }
+  },
+
+  async setPrescriptions(petId: string, prescriptions: Prescription[]): Promise<void> {
+    const data = await AsyncStorage.getItem(STORAGE_KEYS.PRESCRIPTIONS);
+    const allPrescriptions: Prescription[] = data ? JSON.parse(data) : [];
+    const otherPrescriptions = allPrescriptions.filter((p) => p.petId !== petId);
+    await AsyncStorage.setItem(STORAGE_KEYS.PRESCRIPTIONS, JSON.stringify([...otherPrescriptions, ...prescriptions]));
   },
 
   async addPrescription(prescription: Prescription): Promise<void> {

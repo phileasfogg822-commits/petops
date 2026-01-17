@@ -1,18 +1,19 @@
 import React, { useState, useEffect } from "react";
-import { View, ScrollView, StyleSheet, Image, Pressable, TextInput, Alert, Platform } from "react-native";
+import { View, ScrollView, StyleSheet, Image, Pressable, TextInput, Alert, Platform, Modal } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useRoute, useNavigation } from "@react-navigation/native";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
 
 import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import type { Pet, Checkup, Prescription, Reminder, Conversation } from "@/types";
+import type { Pet, Checkup, Prescription, Reminder, Conversation, PrescriptionAttachment } from "@/types";
 
 type TabType = "overview" | "history" | "prescriptions" | "reminders" | "conversations";
 
@@ -97,6 +98,16 @@ export default function PetDetailScreen() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [replyText, setReplyText] = useState<{ [key: string]: string }>({});
   const [petImageUri, setPetImageUri] = useState<string | null>(null);
+  
+  const [showAddHistory, setShowAddHistory] = useState(false);
+  const [newCheckup, setNewCheckup] = useState({ symptoms: "", diagnosis: "", notes: "" });
+  
+  const [showAddRx, setShowAddRx] = useState(false);
+  const [newRx, setNewRx] = useState({ medicine: "", dosage: "", duration: "", instructions: "" });
+  const [rxAttachments, setRxAttachments] = useState<PrescriptionAttachment[]>([]);
+  
+  const [editingRxId, setEditingRxId] = useState<string | null>(null);
+  const [editedRx, setEditedRx] = useState<Prescription | null>(null);
 
   useEffect(() => {
     loadData();
@@ -193,6 +204,157 @@ export default function PetDetailScreen() {
     
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setReplyText({ ...replyText, [convId]: "" });
+  };
+
+  const handleAddCheckup = async () => {
+    if (!newCheckup.symptoms.trim() || !newCheckup.diagnosis.trim()) {
+      Alert.alert("Required", "Please fill in symptoms and diagnosis");
+      return;
+    }
+    
+    const checkup: Checkup = {
+      id: `checkup_${Date.now()}`,
+      petId,
+      date: new Date().toISOString().split("T")[0],
+      symptoms: newCheckup.symptoms,
+      diagnosis: newCheckup.diagnosis,
+      notes: newCheckup.notes,
+      doctorId: "dr_001",
+    };
+    
+    const updatedCheckups = [...checkups, checkup];
+    setCheckups(updatedCheckups);
+    await storage.setCheckups(petId, updatedCheckups);
+    
+    setNewCheckup({ symptoms: "", diagnosis: "", notes: "" });
+    setShowAddHistory(false);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
+  const handleAddRx = async () => {
+    if (!newRx.medicine.trim() || !newRx.dosage.trim()) {
+      Alert.alert("Required", "Please fill in medicine name and dosage");
+      return;
+    }
+    
+    const prescription: Prescription = {
+      id: `rx_${Date.now()}`,
+      petId,
+      medicine: newRx.medicine,
+      dosage: newRx.dosage,
+      duration: newRx.duration,
+      instructions: newRx.instructions,
+      date: new Date().toISOString().split("T")[0],
+      attachments: rxAttachments,
+    };
+    
+    const updatedPrescriptions = [...prescriptions, prescription];
+    setPrescriptions(updatedPrescriptions);
+    await storage.setPrescriptions(petId, updatedPrescriptions);
+    
+    setNewRx({ medicine: "", dosage: "", duration: "", instructions: "" });
+    setRxAttachments([]);
+    setShowAddRx(false);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
+  const handlePickRxImage = async () => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== "granted") {
+      Alert.alert("Permission needed", "Please grant camera roll permissions.");
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      allowsEditing: false,
+      quality: 0.8,
+    });
+
+    if (!result.canceled && result.assets[0]) {
+      const asset = result.assets[0];
+      const isVideo = asset.type === "video";
+      const attachment: PrescriptionAttachment = {
+        id: `attach_${Date.now()}`,
+        type: isVideo ? "video" : "image",
+        uri: asset.uri,
+        name: asset.fileName || (isVideo ? "video.mp4" : "image.jpg"),
+      };
+      setRxAttachments([...rxAttachments, attachment]);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+  };
+
+  const handlePickRxDocument = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["application/pdf", "image/*"],
+        copyToCacheDirectory: true,
+      });
+
+      if (!result.canceled && result.assets[0]) {
+        const asset = result.assets[0];
+        const isXray = asset.name?.toLowerCase().includes("xray") || asset.name?.toLowerCase().includes("x-ray");
+        const attachment: PrescriptionAttachment = {
+          id: `attach_${Date.now()}`,
+          type: isXray ? "xray" : "document",
+          uri: asset.uri,
+          name: asset.name || "document.pdf",
+        };
+        setRxAttachments([...rxAttachments, attachment]);
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+    } catch (err) {
+      console.log("Document picker error:", err);
+    }
+  };
+
+  const handleRemoveAttachment = (id: string) => {
+    setRxAttachments(rxAttachments.filter(a => a.id !== id));
+  };
+
+  const handleEditRx = (rx: Prescription) => {
+    setEditingRxId(rx.id);
+    setEditedRx({ ...rx });
+  };
+
+  const handleSaveRx = async () => {
+    if (!editedRx) return;
+    
+    const updatedPrescriptions = prescriptions.map(rx => 
+      rx.id === editedRx.id ? editedRx : rx
+    );
+    setPrescriptions(updatedPrescriptions);
+    await storage.setPrescriptions(petId, updatedPrescriptions);
+    
+    setEditingRxId(null);
+    setEditedRx(null);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
+  const handleDeleteRx = async (id: string) => {
+    Alert.alert("Delete Prescription", "Are you sure you want to delete this prescription?", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: async () => {
+          const updatedPrescriptions = prescriptions.filter(rx => rx.id !== id);
+          setPrescriptions(updatedPrescriptions);
+          await storage.setPrescriptions(petId, updatedPrescriptions);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        },
+      },
+    ]);
+  };
+
+  const getAttachmentIcon = (type: string): keyof typeof Feather.glyphMap => {
+    switch (type) {
+      case "video": return "video";
+      case "xray": return "image";
+      case "document": return "file-text";
+      default: return "image";
+    }
   };
 
   const getCategoryColor = (category: string) => {
@@ -393,6 +555,63 @@ export default function PetDetailScreen() {
       case "history":
         return (
           <View style={styles.tabContent}>
+            <Pressable 
+              style={[styles.addButton, { backgroundColor: theme.primary }]}
+              onPress={() => setShowAddHistory(true)}
+            >
+              <Feather name="plus" size={18} color="#FFFFFF" />
+              <ThemedText type="body" style={{ color: "#FFFFFF", marginLeft: Spacing.sm }}>
+                Add History Entry
+              </ThemedText>
+            </Pressable>
+            
+            {showAddHistory ? (
+              <View style={[styles.addFormCard, { backgroundColor: theme.backgroundDefault }]}>
+                <ThemedText type="body" style={styles.formTitle}>New History Entry</ThemedText>
+                <TextInput
+                  style={[styles.formInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                  placeholder="Symptoms"
+                  placeholderTextColor={theme.textSecondary}
+                  value={newCheckup.symptoms}
+                  onChangeText={(text) => setNewCheckup({ ...newCheckup, symptoms: text })}
+                  multiline
+                />
+                <TextInput
+                  style={[styles.formInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                  placeholder="Diagnosis"
+                  placeholderTextColor={theme.textSecondary}
+                  value={newCheckup.diagnosis}
+                  onChangeText={(text) => setNewCheckup({ ...newCheckup, diagnosis: text })}
+                  multiline
+                />
+                <TextInput
+                  style={[styles.formInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                  placeholder="Notes (optional)"
+                  placeholderTextColor={theme.textSecondary}
+                  value={newCheckup.notes}
+                  onChangeText={(text) => setNewCheckup({ ...newCheckup, notes: text })}
+                  multiline
+                />
+                <View style={styles.formButtons}>
+                  <Pressable 
+                    style={[styles.formButton, { backgroundColor: theme.primary }]}
+                    onPress={handleAddCheckup}
+                  >
+                    <ThemedText type="body" style={{ color: "#FFFFFF" }}>Save</ThemedText>
+                  </Pressable>
+                  <Pressable 
+                    style={[styles.formButton, { backgroundColor: theme.backgroundSecondary }]}
+                    onPress={() => {
+                      setShowAddHistory(false);
+                      setNewCheckup({ symptoms: "", diagnosis: "", notes: "" });
+                    }}
+                  >
+                    <ThemedText type="body">Cancel</ThemedText>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+            
             {checkups.length > 0 ? (
               checkups.map((checkup) => (
                 <View
@@ -410,47 +629,252 @@ export default function PetDetailScreen() {
                   <ThemedText type="body" style={{ marginTop: Spacing.sm }}>
                     Diagnosis: {checkup.diagnosis}
                   </ThemedText>
+                  {checkup.notes ? (
+                    <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>
+                      Notes: {checkup.notes}
+                    </ThemedText>
+                  ) : null}
                 </View>
               ))
-            ) : (
+            ) : !showAddHistory ? (
               <View style={[styles.emptyTab, { backgroundColor: theme.backgroundDefault }]}>
                 <Feather name="clock" size={48} color={theme.textSecondary} />
                 <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.lg }}>
                   No checkup history yet
                 </ThemedText>
               </View>
-            )}
+            ) : null}
           </View>
         );
 
       case "prescriptions":
         return (
           <View style={styles.tabContent}>
-            {prescriptions.length > 0 ? (
-              prescriptions.map((rx) => (
-                <View
-                  key={rx.id}
-                  style={[styles.rxCard, { backgroundColor: theme.backgroundDefault }]}
-                >
-                  <ThemedText type="body" style={styles.rxName}>
-                    {rx.medicine}
+            <Pressable 
+              style={[styles.addButton, { backgroundColor: theme.primary }]}
+              onPress={() => setShowAddRx(true)}
+            >
+              <Feather name="plus" size={18} color="#FFFFFF" />
+              <ThemedText type="body" style={{ color: "#FFFFFF", marginLeft: Spacing.sm }}>
+                Add Prescription
+              </ThemedText>
+            </Pressable>
+            
+            {showAddRx ? (
+              <View style={[styles.addFormCard, { backgroundColor: theme.backgroundDefault }]}>
+                <ThemedText type="body" style={styles.formTitle}>New Prescription</ThemedText>
+                <TextInput
+                  style={[styles.formInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                  placeholder="Medicine Name"
+                  placeholderTextColor={theme.textSecondary}
+                  value={newRx.medicine}
+                  onChangeText={(text) => setNewRx({ ...newRx, medicine: text })}
+                />
+                <TextInput
+                  style={[styles.formInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                  placeholder="Dosage (e.g., 10mg twice daily)"
+                  placeholderTextColor={theme.textSecondary}
+                  value={newRx.dosage}
+                  onChangeText={(text) => setNewRx({ ...newRx, dosage: text })}
+                />
+                <TextInput
+                  style={[styles.formInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                  placeholder="Duration (e.g., 7 days)"
+                  placeholderTextColor={theme.textSecondary}
+                  value={newRx.duration}
+                  onChangeText={(text) => setNewRx({ ...newRx, duration: text })}
+                />
+                <TextInput
+                  style={[styles.formInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                  placeholder="Instructions"
+                  placeholderTextColor={theme.textSecondary}
+                  value={newRx.instructions}
+                  onChangeText={(text) => setNewRx({ ...newRx, instructions: text })}
+                  multiline
+                />
+                
+                <View style={styles.attachmentSection}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm }}>
+                    Attachments (Images, Videos, X-rays)
                   </ThemedText>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
-                    {rx.dosage} - {rx.duration}
-                  </ThemedText>
-                  <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>
-                    {rx.instructions}
-                  </ThemedText>
+                  <View style={styles.attachmentButtons}>
+                    <Pressable 
+                      style={[styles.attachButton, { backgroundColor: theme.primaryLight }]}
+                      onPress={handlePickRxImage}
+                    >
+                      <Feather name="image" size={16} color={theme.primary} />
+                      <ThemedText type="small" style={{ color: theme.primary, marginLeft: 4 }}>Photo/Video</ThemedText>
+                    </Pressable>
+                    <Pressable 
+                      style={[styles.attachButton, { backgroundColor: theme.warningLight }]}
+                      onPress={handlePickRxDocument}
+                    >
+                      <Feather name="file" size={16} color={theme.warning} />
+                      <ThemedText type="small" style={{ color: theme.warning, marginLeft: 4 }}>X-ray/Doc</ThemedText>
+                    </Pressable>
+                  </View>
+                  
+                  {rxAttachments.length > 0 ? (
+                    <View style={styles.attachmentsList}>
+                      {rxAttachments.map((attach) => (
+                        <View key={attach.id} style={[styles.attachmentItem, { backgroundColor: theme.backgroundSecondary }]}>
+                          <Feather name={getAttachmentIcon(attach.type)} size={16} color={theme.text} />
+                          <ThemedText type="small" style={{ flex: 1, marginLeft: Spacing.sm }} numberOfLines={1}>
+                            {attach.name}
+                          </ThemedText>
+                          <Pressable onPress={() => handleRemoveAttachment(attach.id)}>
+                            <Feather name="x" size={16} color={theme.danger} />
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
                 </View>
-              ))
-            ) : (
+                
+                <View style={styles.formButtons}>
+                  <Pressable 
+                    style={[styles.formButton, { backgroundColor: theme.primary }]}
+                    onPress={handleAddRx}
+                  >
+                    <ThemedText type="body" style={{ color: "#FFFFFF" }}>Save</ThemedText>
+                  </Pressable>
+                  <Pressable 
+                    style={[styles.formButton, { backgroundColor: theme.backgroundSecondary }]}
+                    onPress={() => {
+                      setShowAddRx(false);
+                      setNewRx({ medicine: "", dosage: "", duration: "", instructions: "" });
+                      setRxAttachments([]);
+                    }}
+                  >
+                    <ThemedText type="body">Cancel</ThemedText>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+            
+            {prescriptions.length > 0 ? (
+              <View style={[styles.rxTable, { backgroundColor: theme.backgroundDefault }]}>
+                <View style={[styles.rxTableHeader, { borderBottomColor: theme.border }]}>
+                  <ThemedText type="small" style={[styles.rxTableCol, styles.rxColMedicine, { fontWeight: "600" }]}>
+                    Medicine
+                  </ThemedText>
+                  <ThemedText type="small" style={[styles.rxTableCol, styles.rxColDosage, { fontWeight: "600" }]}>
+                    Dosage
+                  </ThemedText>
+                  <ThemedText type="small" style={[styles.rxTableCol, styles.rxColDuration, { fontWeight: "600" }]}>
+                    Duration
+                  </ThemedText>
+                  <View style={styles.rxColActions} />
+                </View>
+                
+                {prescriptions.map((rx) => (
+                  <View key={rx.id}>
+                    {editingRxId === rx.id && editedRx ? (
+                      <View style={styles.rxEditRow}>
+                        <TextInput
+                          style={[styles.rxEditInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                          value={editedRx.medicine}
+                          onChangeText={(text) => setEditedRx({ ...editedRx, medicine: text })}
+                          placeholder="Medicine"
+                          placeholderTextColor={theme.textSecondary}
+                        />
+                        <TextInput
+                          style={[styles.rxEditInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                          value={editedRx.dosage}
+                          onChangeText={(text) => setEditedRx({ ...editedRx, dosage: text })}
+                          placeholder="Dosage"
+                          placeholderTextColor={theme.textSecondary}
+                        />
+                        <TextInput
+                          style={[styles.rxEditInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                          value={editedRx.duration}
+                          onChangeText={(text) => setEditedRx({ ...editedRx, duration: text })}
+                          placeholder="Duration"
+                          placeholderTextColor={theme.textSecondary}
+                        />
+                        <TextInput
+                          style={[styles.rxEditInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
+                          value={editedRx.instructions}
+                          onChangeText={(text) => setEditedRx({ ...editedRx, instructions: text })}
+                          placeholder="Instructions"
+                          placeholderTextColor={theme.textSecondary}
+                          multiline
+                        />
+                        <View style={styles.rxEditButtons}>
+                          <Pressable 
+                            style={[styles.rxEditBtn, { backgroundColor: theme.success }]}
+                            onPress={handleSaveRx}
+                          >
+                            <Feather name="check" size={14} color="#FFFFFF" />
+                          </Pressable>
+                          <Pressable 
+                            style={[styles.rxEditBtn, { backgroundColor: theme.danger }]}
+                            onPress={() => {
+                              setEditingRxId(null);
+                              setEditedRx(null);
+                            }}
+                          >
+                            <Feather name="x" size={14} color="#FFFFFF" />
+                          </Pressable>
+                        </View>
+                      </View>
+                    ) : (
+                      <View style={[styles.rxTableRow, { borderBottomColor: theme.border }]}>
+                        <ThemedText type="small" style={[styles.rxTableCol, styles.rxColMedicine]} numberOfLines={1}>
+                          {rx.medicine}
+                        </ThemedText>
+                        <ThemedText type="small" style={[styles.rxTableCol, styles.rxColDosage]} numberOfLines={1}>
+                          {rx.dosage}
+                        </ThemedText>
+                        <ThemedText type="small" style={[styles.rxTableCol, styles.rxColDuration]} numberOfLines={1}>
+                          {rx.duration}
+                        </ThemedText>
+                        <View style={styles.rxColActions}>
+                          <Pressable 
+                            style={styles.rxActionBtn}
+                            onPress={() => handleEditRx(rx)}
+                          >
+                            <Feather name="edit-2" size={14} color={theme.primary} />
+                          </Pressable>
+                          <Pressable 
+                            style={styles.rxActionBtn}
+                            onPress={() => handleDeleteRx(rx.id)}
+                          >
+                            <Feather name="trash-2" size={14} color={theme.danger} />
+                          </Pressable>
+                        </View>
+                      </View>
+                    )}
+                    
+                    {rx.attachments && rx.attachments.length > 0 ? (
+                      <View style={styles.rxAttachmentRow}>
+                        {rx.attachments.map((attach) => (
+                          <View key={attach.id} style={[styles.rxAttachBadge, { backgroundColor: theme.primaryLight }]}>
+                            <Feather name={getAttachmentIcon(attach.type)} size={12} color={theme.primary} />
+                            <ThemedText type="small" style={{ color: theme.primary, marginLeft: 4, fontSize: 10 }}>
+                              {attach.type}
+                            </ThemedText>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                    
+                    {rx.instructions ? (
+                      <ThemedText type="small" style={[styles.rxInstructions, { color: theme.textSecondary }]}>
+                        {rx.instructions}
+                      </ThemedText>
+                    ) : null}
+                  </View>
+                ))}
+              </View>
+            ) : !showAddRx ? (
               <View style={[styles.emptyTab, { backgroundColor: theme.backgroundDefault }]}>
                 <Feather name="file-text" size={48} color={theme.textSecondary} />
                 <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.lg }}>
                   No prescriptions yet
                 </ThemedText>
               </View>
-            )}
+            ) : null}
           </View>
         );
 
@@ -928,5 +1352,150 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     marginLeft: Spacing.sm,
+  },
+  addButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: Spacing.md,
+    paddingHorizontal: Spacing.lg,
+    borderRadius: BorderRadius.md,
+    marginBottom: Spacing.lg,
+  },
+  addFormCard: {
+    borderRadius: BorderRadius.lg,
+    padding: Spacing.lg,
+    marginBottom: Spacing.lg,
+  },
+  formTitle: {
+    fontWeight: "600",
+    marginBottom: Spacing.lg,
+  },
+  formInput: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    marginBottom: Spacing.md,
+    fontSize: 14,
+    minHeight: 40,
+  },
+  formButtons: {
+    flexDirection: "row",
+    marginTop: Spacing.sm,
+  },
+  formButton: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: Spacing.md,
+    borderRadius: BorderRadius.md,
+    marginHorizontal: Spacing.xs,
+  },
+  attachmentSection: {
+    marginBottom: Spacing.md,
+  },
+  attachmentButtons: {
+    flexDirection: "row",
+  },
+  attachButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    borderRadius: BorderRadius.md,
+    marginRight: Spacing.sm,
+  },
+  attachmentsList: {
+    marginTop: Spacing.md,
+  },
+  attachmentItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    borderRadius: BorderRadius.sm,
+    marginBottom: Spacing.xs,
+  },
+  rxTable: {
+    borderRadius: BorderRadius.lg,
+    overflow: "hidden",
+  },
+  rxTableHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: Spacing.md,
+    paddingHorizontal: Spacing.md,
+    borderBottomWidth: 1,
+  },
+  rxTableRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: Spacing.md,
+    paddingHorizontal: Spacing.md,
+    borderBottomWidth: 1,
+  },
+  rxTableCol: {
+    paddingRight: Spacing.sm,
+  },
+  rxColMedicine: {
+    flex: 2,
+  },
+  rxColDosage: {
+    flex: 2,
+  },
+  rxColDuration: {
+    flex: 1,
+  },
+  rxColActions: {
+    flexDirection: "row",
+    width: 60,
+    justifyContent: "flex-end",
+  },
+  rxActionBtn: {
+    padding: Spacing.xs,
+    marginLeft: Spacing.xs,
+  },
+  rxEditRow: {
+    padding: Spacing.md,
+    borderBottomWidth: 1,
+  },
+  rxEditInput: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    marginBottom: Spacing.sm,
+    fontSize: 14,
+  },
+  rxEditButtons: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    marginTop: Spacing.xs,
+  },
+  rxEditBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: BorderRadius.sm,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: Spacing.sm,
+  },
+  rxAttachmentRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    paddingHorizontal: Spacing.md,
+    paddingBottom: Spacing.sm,
+  },
+  rxAttachBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 2,
+    paddingHorizontal: Spacing.sm,
+    borderRadius: BorderRadius.xs,
+    marginRight: Spacing.xs,
+    marginBottom: Spacing.xs,
+  },
+  rxInstructions: {
+    paddingHorizontal: Spacing.md,
+    paddingBottom: Spacing.md,
+    fontSize: 12,
   },
 });

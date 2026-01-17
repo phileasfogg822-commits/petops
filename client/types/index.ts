@@ -48,6 +48,13 @@ export interface Checkup {
   doctorId: string;
 }
 
+export interface PrescriptionAttachment {
+  id: string;
+  type: "image" | "video" | "xray" | "document";
+  uri: string;
+  name: string;
+}
+
 export interface Prescription {
   id: string;
   petId: string;
@@ -56,6 +63,7 @@ export interface Prescription {
   duration: string;
   instructions: string;
   date: string;
+  attachments?: PrescriptionAttachment[];
 }
 
 export interface Reminder {
