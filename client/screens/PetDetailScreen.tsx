@@ -96,7 +96,6 @@ export default function PetDetailScreen() {
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [replyText, setReplyText] = useState<{ [key: string]: string }>({});
   const [petImageUri, setPetImageUri] = useState<string | null>(null);
   
   const [showAddHistory, setShowAddHistory] = useState(false);
@@ -198,13 +197,6 @@ export default function PetDetailScreen() {
     }
   };
 
-  const handleSendMessage = (convId: string) => {
-    const message = replyText[convId];
-    if (!message?.trim()) return;
-    
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setReplyText({ ...replyText, [convId]: "" });
-  };
 
   const handleAddCheckup = async () => {
     if (!newCheckup.symptoms.trim() || !newCheckup.diagnosis.trim()) {
@@ -981,21 +973,6 @@ export default function PetDetailScreen() {
                       </View>
                     </View>
 
-                    <View style={styles.replySection}>
-                      <TextInput
-                        style={[styles.replyInput, { backgroundColor: theme.backgroundSecondary, color: theme.text }]}
-                        placeholder="Send a message to client..."
-                        placeholderTextColor={theme.textSecondary}
-                        value={replyText[conv.id] || ""}
-                        onChangeText={(text) => setReplyText({ ...replyText, [conv.id]: text })}
-                      />
-                      <Pressable
-                        style={[styles.sendButton, { backgroundColor: theme.primary }]}
-                        onPress={() => handleSendMessage(conv.id)}
-                      >
-                        <Feather name="send" size={16} color="#FFFFFF" />
-                      </Pressable>
-                    </View>
                   </View>
                 );
               })
@@ -1332,26 +1309,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     padding: Spacing["4xl"],
     borderRadius: BorderRadius.lg,
-  },
-  replySection: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginTop: Spacing.md,
-  },
-  replyInput: {
-    flex: 1,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
-    borderRadius: BorderRadius.md,
-    fontSize: 14,
-  },
-  sendButton: {
-    width: 40,
-    height: 40,
-    borderRadius: BorderRadius.md,
-    alignItems: "center",
-    justifyContent: "center",
-    marginLeft: Spacing.sm,
   },
   addButton: {
     flexDirection: "row",
