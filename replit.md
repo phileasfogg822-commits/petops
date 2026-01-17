@@ -45,7 +45,26 @@ Preferred communication style: Simple, everyday language.
 
 ## Recent Changes (January 2026)
 
-### Interactive Navigation (Latest)
+### Authentication & Remote Configuration (Latest)
+- **Doctor Login System**: Secure authentication with username/password
+  - Demo credentials: doctor / petclinic123
+  - JWT-style tokens stored in AsyncStorage
+  - AuthContext provider for global auth state
+- **Dark Mode Support**: Toggle in Profile settings
+  - Three modes: light, dark, system (follows device)
+  - Persists preference to AsyncStorage
+  - ThemeContext provider for global theme state
+- **PostgreSQL Database**: Production-ready data storage
+  - Tables: doctors, app_config, home_announcements, pets, appointments, checkups, prescriptions
+  - Multi-tenant support with clinic_id on all tables
+- **Remote App Configuration**: Seller can control app via backend
+  - App name, icon URL, primary color, features
+  - Home announcements for offers/promotions
+- **Webhook API**: External systems can sync data
+  - POST /api/webhook/:clinicId - sync pets, appointments, update config
+  - Configurable webhook secret for authentication
+
+### Interactive Navigation
 - **Dashboard Clickable Elements**: All stats cards, appointments, and reminders are now clickable
   - Stats cards navigate to relevant tabs (Patients, Calendar)
   - Appointments navigate directly to patient details (single click)
