@@ -38,6 +38,13 @@ export interface Appointment {
   notes?: string;
 }
 
+export interface CheckupAttachment {
+  id: string;
+  type: "image" | "video" | "xray" | "document" | "audio";
+  uri: string;
+  name: string;
+}
+
 export interface Checkup {
   id: string;
   petId: string;
@@ -46,6 +53,7 @@ export interface Checkup {
   diagnosis: string;
   notes: string;
   doctorId: string;
+  attachments?: CheckupAttachment[];
 }
 
 export interface PrescriptionAttachment {

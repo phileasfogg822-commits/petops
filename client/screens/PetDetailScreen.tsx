@@ -13,7 +13,7 @@ import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import type { Pet, Checkup, Prescription, Reminder, Conversation, PrescriptionAttachment } from "@/types";
+import type { Pet, Checkup, Prescription, Reminder, Conversation, PrescriptionAttachment, CheckupAttachment } from "@/types";
 
 type TabType = "overview" | "history" | "prescriptions" | "reminders" | "conversations";
 
@@ -100,6 +100,7 @@ export default function PetDetailScreen() {
   
   const [showAddHistory, setShowAddHistory] = useState(false);
   const [newCheckup, setNewCheckup] = useState({ symptoms: "", diagnosis: "", notes: "" });
+  const [historyAttachments, setHistoryAttachments] = useState<CheckupAttachment[]>([]);
   
   const [showAddRx, setShowAddRx] = useState(false);
   const [newRx, setNewRx] = useState({ medicine: "", dosage: "", duration: "", instructions: "" });
@@ -212,6 +213,7 @@ export default function PetDetailScreen() {
       diagnosis: newCheckup.diagnosis,
       notes: newCheckup.notes,
       doctorId: "dr_001",
+      attachments: historyAttachments,
     };
     
     const updatedCheckups = [...checkups, checkup];
@@ -219,8 +221,65 @@ export default function PetDetailScreen() {
     await storage.setCheckups(petId, updatedCheckups);
     
     setNewCheckup({ symptoms: "", diagnosis: "", notes: "" });
+    setHistoryAttachments([]);
     setShowAddHistory(false);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
+  const handlePickHistoryImage = async () => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== "granted") {
+      Alert.alert("Permission needed", "Please grant camera roll permissions.");
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      allowsEditing: false,
+      quality: 0.8,
+    });
+
+    if (!result.canceled && result.assets[0]) {
+      const asset = result.assets[0];
+      const isVideo = asset.type === "video";
+      const attachment: CheckupAttachment = {
+        id: `attach_${Date.now()}`,
+        type: isVideo ? "video" : "image",
+        uri: asset.uri,
+        name: asset.fileName || (isVideo ? "video.mp4" : "image.jpg"),
+      };
+      setHistoryAttachments([...historyAttachments, attachment]);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+  };
+
+  const handlePickHistoryDocument = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["application/pdf", "image/*", "audio/*"],
+        copyToCacheDirectory: true,
+      });
+
+      if (!result.canceled && result.assets[0]) {
+        const asset = result.assets[0];
+        const isXray = asset.name?.toLowerCase().includes("xray") || asset.name?.toLowerCase().includes("x-ray");
+        const isAudio = asset.mimeType?.startsWith("audio/");
+        const attachment: CheckupAttachment = {
+          id: `attach_${Date.now()}`,
+          type: isAudio ? "audio" : isXray ? "xray" : "document",
+          uri: asset.uri,
+          name: asset.name || "document",
+        };
+        setHistoryAttachments([...historyAttachments, attachment]);
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+    } catch (err) {
+      console.log("Document picker error:", err);
+    }
+  };
+
+  const handleRemoveHistoryAttachment = (id: string) => {
+    setHistoryAttachments(historyAttachments.filter(a => a.id !== id));
   };
 
   const handleAddRx = async () => {
@@ -345,6 +404,7 @@ export default function PetDetailScreen() {
       case "video": return "video";
       case "xray": return "image";
       case "document": return "file-text";
+      case "audio": return "mic";
       default: return "image";
     }
   };
@@ -584,6 +644,45 @@ export default function PetDetailScreen() {
                   onChangeText={(text) => setNewCheckup({ ...newCheckup, notes: text })}
                   multiline
                 />
+                
+                <View style={styles.attachmentSection}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm }}>
+                    Attachments (X-rays, Images, Videos, Audio)
+                  </ThemedText>
+                  <View style={styles.attachmentButtons}>
+                    <Pressable 
+                      style={[styles.attachButton, { backgroundColor: theme.primaryLight }]}
+                      onPress={handlePickHistoryImage}
+                    >
+                      <Feather name="image" size={16} color={theme.primary} />
+                      <ThemedText type="small" style={{ color: theme.primary, marginLeft: 4 }}>Photo/Video</ThemedText>
+                    </Pressable>
+                    <Pressable 
+                      style={[styles.attachButton, { backgroundColor: theme.warningLight }]}
+                      onPress={handlePickHistoryDocument}
+                    >
+                      <Feather name="file" size={16} color={theme.warning} />
+                      <ThemedText type="small" style={{ color: theme.warning, marginLeft: 4 }}>X-ray/Doc/Audio</ThemedText>
+                    </Pressable>
+                  </View>
+                  
+                  {historyAttachments.length > 0 ? (
+                    <View style={styles.attachmentsList}>
+                      {historyAttachments.map((attach) => (
+                        <View key={attach.id} style={[styles.attachmentItem, { backgroundColor: theme.backgroundSecondary }]}>
+                          <Feather name={getAttachmentIcon(attach.type)} size={16} color={theme.text} />
+                          <ThemedText type="small" style={{ flex: 1, marginLeft: Spacing.sm }} numberOfLines={1}>
+                            {attach.name}
+                          </ThemedText>
+                          <Pressable onPress={() => handleRemoveHistoryAttachment(attach.id)}>
+                            <Feather name="x" size={16} color={theme.danger} />
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
+                
                 <View style={styles.formButtons}>
                   <Pressable 
                     style={[styles.formButton, { backgroundColor: theme.primary }]}
@@ -596,6 +695,7 @@ export default function PetDetailScreen() {
                     onPress={() => {
                       setShowAddHistory(false);
                       setNewCheckup({ symptoms: "", diagnosis: "", notes: "" });
+                      setHistoryAttachments([]);
                     }}
                   >
                     <ThemedText type="body">Cancel</ThemedText>
@@ -614,6 +714,15 @@ export default function PetDetailScreen() {
                     <ThemedText type="body" style={styles.historyDate}>
                       {checkup.date}
                     </ThemedText>
+                    {checkup.attachments && checkup.attachments.length > 0 ? (
+                      <View style={styles.attachmentBadges}>
+                        {checkup.attachments.map((a) => (
+                          <View key={a.id} style={[styles.attachBadge, { backgroundColor: theme.primaryLight }]}>
+                            <Feather name={getAttachmentIcon(a.type)} size={12} color={theme.primary} />
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
                   </View>
                   <ThemedText type="small" style={{ color: theme.textSecondary }}>
                     Symptoms: {checkup.symptoms}
@@ -625,6 +734,18 @@ export default function PetDetailScreen() {
                     <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>
                       Notes: {checkup.notes}
                     </ThemedText>
+                  ) : null}
+                  {checkup.attachments && checkup.attachments.length > 0 ? (
+                    <View style={styles.historyAttachments}>
+                      {checkup.attachments.map((attach) => (
+                        <View key={attach.id} style={[styles.historyAttachItem, { backgroundColor: theme.backgroundSecondary }]}>
+                          <Feather name={getAttachmentIcon(attach.type)} size={14} color={theme.text} />
+                          <ThemedText type="small" style={{ marginLeft: 4 }} numberOfLines={1}>
+                            {attach.name}
+                          </ThemedText>
+                        </View>
+                      ))}
+                    </View>
                   ) : null}
                 </View>
               ))
@@ -1454,5 +1575,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md,
     paddingBottom: Spacing.md,
     fontSize: 12,
+  },
+  attachmentBadges: {
+    flexDirection: "row",
+    marginLeft: Spacing.sm,
+  },
+  attachBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: 4,
+  },
+  historyAttachments: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    marginTop: Spacing.md,
+  },
+  historyAttachItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 4,
+    paddingHorizontal: Spacing.sm,
+    borderRadius: BorderRadius.sm,
+    marginRight: Spacing.xs,
+    marginBottom: Spacing.xs,
   },
 });
