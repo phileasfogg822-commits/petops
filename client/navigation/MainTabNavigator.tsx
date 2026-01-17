@@ -87,7 +87,7 @@ export default function MainTabNavigator() {
         name="ChatTab"
         component={ChatStackNavigator}
         options={{
-          title: "AI Chat",
+          title: "Chats",
           tabBarIcon: ({ color, size }) => (
             <Feather name="message-circle" size={size} color={color} />
           ),

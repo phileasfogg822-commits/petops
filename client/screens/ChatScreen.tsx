@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from "react";
 import { View, FlatList, TextInput, Pressable, StyleSheet, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
-import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 
@@ -24,7 +23,6 @@ const AI_RESPONSES = [
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
-  const tabBarHeight = useBottomTabBarHeight();
   const { theme } = useTheme();
   const flatListRef = useRef<FlatList>(null);
 
@@ -150,7 +148,7 @@ export default function ChatScreen() {
           styles.inputContainer,
           {
             backgroundColor: theme.backgroundRoot,
-            paddingBottom: tabBarHeight + Spacing.md,
+            paddingBottom: insets.bottom + Spacing.md,
             borderTopColor: theme.border,
           },
         ]}
