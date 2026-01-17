@@ -207,7 +207,11 @@ export default function DashboardScreen() {
                 <AppointmentCard 
                   key={apt.id} 
                   appointment={apt} 
-                  onPress={() => navigation.navigate("CalendarTab")}
+                  onPress={() => {
+                    if (apt.petId) {
+                      navigation.navigate("PetDetail", { petId: apt.petId });
+                    }
+                  }}
                 />
               ))
             ) : (
@@ -234,7 +238,7 @@ export default function DashboardScreen() {
                   reminder={reminder} 
                   onPress={() => {
                     if (reminder.petId) {
-                      navigation.navigate("PatientsTab");
+                      navigation.navigate("PetDetail", { petId: reminder.petId });
                     }
                   }}
                 />
