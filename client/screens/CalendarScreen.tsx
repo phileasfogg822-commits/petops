@@ -198,7 +198,9 @@ export default function CalendarScreen() {
                   appointment={apt} 
                   onPress={() => {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    navigation.navigate("PatientsTab");
+                    if (apt.petId) {
+                      navigation.navigate("PetDetail", { petId: apt.petId });
+                    }
                   }}
                 />
               ))
