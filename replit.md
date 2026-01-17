@@ -48,9 +48,10 @@ Preferred communication style: Simple, everyday language.
 ### Interactive Navigation (Latest)
 - **Dashboard Clickable Elements**: All stats cards, appointments, and reminders are now clickable
   - Stats cards navigate to relevant tabs (Patients, Calendar)
-  - Appointments navigate to patient details
-  - Reminders navigate to Patients tab
-- **Calendar Clickable Appointments**: Appointments in calendar view navigate to patient details
+  - Appointments navigate directly to patient details (single click)
+  - Reminders navigate directly to patient details (single click)
+- **Calendar Clickable Appointments**: Appointments in calendar view navigate directly to patient details
+- **Bottom Tab Bar Always Visible**: PetDetail screen is nested in each tab's stack navigator to keep the bottom navigation visible on all screens
 
 ### Medical Records Management (Latest)
 - **History Tab Enhancements**:
