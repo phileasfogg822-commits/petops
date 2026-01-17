@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { View, StyleSheet, Image, TextInput, Pressable, Alert } from "react-native";
+import { View, StyleSheet, Image, TextInput, Pressable, Alert, Switch } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
@@ -10,6 +10,8 @@ import { KeyboardAwareScrollViewCompat } from "@/components/KeyboardAwareScrollV
 import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
+import { useThemeContext } from "@/contexts/ThemeContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
 import type { Doctor } from "@/types";
@@ -28,7 +30,9 @@ export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
   const tabBarHeight = useBottomTabBarHeight();
-  const { theme } = useTheme();
+  const { theme, isDark } = useTheme();
+  const { themeMode, setThemeMode } = useThemeContext();
+  const { logout, doctor: authDoctor } = useAuth();
 
   const [doctor, setDoctor] = useState<Doctor>(defaultDoctor);
   const [isEditing, setIsEditing] = useState(false);
@@ -36,15 +40,29 @@ export default function ProfileScreen() {
 
   useEffect(() => {
     loadDoctor();
-  }, []);
+  }, [authDoctor]);
 
   const loadDoctor = async () => {
-    const storedDoctor = await storage.getDoctor();
-    if (storedDoctor) {
-      setDoctor(storedDoctor);
-      setEditedDoctor(storedDoctor);
+    if (authDoctor) {
+      const doc: Doctor = {
+        id: authDoctor.id,
+        name: authDoctor.name,
+        email: authDoctor.email || "",
+        specialization: authDoctor.specialization || "General Veterinary Medicine",
+        clinicName: "PetCare Veterinary Clinic",
+        workingHours: "Mon-Fri 8:00 AM - 6:00 PM",
+        contactInfo: authDoctor.phone || "",
+      };
+      setDoctor(doc);
+      setEditedDoctor(doc);
     } else {
-      await storage.setDoctor(defaultDoctor);
+      const storedDoctor = await storage.getDoctor();
+      if (storedDoctor) {
+        setDoctor(storedDoctor);
+        setEditedDoctor(storedDoctor);
+      } else {
+        await storage.setDoctor(defaultDoctor);
+      }
     }
   };
 
@@ -70,12 +88,17 @@ export default function ProfileScreen() {
         {
           text: "Logout",
           style: "destructive",
-          onPress: async () => {
-            await storage.setIsLoggedIn(false);
+          onPress: () => {
+            logout();
           },
         },
       ]
     );
+  };
+
+  const handleThemeToggle = (value: boolean) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setThemeMode(value ? "dark" : "light");
   };
 
   const renderField = (label: string, value: string, key: keyof Doctor, icon: keyof typeof Feather.glyphMap) => (
@@ -143,6 +166,30 @@ export default function ProfileScreen() {
         {renderField("Clinic Name", doctor.clinicName, "clinicName", "home")}
         {renderField("Working Hours", doctor.workingHours, "workingHours", "clock")}
         {renderField("Contact", doctor.contactInfo, "contactInfo", "phone")}
+      </View>
+
+      <View style={styles.settingsSection}>
+        <ThemedText type="h4" style={{ marginBottom: Spacing.lg }}>Settings</ThemedText>
+        
+        <View style={[styles.settingRow, { backgroundColor: theme.backgroundDefault }]}>
+          <View style={styles.settingLeft}>
+            <View style={[styles.fieldIcon, { backgroundColor: theme.primaryLight }]}>
+              <Feather name={isDark ? "moon" : "sun"} size={18} color={theme.primary} />
+            </View>
+            <View>
+              <ThemedText type="body">Dark Mode</ThemedText>
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                {themeMode === "system" ? "Following system" : themeMode === "dark" ? "Always dark" : "Always light"}
+              </ThemedText>
+            </View>
+          </View>
+          <Switch
+            value={isDark}
+            onValueChange={handleThemeToggle}
+            trackColor={{ false: theme.backgroundSecondary, true: theme.primary }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
       </View>
 
       <View style={styles.actionsContainer}>
@@ -235,6 +282,20 @@ const styles = StyleSheet.create({
     fontSize: 16,
     paddingVertical: 2,
     marginTop: 2,
+  },
+  settingsSection: {
+    marginBottom: Spacing["2xl"],
+  },
+  settingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    padding: Spacing.lg,
+    borderRadius: BorderRadius.lg,
+  },
+  settingLeft: {
+    flexDirection: "row",
+    alignItems: "center",
   },
   actionsContainer: {
     alignItems: "center",
