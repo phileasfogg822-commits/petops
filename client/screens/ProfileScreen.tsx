@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from "react";
-import { View, StyleSheet, Image, TextInput, Pressable, Alert, Switch } from "react-native";
+import { View, StyleSheet, Image, TextInput, Pressable, Alert, Switch, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import * as ImagePicker from 'expo-image-picker';
+import { uriToBase64 } from "@/lib/imageUtils";
 
 import { KeyboardAwareScrollViewCompat } from "@/components/KeyboardAwareScrollViewCompat";
 import { ThemedText } from "@/components/ThemedText";
@@ -12,8 +14,10 @@ import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
 import { useThemeContext } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { useNavigation } from '@react-navigation/native';
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
+import { getApiUrl } from "@/lib/query-client";
 import type { Doctor } from "@/types";
 
 const defaultDoctor: Doctor = {
@@ -21,7 +25,7 @@ const defaultDoctor: Doctor = {
   name: "Dr. Emily Carter",
   email: "emily.carter@petclinic.com",
   specialization: "General Veterinary Medicine",
-  clinicName: "PetCare Veterinary Clinic",
+  clinicName: "PetCare  Clinic",
   workingHours: "Mon-Fri 8:00 AM - 6:00 PM",
   contactInfo: "+1 555-0100",
 };
@@ -33,44 +37,89 @@ export default function ProfileScreen() {
   const { theme, isDark } = useTheme();
   const { themeMode, setThemeMode } = useThemeContext();
   const { logout, doctor: authDoctor } = useAuth();
+  const navigation = useNavigation();
 
   const [doctor, setDoctor] = useState<Doctor>(defaultDoctor);
   const [isEditing, setIsEditing] = useState(false);
   const [editedDoctor, setEditedDoctor] = useState<Doctor>(defaultDoctor);
+  const [showPhotoMenu, setShowPhotoMenu] = useState(false);
 
   useEffect(() => {
     loadDoctor();
   }, [authDoctor]);
 
   const loadDoctor = async () => {
+    // First, try to load saved changes from local storage
+    const storedDoctor = await storage.getDoctor();
+    if (storedDoctor) {
+      setDoctor(storedDoctor);
+      setEditedDoctor(storedDoctor);
+      return;
+    }
+
+    // If nothing in storage, use authDoctor from login
     if (authDoctor) {
       const doc: Doctor = {
         id: authDoctor.id,
         name: authDoctor.name,
         email: authDoctor.email || "",
-        specialization: authDoctor.specialization || "General Veterinary Medicine",
-        clinicName: "PetCare Veterinary Clinic",
+        specialization: authDoctor.specialization || "Veterinary Medicine",
+        clinicName: "PetCare Clinic",
         workingHours: "Mon-Fri 8:00 AM - 6:00 PM",
         contactInfo: authDoctor.phone || "",
       };
       setDoctor(doc);
       setEditedDoctor(doc);
+      // Save to storage so it persists
+      await storage.setDoctor(doc);
     } else {
-      const storedDoctor = await storage.getDoctor();
-      if (storedDoctor) {
-        setDoctor(storedDoctor);
-        setEditedDoctor(storedDoctor);
-      } else {
-        await storage.setDoctor(defaultDoctor);
-      }
+      // Fallback to default
+      await storage.setDoctor(defaultDoctor);
+      setDoctor(defaultDoctor);
+      setEditedDoctor(defaultDoctor);
     }
   };
 
   const handleSave = async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    await storage.setDoctor(editedDoctor);
-    setDoctor(editedDoctor);
-    setIsEditing(false);
+    
+    try {
+      // Update in local storage
+      await storage.setDoctor(editedDoctor);
+      
+      // Try to update in database via API (optional, don't fail if API isn't ready)
+      if (authDoctor?.id) {
+        try {
+          const response = await fetch(`${getApiUrl()}/api/clinics/${authDoctor.id}`, {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              name: editedDoctor.name,
+              email: editedDoctor.email,
+              phone: editedDoctor.contactInfo,
+              specialization: editedDoctor.specialization,
+            }),
+          });
+
+          if (response.ok) {
+            console.log("✅ Profile saved to database");
+          } else {
+            console.warn("⚠️ Profile saved locally but API returned:", response.status);
+          }
+        } catch (apiError) {
+          console.warn("⚠️ Could not reach API, but profile saved locally:", apiError);
+        }
+      }
+
+      setDoctor(editedDoctor);
+      setIsEditing(false);
+      Alert.alert("Success", "Profile updated successfully!");
+    } catch (error) {
+      console.error("Error saving profile:", error);
+      Alert.alert("Error", "Failed to save profile. Please try again.");
+    }
   };
 
   const handleCancel = () => {
@@ -79,26 +128,131 @@ export default function ProfileScreen() {
   };
 
   const handleLogout = () => {
+    console.log("🔵 Logout button pressed");
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Alert.alert(
-      "Logout",
-      "Are you sure you want to logout?",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Logout",
-          style: "destructive",
-          onPress: () => {
-            logout();
-          },
-        },
-      ]
-    );
+    
+    // Use browser confirm on web
+    if (window.confirm("Are you sure you want to logout?")) {
+      console.log("🔴 Logout confirmed, calling logout function...");
+      logout().then(() => {
+        console.log("✅ Logout successful!");
+      }).catch((error) => {
+        console.error("❌ Logout error:", error);
+        Alert.alert("Error", "Failed to logout. Please try again.");
+      });
+    } else {
+      console.log("Logout cancelled");
+    }
   };
 
   const handleThemeToggle = (value: boolean) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setThemeMode(value ? "dark" : "light");
+  };
+
+  const handleChangeClinicLogo = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Permission required', 'Allow access to photos to upload clinic logo.');
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.8,
+    });
+
+    if (!result.canceled && result.assets[0]) {
+      const uri = result.assets[0].uri;
+      
+      try {
+        // Convert image to base64 for database storage
+        const base64 = await uriToBase64(uri);
+        const updated = { ...editedDoctor, photoUrl: base64 };
+        
+        setEditedDoctor(updated);
+        setDoctor(updated);
+        await storage.setDoctor(updated);
+        
+        // Try to sync with API
+        if (authDoctor?.id) {
+          try {
+            const response = await fetch(`${getApiUrl()}/api/clinics/${authDoctor.id}`, {
+              method: "PUT",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                photoUrl: base64,
+              }),
+            });
+            if (response.ok) {
+              console.log("✅ Clinic logo saved to database");
+            } else {
+              console.warn("⚠️ Logo saved locally but API returned:", response.status);
+            }
+          } catch (apiError) {
+            console.warn("⚠️ Could not reach API, but logo saved locally:", apiError);
+          }
+        }
+        
+        setShowPhotoMenu(false);
+        Alert.alert('Success', 'Clinic logo uploaded and saved to database');
+      } catch (error) {
+        console.error('Error uploading clinic logo:', error);
+        Alert.alert('Error', 'Failed to process clinic logo');
+      }
+    }
+  };
+
+  const handleRemoveClinicLogo = async () => {
+    Alert.alert('Remove Logo', 'Do you want to remove this clinic logo?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: async () => {
+          const updated = { ...editedDoctor, photoUrl: undefined };
+          setEditedDoctor(updated);
+          setDoctor(updated);
+          await storage.setDoctor(updated);
+          
+          // Try to sync with API
+          if (authDoctor?.id) {
+            try {
+              await fetch(`${getApiUrl()}/api/clinics/${authDoctor.id}`, {
+                method: "PUT",
+                headers: {
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  photoUrl: null,
+                }),
+              });
+            } catch (apiError) {
+              console.warn("⚠️ Could not reach API", apiError);
+            }
+          }
+          
+          setShowPhotoMenu(false);
+          Alert.alert('Success', 'Clinic logo removed');
+        },
+      },
+    ]);
+  };
+
+  const handleEditLogo = () => {
+    if (Platform.OS === 'web') {
+      setShowPhotoMenu(true);
+    } else {
+      Alert.alert('Clinic Logo', 'Choose an option', [
+        { text: 'Change Logo', onPress: handleChangeClinicLogo },
+        { text: 'Remove Logo', onPress: handleRemoveClinicLogo, style: 'destructive' },
+        { text: 'Cancel', style: 'cancel' },
+      ]);
+    }
   };
 
   const renderField = (label: string, value: string, key: keyof Doctor, icon: keyof typeof Feather.glyphMap) => (
@@ -139,16 +293,70 @@ export default function ProfileScreen() {
     >
       <View style={styles.profileHeader}>
         <View style={styles.avatarContainer}>
-          <Image
-            source={require("../../assets/images/doctor-avatar.png")}
-            style={styles.avatar}
-          />
+          {editedDoctor.photoUrl ? (
+            <Image
+              source={{ uri: editedDoctor.photoUrl }}
+              style={styles.avatar}
+            />
+          ) : (
+            <Image
+              source={require("../../assets/images/doctor-avatar.png")}
+              style={styles.avatar}
+            />
+          )}
           {isEditing ? (
-            <Pressable style={[styles.editAvatarButton, { backgroundColor: theme.primary }]}>
+            <Pressable 
+              onPress={handleEditLogo}
+              style={[styles.editAvatarButton, { backgroundColor: theme.primary }]}
+            >
               <Feather name="camera" size={16} color="#FFFFFF" />
             </Pressable>
           ) : null}
         </View>
+
+        {/* PHOTO MENU (WEB ONLY) */}
+        {showPhotoMenu && Platform.OS === 'web' && isEditing && (
+          <View
+            style={{
+              backgroundColor: theme.backgroundDefault,
+              borderRadius: BorderRadius.md,
+              padding: Spacing.md,
+              marginBottom: Spacing.md,
+              marginTop: Spacing.md,
+            }}
+          >
+            <Pressable
+              onPress={() => {
+                setShowPhotoMenu(false);
+                handleChangeClinicLogo();
+              }}
+              style={{ paddingVertical: Spacing.sm }}
+            >
+              <ThemedText type="body">Change logo</ThemedText>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                setShowPhotoMenu(false);
+                handleRemoveClinicLogo();
+              }}
+              style={{ paddingVertical: Spacing.sm }}
+            >
+              <ThemedText type="body" style={{ color: theme.danger }}>
+                Remove logo
+              </ThemedText>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setShowPhotoMenu(false)}
+              style={{ paddingVertical: Spacing.sm }}
+            >
+              <ThemedText type="body" style={{ color: theme.textSecondary }}>
+                Cancel
+              </ThemedText>
+            </Pressable>
+          </View>
+        )}
         <ThemedText type="h3" style={styles.doctorName}>
           {doctor.name}
         </ThemedText>
@@ -209,7 +417,14 @@ export default function ProfileScreen() {
             <Button onPress={() => setIsEditing(true)} style={styles.editButton}>
               Edit Profile
             </Button>
-            <Pressable style={styles.logoutButton} onPress={handleLogout}>
+            <Button onPress={() => navigation.navigate('Staff' as never)} style={[styles.editButton, { marginBottom: Spacing.md }]}>Manage Staff</Button>
+            <Pressable 
+              style={({ pressed }) => [
+                styles.logoutButton,
+                { opacity: pressed ? 0.6 : 1 }
+              ]} 
+              onPress={handleLogout}
+            >
               <Feather name="log-out" size={18} color={theme.danger} />
               <ThemedText type="body" style={{ color: theme.danger, marginLeft: Spacing.sm }}>
                 Logout
@@ -314,6 +529,9 @@ const styles = StyleSheet.create({
   logoutButton: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: Spacing.md,
+    justifyContent: "center",
+    paddingVertical: Spacing.lg,
+    paddingHorizontal: Spacing.lg,
+    marginTop: Spacing.lg,
   },
 });

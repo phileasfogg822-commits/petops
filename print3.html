@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Client Medical Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+<style>
+:root{
+  --ink:#0f172a;
+  --muted:#64748b;
+  --line:#e5e7eb;
+  --soft:#f8fafc;
+}
+*{box-sizing:border-box}
+
+body{
+  margin:0;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif;
+  background:#f1f5f9;
+  color:var(--ink);
+}
+
+/* ================= A4 PRINT ================= */
+@page{
+  size:A4;
+  margin:14mm;
+}
+@media print{
+  body{background:#fff}
+  .page{
+    margin:0;
+    padding-top:26mm;
+    padding-bottom:18mm;
+    border:none;
+  }
+  .print-header,
+  .print-footer{
+    position:fixed;
+    left:0;right:0;
+    display:flex;
+    background:#fff;
+  }
+  .print-header{
+    top:0;
+    padding:8mm 14mm 5mm;
+    border-bottom:1px solid var(--line);
+    font-size:12px;
+    justify-content:space-between;
+  }
+  .print-footer{
+    bottom:0;
+    padding:5mm 14mm 8mm;
+    border-top:1px solid var(--line);
+    font-size:11px;
+    color:var(--muted);
+    justify-content:space-between;
+  }
+  .section{break-inside:avoid}
+}
+
+/* ================= PAGE ================= */
+.page{
+  max-width:900px;
+  margin:24px auto;
+  background:#fff;
+  border:1px solid var(--line);
+  padding:20px;
+}
+
+/* ================= HEADER ================= */
+.header{
+  display:flex;
+  justify-content:space-between;
+  border-bottom:1px solid var(--line);
+  padding-bottom:12px;
+}
+.brand{
+  display:flex;
+  gap:10px;
+}
+.logo{
+  width:40px;height:40px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  font-weight:700;
+  color:var(--muted);
+}
+.header h1{
+  margin:0;
+  font-size:15px;
+}
+.header small{
+  font-size:12px;
+  color:var(--muted);
+}
+.meta{
+  text-align:right;
+  font-size:12px;
+  color:var(--muted);
+}
+
+/* ================= 13% PROFILE ================= */
+.profile{
+  margin-top:10px;
+  padding:10px;
+  border:1px solid var(--line);
+  background:var(--soft);
+  font-size:12px;
+}
+.profile-grid{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:6px 14px;
+}
+.profile span{
+  color:var(--muted);
+  font-weight:600;
+}
+
+/* ================= SECTIONS ================= */
+.section{
+  margin-top:16px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  overflow:hidden;
+}
+.section-header{
+  background:var(--soft);
+  padding:8px 12px;
+  font-size:12px;
+  font-weight:700;
+  text-transform:uppercase;
+}
+.section-body{
+  padding:12px;
+  font-size:13px;
+  line-height:1.55;
+}
+.section-body p{margin:0 0 8px}
+.section-body ul{margin:6px 0 0 18px}
+
+/* ================= FOOTER ================= */
+.footer{
+  margin-top:14px;
+  padding-top:8px;
+  border-top:1px solid var(--line);
+  font-size:12px;
+  color:var(--muted);
+  display:flex;
+  justify-content:space-between;
+}
+
+/* print helpers */
+.print-header,.print-footer{display:none}
+</style>
+</head>
+
+<body>
+
+<!-- PRINT HEADER -->
+<div class="print-header">
+  <strong>Clinic Name</strong>
+  <span>Client Medical Report</span>
+</div>
+
+<!-- PRINT FOOTER -->
+<div class="print-footer">
+  <span>📞 +92-XXX-XXXXXXX | ✉️ clinic@email.com</span>
+  <span>Islamabad, Pakistan</span>
+</div>
+
+<div class="page">
+
+<!-- HEADER -->
+<div class="header">
+  <div class="brand">
+    <div class="logo">LOGO</div>
+    <div>
+      <h1>Clinic Name</h1>
+      <small>Client Medical Report</small>
+    </div>
+  </div>
+  <div class="meta">
+    <div><strong>Ref:</strong> PET-000123</div>
+    <div><strong>Date:</strong> 28 Jan 2026</div>
+  </div>
+</div>
+
+<!-- 13% PROFILE -->
+<div class="profile">
+  <div class="profile-grid">
+    <div><span>Owner:</span> Robert William Thompson</div>
+    <div><span>Phone:</span> (212) 555-0147</div>
+    <div><span>Email:</span> robert.thompson@businessmail.com</div>
+
+    <div><span>Pet:</span> Max (Dog)</div>
+    <div><span>Breed:</span> Golden Retriever</div>
+    <div><span>Gender:</span> Male</div>
+
+    <div><span>DOB:</span> 15 Mar 2019</div>
+    <div><span>Weight:</span> 68.5 kg</div>
+    <div><span>Neutered:</span> Yes</div>
+
+    <div><span>Microchip:</span> 985112004509880</div>
+    <div><span>Allergies:</span> Chicken, Corn flour</div>
+    <div><span>Insurance:</span> Nationwide (NWI-2024-445892)</div>
+  </div>
+</div>
+
+<!-- DIAGNOSIS -->
+<div class="section">
+  <div class="section-header">Diagnosis</div>
+  <div class="section-body">
+    <p><strong>Reason for Visit:</strong> Limping and reduced weight bearing on right hind leg.</p>
+    <p><strong>Owner Observations:</strong> Symptoms began three days ago after outdoor activity. Visible swelling near knee joint.</p>
+    <p><strong>Duration:</strong> 3 days.</p>
+    <p><strong>Appetite / Activity:</strong> Appetite normal, activity reduced.</p>
+    <p><strong>Assessment:</strong> ACL Tear – Right Knee.</p>
+    <p><strong>Client Notes:</strong> Surgical consultation advised. Activity restriction and pain management discussed in detail.</p>
+  </div>
+</div>
+
+<!-- PROCEDURE -->
+<div class="section">
+  <div class="section-header">Procedure</div>
+  <div class="section-body">
+    <p><strong>Procedure:</strong> Ovariohysterectomy (Spay)</p>
+    <p><strong>Description:</strong> Standard surgical approach followed under general anesthesia. Procedure completed without complications.</p>
+    <p><strong>Findings:</strong> Normal anatomy observed. Minimal blood loss.</p>
+    <p><strong>Follow-up:</strong> Suture removal recommended after 10–14 days. Monitor incision daily.</p>
+  </div>
+</div>
+
+<!-- PRESCRIPTION -->
+<div class="section">
+  <div class="section-header">Prescription</div>
+  <div class="section-body">
+    <ul>
+      <li>Amoxicillin 500mg — 1 tablet twice daily for 7 days</li>
+      <li>Meloxicam oral suspension — once daily for 5 days</li>
+    </ul>
+    <p>Administer with food. Complete full medication course unless advised otherwise.</p>
+    <p>Contact clinic immediately if vomiting, lethargy, or allergic reaction occurs.</p>
+  </div>
+</div>
+
+<!-- VACCINATION -->
+<div class="section">
+  <div class="section-header">Vaccination</div>
+  <div class="section-body">
+    <p><strong>Vaccine:</strong> DHPP (VANGUARD Plus5 L4)</p>
+    <p><strong>Route / Site:</strong> Intramuscular, right shoulder.</p>
+    <p><strong>Reaction:</strong> No adverse reaction observed.</p>
+    <p><strong>Notes:</strong> Rabies booster due in approximately 11 months.</p>
+  </div>
+</div>
+
+<!-- FOOTER -->
+<div class="footer">
+  <span>📞 +92-XXX-XXXXXXX | ✉️ clinic@email.com</span>
+  <span>Islamabad, Pakistan</span>
+</div>
+
+</div>
+</body>
+</html>

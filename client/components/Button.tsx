@@ -9,13 +9,14 @@ import Animated, {
 
 import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
-import { BorderRadius, Spacing } from "@/constants/theme";
+import { ButtonStandard, Spacing } from "@/constants/theme";
 
 interface ButtonProps {
   onPress?: () => void;
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
   disabled?: boolean;
+  variant?: 'primary' | 'secondary' | 'danger';
 }
 
 const springConfig: WithSpringConfig = {
@@ -33,6 +34,7 @@ export function Button({
   children,
   style,
   disabled = false,
+  variant = 'primary',
 }: ButtonProps) {
   const { theme } = useTheme();
   const scale = useSharedValue(1);
@@ -53,6 +55,31 @@ export function Button({
     }
   };
 
+  // Determine button background color based on variant
+  const getBackgroundColor = () => {
+    switch (variant) {
+      case 'secondary':
+        return theme.backgroundSecondary;
+      case 'danger':
+        return theme.danger;
+      case 'primary':
+      default:
+        return theme.primary;
+    }
+  };
+
+  // Determine text color based on variant
+  const getTextColor = () => {
+    switch (variant) {
+      case 'secondary':
+        return theme.text;
+      case 'danger':
+      case 'primary':
+      default:
+        return theme.buttonText;
+    }
+  };
+
   return (
     <AnimatedPressable
       onPress={disabled ? undefined : onPress}
@@ -62,7 +89,7 @@ export function Button({
       style={[
         styles.button,
         {
-          backgroundColor: theme.link,
+          backgroundColor: getBackgroundColor(),
           opacity: disabled ? 0.5 : 1,
         },
         style,
@@ -71,7 +98,7 @@ export function Button({
     >
       <ThemedText
         type="body"
-        style={[styles.buttonText, { color: theme.buttonText }]}
+        style={[styles.buttonText, { color: getTextColor() }]}
       >
         {children}
       </ThemedText>
@@ -81,12 +108,17 @@ export function Button({
 
 const styles = StyleSheet.create({
   button: {
-    height: Spacing.buttonHeight,
-    borderRadius: BorderRadius.full,
+    height: ButtonStandard.height,
+    minWidth: ButtonStandard.minWidth,
+    borderRadius: ButtonStandard.borderRadius,
+    paddingHorizontal: ButtonStandard.paddingHorizontal,
+    paddingVertical: ButtonStandard.paddingVertical,
     alignItems: "center",
     justifyContent: "center",
   },
   buttonText: {
-    fontWeight: "600",
+    fontWeight: ButtonStandard.fontWeight,
+    fontSize: ButtonStandard.fontSize,
+    lineHeight: ButtonStandard.lineHeight,
   },
 });

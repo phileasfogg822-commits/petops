@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Add/Edit Vaccination Form - Filled with Dummy Data</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background-color: rgba(0, 0, 0, 0.5);
+            display: flex;
+            justify-content: flex-end;
+            align-items: flex-end;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: rgba(0, 0, 0, 0.5);
+            display: flex;
+            justify-content: flex-end;
+            align-items: flex-end;
+        }
+
+        .modal-content {
+            background-color: #fff;
+            border-top-left-radius: 16px;
+            border-top-right-radius: 16px;
+            max-height: 90vh;
+            padding-bottom: 20px;
+            width: 100%;
+            max-width: 600px;
+            box-shadow: 0 -5px 15px rgba(0, 0, 0, 0.2);
+            overflow-y: auto;
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px;
+            border-bottom: 1px solid #e0e0e0;
+            position: sticky;
+            top: 0;
+            background-color: #fff;
+        }
+
+        .modal-header h1 {
+            font-size: 20px;
+            font-weight: 600;
+            color: #000;
+        }
+
+        .close-btn {
+            background: none;
+            border: none;
+            font-size: 24px;
+            cursor: pointer;
+            color: #666;
+        }
+
+        .form-container {
+            padding: 20px;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        .form-label {
+            font-size: 12px;
+            color: #999;
+            margin-bottom: 8px;
+            display: block;
+            font-weight: 500;
+        }
+
+        .form-label.required::after {
+            content: ' *';
+            color: #d32f2f;
+        }
+
+        .form-input,
+        .form-textarea,
+        .form-select {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            font-family: inherit;
+            color: #000;
+            background-color: #fafafa;
+        }
+
+        .form-input:focus,
+        .form-textarea:focus,
+        .form-select:focus {
+            outline: none;
+            border-color: #007AFF;
+            background-color: #fff;
+        }
+
+        .form-textarea {
+            resize: vertical;
+            min-height: 80px;
+        }
+
+        .button-group {
+            display: flex;
+            gap: 12px;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+
+        .button-pill {
+            padding: 8px 12px;
+            border-radius: 8px;
+            border: none;
+            font-size: 12px;
+            cursor: pointer;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            background-color: #f0f0f0;
+            color: #000;
+        }
+
+        .button-pill.active {
+            background-color: #007AFF;
+            color: #fff;
+        }
+
+        .button-pill:hover {
+            opacity: 0.8;
+        }
+
+        .row {
+            display: flex;
+            gap: 12px;
+        }
+
+        .row .form-group {
+            flex: 1;
+            margin-bottom: 0;
+        }
+
+        .attachment-list {
+            margin-top: 10px;
+            margin-bottom: 15px;
+        }
+
+        .attachment-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 8px 12px;
+            background-color: #f0f0f0;
+            border-radius: 6px;
+            margin-bottom: 8px;
+            font-size: 12px;
+        }
+
+        .remove-btn {
+            background: none;
+            border: none;
+            color: #d32f2f;
+            font-size: 16px;
+            cursor: pointer;
+            padding: 0;
+            margin-left: 10px;
+        }
+
+        .button-primary {
+            flex: 1;
+            padding: 12px 16px;
+            border-radius: 8px;
+            border: none;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background-color: #007AFF;
+            color: #fff;
+        }
+
+        .button-primary:hover {
+            opacity: 0.9;
+        }
+
+        .button-secondary {
+            flex: 1;
+            padding: 12px 16px;
+            border-radius: 8px;
+            border: none;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background-color: #f0f0f0;
+            color: #000;
+        }
+
+        .button-secondary:hover {
+            opacity: 0.8;
+        }
+
+        .add-attachment-btn {
+            width: 100%;
+            padding: 12px 16px;
+            border-radius: 8px;
+            border: none;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            background-color: #007AFF;
+            color: #fff;
+            margin-bottom: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+
+        .add-attachment-btn:hover {
+            opacity: 0.9;
+        }
+
+        .section-title {
+            font-size: 12px;
+            color: #999;
+            margin-bottom: 12px;
+            font-weight: 600;
+            display: block;
+            margin-top: 20px;
+        }
+
+        .section-title:first-child {
+            margin-top: 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="modal-overlay">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h1 id="modalTitle">Edit Vaccination</h1>
+                <button class="close-btn" onclick="closeModal()">✕</button>
+            </div>
+
+            <form class="form-container" id="vaccinationForm">
+                <!-- Vaccination Date -->
+                <div class="form-group">
+                    <label class="form-label required">Vaccination Date</label>
+                    <input type="date" class="form-input" id="vaccinationDate" required value="2026-01-20">
+                </div>
+
+                <!-- Vaccine Type -->
+                <div class="form-group">
+                    <label class="form-label required">Vaccine Type</label>
+                    <div class="button-group">
+                        <button type="button" class="button-pill active" onclick="selectVaccineType('DHPP', this)">DHPP</button>
+                        <button type="button" class="button-pill" onclick="selectVaccineType('Rabies', this)">Rabies</button>
+                        <button type="button" class="button-pill" onclick="selectVaccineType('Bordetella', this)">Bordetella</button>
+                        <button type="button" class="button-pill" onclick="selectVaccineType('Lyme', this)">Lyme</button>
+                        <button type="button" class="button-pill" onclick="selectVaccineType('Leukemia', this)">Leukemia</button>
+                        <button type="button" class="button-pill" onclick="selectVaccineType('Other', this)">Other</button>
+                    </div>
+                </div>
+
+                <!-- Vaccine Name -->
+                <div class="form-group">
+                    <label class="form-label required">Vaccine Name</label>
+                    <input type="text" class="form-input" id="vaccineName" placeholder="e.g., VANGUARD Plus5, Rabisin" value="VANGUARD Plus5 L4">
+                </div>
+
+                <!-- Administered By -->
+                <div class="form-group">
+                    <label class="form-label required">Administered By</label>
+                    <div class="button-group">
+                        <button type="button" class="button-pill active" onclick="selectVeterinarian('Dr. Smith', this)">Dr. Smith</button>
+                        <button type="button" class="button-pill" onclick="selectVeterinarian('Dr. Johnson', this)">Dr. Johnson</button>
+                        <button type="button" class="button-pill" onclick="selectVeterinarian('Dr. Williams', this)">Dr. Williams</button>
+                    </div>
+                    <span class="form-label" style="margin-top: 10px; display: block; color: #666;" id="selectedVeterinarian">Selected: Dr. Smith</span>
+                </div>
+
+                <!-- Route of Administration -->
+                <div class="form-group">
+                    <label class="form-label">Route of Administration</label>
+                    <div class="button-group">
+                        <button type="button" class="button-pill active" style="flex: 1;" onclick="selectRoute('Intramuscular (IM)', this)">Intramuscular (IM)</button>
+                        <button type="button" class="button-pill" style="flex: 1;" onclick="selectRoute('Subcutaneous (SC)', this)">Subcutaneous (SC)</button>
+                        <button type="button" class="button-pill" style="flex: 1;" onclick="selectRoute('Intranasal', this)">Intranasal</button>
+                    </div>
+                </div>
+
+                <!-- Site of Injection -->
+                <div class="form-group">
+                    <label class="form-label">Site of Injection</label>
+                    <input type="text" class="form-input" id="injectionSite" placeholder="e.g., Right shoulder, Left hindlimb" value="Right shoulder">
+                </div>
+
+
+
+                <!-- Reaction/Observations -->
+                <div class="form-group">
+                    <label class="form-label">Reaction/Observations</label>
+                    <textarea class="form-textarea" id="reaction" placeholder="Any reactions or observations (leave blank if none)" style="min-height: 80px;">No adverse reactions observed. Patient remained calm throughout vaccination process. Minor localized swelling at injection site, typical response. Resolved within 24 hours. Owner instructed to monitor for any further reactions.</textarea>
+                </div>
+
+                <!-- Notes -->
+                <div class="form-group">
+                    <label class="form-label">Notes (optional)</label>
+                    <textarea class="form-textarea" id="notes" placeholder="Additional notes" style="min-height: 80px;">Annual vaccination appointment. Pet is current on all vaccinations. Rabies booster due in 11 months. Recommend continued heartworm prevention. Owner reminded of importance of regular checkups.</textarea>
+                </div>
+
+                <!-- Attachments -->
+                <div class="form-group">
+                    <label class="form-label section-title">Attachments</label>
+                    <button type="button" class="add-attachment-btn" onclick="addAttachment()">
+                        📎 Add Attachment
+                    </button>
+                    <div class="attachment-list" id="attachmentsList">
+                        <div class="attachment-item">
+                            <span>📄 Vaccine_Certificate.pdf</span>
+                            <button type="button" class="remove-btn" onclick="removeAttachment(1)">✕</button>
+                        </div>
+                        <div class="attachment-item">
+                            <span>🖼️ Vaccination_Record_Photo.jpg</span>
+                            <button type="button" class="remove-btn" onclick="removeAttachment(2)">✕</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="button-group" style="margin-top: 30px;">
+                    <button type="submit" class="button-primary">Save</button>
+                    <button type="button" class="button-primary" style="background-color: #34C759;" onclick="saveAndPrint()">Save & Print</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        let attachments = [
+            { id: 1, name: 'Vaccine_Certificate.pdf', type: 'file' },
+            { id: 2, name: 'Vaccination_Record_Photo.jpg', type: 'image' }
+        ];
+        let selectedVaccineType = 'DHPP';
+        let selectedVeterinarian = 'Dr. Smith';
+        let selectedRoute = 'Intramuscular (IM)';
+
+        function selectVaccineType(type, btn) {
+            document.querySelectorAll('.button-group')[0].querySelectorAll('button').forEach(b => {
+                b.classList.remove('active');
+            });
+            btn.classList.add('active');
+            selectedVaccineType = type;
+            console.log('Selected Vaccine Type:', type);
+        }
+
+        function selectVeterinarian(vet, btn) {
+            document.querySelectorAll('.button-group')[1].querySelectorAll('button').forEach(b => {
+                b.classList.remove('active');
+            });
+            btn.classList.add('active');
+            selectedVeterinarian = vet;
+            document.getElementById('selectedVeterinarian').textContent = 'Selected: ' + vet;
+            console.log('Selected Veterinarian:', vet);
+        }
+
+        function selectRoute(route, btn) {
+            document.querySelectorAll('.button-group')[2].querySelectorAll('button').forEach(b => {
+                b.classList.remove('active');
+            });
+            btn.classList.add('active');
+            selectedRoute = route;
+            console.log('Selected Route:', route);
+        }
+
+        function addAttachment() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.onchange = (e) => {
+                const file = e.target.files[0];
+                if (file) {
+                    attachments.push({
+                        id: Date.now(),
+                        name: file.name,
+                        type: file.type.startsWith('image') ? 'image' : 'file'
+                    });
+                    renderAttachments();
+                }
+            };
+            input.click();
+        }
+
+        function removeAttachment(id) {
+            attachments = attachments.filter(a => a.id !== id);
+            renderAttachments();
+        }
+
+        function renderAttachments() {
+            const list = document.getElementById('attachmentsList');
+            list.innerHTML = attachments.map(a => `
+                <div class="attachment-item">
+                    <span>${a.type === 'image' ? '🖼️' : '📄'} ${a.name}</span>
+                    <button type="button" class="remove-btn" onclick="removeAttachment(${a.id})">✕</button>
+                </div>
+            `).join('');
+        }
+
+        function closeModal() {
+            alert('Modal closed');
+        }
+
+        function saveAndPrint() {
+            const formData = {
+                vaccinationDate: document.getElementById('vaccinationDate').value,
+                vaccineType: selectedVaccineType,
+                vaccineName: document.getElementById('vaccineName').value,
+                administeredBy: selectedVeterinarian,
+                route: selectedRoute,
+                injectionSite: document.getElementById('injectionSite').value,
+                manufacturer: document.getElementById('manufacturer').value,
+                lotNumber: document.getElementById('lotNumber').value,
+                expirationDate: document.getElementById('expirationDate').value,
+                vaccineDose: document.getElementById('vaccineDose').value,
+                nextBoosterDate: document.getElementById('nextBoosterDate').value,
+                status: selectedStatus,
+                reaction: document.getElementById('reaction').value,
+                instructions: document.getElementById('instructions').value,
+                notes: document.getElementById('notes').value,
+                reaction: document.getElementById('reaction('submit', (e) => {
+            e.preventDefault();
+            const formData = {
+                vaccinationDate: document.getElementById('vaccinationDate').value,
+                vaccineType: selectedVaccineType,
+                vaccineName: document.getElementById('vaccineName').value,
+                administeredBy: selectedVeterinarian,
+                route: selectedRoute,
+                injectionSite: document.getElementById('injectionSite').value,
+                manufacturer: document.getElementById('manufacturer').value,
+                lotNumber: document.getElementById('lotNumber').value,
+                expirationDate: document.getElementById('expirationDate').value,
+                vaccineDose: document.getElementById('vaccineDose').value,
+                nextBoosterDate: document.getElementById('nextBoosterDate').value,
+                status: selectedStatus,
+                reaction: document.getElementById('reaction').value,
+                instructions: document.getElementById('instructions').value,
+                notes: document.getElementById('notes').value,
+                attachments: attachments
+            };
+            console.log('Saved Form Data:', formData);
+            alert('Vaccination saved successfully!');
+        });
+    </script>
+</body>
+</html>reaction: document.getElementById('reaction

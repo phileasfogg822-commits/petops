@@ -1,0 +1,967 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Client Medical Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+<style>
+:root{
+  --ink:#0f172a;
+  --muted:#64748b;
+  --line:#e5e7eb;
+  --soft:#f8fafc;
+}
+*{box-sizing:border-box}
+
+body{
+  margin:0;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif;
+  background:#f1f5f9;
+  color:var(--ink);
+}
+
+/* ================= A4 PRINT ================= */
+@page{
+  size:A4;
+  margin:14mm;
+}
+@media print{
+  body{background:#fff}
+  .page{
+    margin:0;
+    padding-top:26mm;
+    padding-bottom:18mm;
+    border:none;
+  }
+  .print-header,
+  .print-footer{
+    position:fixed;
+    left:0;right:0;
+    display:flex;
+    background:#fff;
+  }
+  .print-header{
+    top:0;
+    padding:8mm 14mm 5mm;
+    border-bottom:1px solid var(--line);
+    font-size:12px;
+    justify-content:space-between;
+  }
+  .print-footer{
+    bottom:0;
+    padding:5mm 14mm 8mm;
+    border-top:1px solid var(--line);
+    font-size:11px;
+    color:var(--muted);
+    justify-content:space-between;
+  }
+  .section{break-inside:avoid}
+  .print-btn{display:none}
+}
+
+/* ================= PAGE ================= */
+.page{
+  max-width:900px;
+  margin:24px auto;
+  background:#fff;
+  border:1px solid var(--line);
+  padding:20px;
+}
+
+/* ================= HEADER ================= */
+.header{
+  display:flex;
+  justify-content:space-between;
+  border-bottom:1px solid var(--line);
+  padding-bottom:12px;
+}
+.brand{
+  display:flex;
+  gap:10px;
+}
+.logo{
+  width:40px;height:40px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  font-weight:700;
+  color:var(--muted);
+}
+.header h1{
+  margin:0;
+  font-size:15px;
+}
+.header small{
+  font-size:12px;
+  color:var(--muted);
+}
+.header-actions{
+  display:flex;
+  gap:8px;
+}
+.meta{
+  text-align:right;
+  font-size:12px;
+  color:var(--muted);
+}
+
+/* ================= PROFILE ================= */
+.profile{
+  margin-top:10px;
+  padding:10px;
+  border:1px solid var(--line);
+  background:var(--soft);
+  font-size:12px;
+}
+.profile-grid{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:6px 14px;
+}
+.profile span{
+  color:var(--muted);
+  font-weight:600;
+}
+
+/* ================= SECTIONS ================= */
+.section{
+  margin-top:16px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  overflow:hidden;
+}
+.section-header{
+  background:var(--soft);
+  padding:8px 12px;
+  font-size:12px;
+  font-weight:700;
+  text-transform:uppercase;
+}
+.section-body{
+  padding:12px;
+  font-size:13px;
+  line-height:1.55;
+}
+.section-body p{margin:0 0 8px}
+.section-body ul{margin:6px 0 0 18px}
+.section-body li{margin-bottom:4px}
+
+/* ================= FOOTER ================= */
+.footer{
+  margin-top:14px;
+  padding-top:8px;
+  border-top:1px solid var(--line);
+  font-size:12px;
+  color:var(--muted);
+  display:flex;
+  justify-content:space-between;
+}
+
+/* print helpers */
+.print-header,.print-footer{display:none}
+
+/* ================= BUTTONS ================= */
+.print-btn{
+  padding:8px 16px;
+  background:#007AFF;
+  color:#fff;
+  border:none;
+  border-radius:6px;
+  font-size:12px;
+  font-weight:600;
+  cursor:pointer;
+}
+.print-btn:hover{opacity:0.9}
+
+/* ================= REPORT FORM MODAL ================= */
+.modal-overlay{
+  position:fixed;
+  top:0;
+  left:0;
+  right:0;
+  bottom:0;
+  background:rgba(0,0,0,0.5);
+  display:none;
+  justify-content:center;
+  align-items:center;
+  z-index:1000;
+}
+.modal-overlay.active{display:flex}
+.modal-dialog{
+  background:#fff;
+  border-radius:12px;
+  padding:24px;
+  max-width:500px;
+  width:90%;
+  box-shadow:0 10px 40px rgba(0,0,0,0.2);
+}
+.modal-header{
+  font-size:18px;
+  font-weight:700;
+  margin-bottom:20px;
+  color:var(--ink);
+}
+.form-group{
+  margin-bottom:16px;
+}
+.form-label{
+  font-size:13px;
+  font-weight:600;
+  color:var(--muted);
+  margin-bottom:8px;
+  display:block;
+}
+.form-input{
+  width:100%;
+  padding:10px 12px;
+  border:1px solid var(--line);
+  border-radius:6px;
+  font-size:13px;
+  font-family:inherit;
+  color:var(--ink);
+  background:var(--soft);
+}
+.form-input:focus{
+  outline:none;
+  border-color:#007AFF;
+  background:#fff;
+}
+.checkbox-group{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:12px;
+  margin-top:8px;
+}
+.checkbox-item{
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+.checkbox-item input[type="checkbox"]{
+  cursor:pointer;
+}
+.checkbox-item label{
+  cursor:pointer;
+  font-size:13px;
+  margin:0;
+}
+.modal-footer{
+  display:flex;
+  gap:12px;
+  margin-top:24px;
+  justify-content:flex-end;
+}
+.btn-cancel{
+  padding:10px 20px;
+  background:var(--line);
+  color:var(--ink);
+  border:none;
+  border-radius:6px;
+  font-size:13px;
+  font-weight:600;
+  cursor:pointer;
+}
+.btn-cancel:hover{opacity:0.8}
+.btn-report{
+  padding:10px 20px;
+  background:#007AFF;
+  color:#fff;
+  border:none;
+  border-radius:6px;
+  font-size:13px;
+  font-weight:600;
+  cursor:pointer;
+}
+.btn-report:hover{opacity:0.9}
+
+</style>
+</head>
+<body>
+
+<!-- PRINT HEADER -->
+<div class="print-header">
+  <strong>Clinic Name</strong>
+  <span>Client Medical Report</span>
+</div>
+
+<!-- PRINT FOOTER -->
+<div class="print-footer">
+  <span>📞 +92-XXX-XXXXXXX | ✉️ clinic@email.com</span>
+  <span>Islamabad, Pakistan</span>
+</div>
+
+<div class="page" id="medicalReport">
+
+<!-- HEADER -->
+<div class="header">
+  <div class="brand">
+    <div class="logo">LOGO</div>
+    <div>
+      <h1>Clinic Name</h1>
+      <small>Client Medical Report</small>
+    </div>
+  </div>
+  <div class="header-actions">
+    <button class="print-btn" onclick="openReportForm()">📋 Report</button>
+  </div>
+  <div class="meta">
+    <div><strong>Ref:</strong> <span id="petRef">PET-000123</span></div>
+    <div><strong>Date:</strong> <span id="reportDate">28 Jan 2026</span></div>
+  </div>
+</div>
+
+<!-- PATIENT PROFILE -->
+<div class="profile">
+  <div class="profile-grid">
+    <div><span>Owner:</span> <span id="ownerName">—</span></div>
+    <div><span>Phone:</span> <span id="ownerPhone">—</span></div>
+    <div><span>Email:</span> <span id="ownerEmail">—</span></div>
+
+    <div><span>Pet:</span> <span id="petName">—</span></div>
+    <div><span>Breed:</span> <span id="petBreed">—</span></div>
+    <div><span>Gender:</span> <span id="petGender">—</span></div>
+
+    <div><span>DOB:</span> <span id="petDOB">—</span></div>
+    <div><span>Weight:</span> <span id="petWeight">—</span></div>
+    <div><span>Neutered:</span> <span id="petNeutered">—</span></div>
+
+    <div><span>Microchip:</span> <span id="petMicrochip">—</span></div>
+    <div><span>Allergies:</span> <span id="petAllergies">—</span></div>
+    <div><span>Insurance:</span> <span id="petInsurance">—</span></div>
+  </div>
+</div>
+
+<!-- DIAGNOSIS -->
+<div class="section" id="diagnosisSection" style="display:none">
+  <div class="section-header">Diagnosis</div>
+  <div class="section-body">
+    <p><strong>Date:</strong> <span id="diagnosisDate">—</span></p>
+    <p><strong>Reason for Visit:</strong> <span id="reasonForVisit">—</span></p>
+    <p><strong>Owner Observations:</strong> <span id="ownerObservations">—</span></p>
+    <p><strong>Duration:</strong> <span id="duration">—</span></p>
+    <p><strong>Appetite / Activity:</strong> <span id="appetiteActivity">—</span></p>
+    <p><strong>Exam Notes:</strong> <span id="examNotes">—</span></p>
+    <p><strong>Vitals:</strong> <span id="vitals">—</span></p>
+    <p><strong>Observable Signs:</strong> <span id="observableSigns">—</span></p>
+    <p><strong>Diagnosis:</strong> <span id="diagnosis">—</span></p>
+    <p><strong>Issue Type:</strong> <span id="issueType">—</span></p>
+    <p><strong>Certainty:</strong> <span id="certainty">—</span></p>
+    <p><strong>Notes:</strong> <span id="diagnosisNotes">—</span></p>
+    <p><strong>Diagnosed By:</strong> <span id="diagnosedBy">—</span></p>
+  </div>
+</div>
+
+<!-- PROCEDURE -->
+<div class="section" id="procedureSection" style="display:none">
+  <div class="section-header">Procedure</div>
+  <div class="section-body">
+    <p><strong>Date:</strong> <span id="procedureDate">—</span></p>
+    <p><strong>Category:</strong> <span id="procedureCategory">—</span></p>
+    <p><strong>Procedure:</strong> <span id="procedureName">—</span></p>
+    <p><strong>Description:</strong> <span id="procedureDescription">—</span></p>
+    <p><strong>Clinical Notes:</strong> <span id="clinicalNotes">—</span></p>
+    <p><strong>Follow-up Notes:</strong> <span id="followUpNotes">—</span></p>
+  </div>
+</div>
+
+<!-- PRESCRIPTION -->
+<div class="section" id="prescriptionSection" style="display:none">
+  <div class="section-header">Prescription</div>
+  <div class="section-body">
+    <p><strong>Date:</strong> <span id="prescriptionDate">—</span></p>
+    <p><strong>Prescribed By:</strong> <span id="prescribedBy">—</span></p>
+    <p><strong>Status:</strong> <span id="prescriptionStatus">—</span></p>
+    <p><strong>Medications:</strong></p>
+    <ul id="medicationsList"></ul>
+    <p><strong>Instructions:</strong> <span id="instructions">—</span></p>
+  </div>
+</div>
+
+<!-- VACCINATION -->
+<div class="section" id="vaccinationSection" style="display:none">
+  <div class="section-header">Vaccination</div>
+  <div class="section-body">
+    <p><strong>Date:</strong> <span id="vaccinationDate">—</span></p>
+    <p><strong>Category:</strong> <span id="vaccinationCategory">—</span></p>
+    <p><strong>Vaccines Administered:</strong></p>
+    <ul id="vaccinesList"></ul>
+    <p><strong>Manufacturer:</strong> <span id="manufacturer">—</span></p>
+    <p><strong>Injection Site:</strong> <span id="injectionSite">—</span></p>
+    <p><strong>Administered By:</strong> <span id="administeredBy">—</span></p>
+    <p><strong>Status:</strong> <span id="vaccinationStatus">—</span></p>
+    <p><strong>Total Cost:</strong> <span id="totalCost">—</span></p>
+  </div>
+</div>
+
+<!-- FOOTER -->
+<div class="footer">
+  <span>📞 +92-XXX-XXXXXXX | ✉️ clinic@email.com</span>
+  <span>Islamabad, Pakistan</span>
+</div>
+
+</div>
+
+<!-- REPORT FORM MODAL -->
+<div class="modal-overlay" id="reportModal">
+  <div class="modal-dialog">
+    <div class="modal-header">Generate Medical Report</div>
+    
+    <div class="form-group">
+      <label class="form-label">Report Date</label>
+      <input type="date" class="form-input" id="reportFormDate">
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Select Sections to Include</label>
+      <div class="checkbox-group">
+        <div class="checkbox-item">
+          <input type="checkbox" id="includeDiagnosis" checked>
+          <label for="includeDiagnosis">Diagnosis</label>
+        </div>
+        <div class="checkbox-item">
+          <input type="checkbox" id="includeProcedure" checked>
+          <label for="includeProcedure">Procedure</label>
+        </div>
+        <div class="checkbox-item">
+          <input type="checkbox" id="includePrescription" checked>
+          <label for="includePrescription">Prescription</label>
+        </div>
+        <div class="checkbox-item">
+          <input type="checkbox" id="includeVaccination" checked>
+          <label for="includeVaccination">Vaccination</label>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-footer">
+      <button class="btn-cancel" onclick="closeReportForm()">Cancel</button>
+      <button class="btn-report" onclick="generateReport()">Report</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// Function to populate report data from database
+function populateMedicalReport(data) {
+  // Header data
+  document.getElementById('petRef').textContent = data.petRef || 'PET-000123';
+  document.getElementById('reportDate').textContent = data.reportDate || new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  
+  // Patient profile
+  document.getElementById('ownerName').textContent = data.ownerName || '—';
+  document.getElementById('ownerPhone').textContent = data.ownerPhone || '—';
+  document.getElementById('ownerEmail').textContent = data.ownerEmail || '—';
+  document.getElementById('petName').textContent = data.petName || '—';
+  document.getElementById('petBreed').textContent = data.petBreed || '—';
+  document.getElementById('petGender').textContent = data.petGender || '—';
+  document.getElementById('petDOB').textContent = data.petDOB || '—';
+  document.getElementById('petWeight').textContent = data.petWeight || '—';
+  document.getElementById('petNeutered').textContent = data.petNeutered || '—';
+  document.getElementById('petMicrochip').textContent = data.petMicrochip || '—';
+  document.getElementById('petAllergies').textContent = data.petAllergies || '—';
+  document.getElementById('petInsurance').textContent = data.petInsurance || '—';
+  
+  // Diagnosis section
+  if (data.diagnosis) {
+    document.getElementById('diagnosisSection').style.display = 'block';
+    document.getElementById('diagnosisDate').textContent = data.diagnosis.date || '—';
+    document.getElementById('reasonForVisit').textContent = data.diagnosis.reasonForVisit || '—';
+    document.getElementById('ownerObservations').textContent = data.diagnosis.ownerObservations || '—';
+    document.getElementById('duration').textContent = data.diagnosis.duration || '—';
+    document.getElementById('appetiteActivity').textContent = data.diagnosis.appetiteActivity || '—';
+    document.getElementById('examNotes').textContent = data.diagnosis.examNotes || '—';
+    document.getElementById('vitals').textContent = data.diagnosis.vitals || '—';
+    document.getElementById('observableSigns').textContent = data.diagnosis.observableSigns || '—';
+    document.getElementById('diagnosis').textContent = data.diagnosis.diagnosis || '—';
+    document.getElementById('issueType').textContent = data.diagnosis.issueType || '—';
+    document.getElementById('certainty').textContent = data.diagnosis.certainty || '—';
+    document.getElementById('diagnosisNotes').textContent = data.diagnosis.notes || '—';
+    document.getElementById('diagnosedBy').textContent = data.diagnosis.diagnosedBy || '—';
+  }
+  
+  // Procedure section
+  if (data.procedure) {
+    document.getElementById('procedureSection').style.display = 'block';
+    document.getElementById('procedureDate').textContent = data.procedure.date || '—';
+    document.getElementById('procedureCategory').textContent = data.procedure.category || '—';
+    document.getElementById('procedureName').textContent = data.procedure.procedure || '—';
+    document.getElementById('procedureDescription').textContent = data.procedure.description || '—';
+    document.getElementById('clinicalNotes').textContent = data.procedure.clinicalNotes || '—';
+    document.getElementById('followUpNotes').textContent = data.procedure.followUpNotes || '—';
+  }
+  
+  // Prescription section
+  if (data.prescription) {
+    document.getElementById('prescriptionSection').style.display = 'block';
+    document.getElementById('prescriptionDate').textContent = data.prescription.date || '—';
+    document.getElementById('prescribedBy').textContent = data.prescription.prescribedBy || '—';
+    document.getElementById('prescriptionStatus').textContent = data.prescription.status || '—';
+    
+    const medicationsList = document.getElementById('medicationsList');
+    medicationsList.innerHTML = '';
+    if (data.prescription.medications && Array.isArray(data.prescription.medications)) {
+      data.prescription.medications.forEach(med => {
+        const li = document.createElement('li');
+        li.textContent = med;
+        medicationsList.appendChild(li);
+      });
+    }
+    
+    document.getElementById('instructions').textContent = data.prescription.instructions || '—';
+  }
+  
+  // Vaccination section
+  if (data.vaccination) {
+    document.getElementById('vaccinationSection').style.display = 'block';
+    document.getElementById('vaccinationDate').textContent = data.vaccination.date || '—';
+    document.getElementById('vaccinationCategory').textContent = data.vaccination.category || '—';
+    
+    const vaccinesList = document.getElementById('vaccinesList');
+    vaccinesList.innerHTML = '';
+    if (data.vaccination.vaccines && Array.isArray(data.vaccination.vaccines)) {
+      data.vaccination.vaccines.forEach(vaccine => {
+        const li = document.createElement('li');
+        li.textContent = vaccine;
+        vaccinesList.appendChild(li);
+      });
+    }
+    
+    document.getElementById('manufacturer').textContent = data.vaccination.manufacturer || '—';
+    document.getElementById('injectionSite').textContent = data.vaccination.injectionSite || '—';
+    document.getElementById('administeredBy').textContent = data.vaccination.administeredBy || '—';
+    document.getElementById('vaccinationStatus').textContent = data.vaccination.status || '—';
+    document.getElementById('totalCost').textContent = data.vaccination.totalCost || '—';
+  }
+}
+
+}
+
+// Open report form modal
+function openReportForm() {
+  const modal = document.getElementById('reportModal');
+  modal.classList.add('active');
+  
+  // Set today's date as default
+  const today = new Date().toISOString().split('T')[0];
+  document.getElementById('reportFormDate').value = today;
+}
+
+// Close report form modal
+function closeReportForm() {
+  const modal = document.getElementById('reportModal');
+  modal.classList.remove('active');
+}
+
+// Generate report as HTML page
+function generateReport() {
+  const reportDate = document.getElementById('reportFormDate').value;
+  const includeDiagnosis = document.getElementById('includeDiagnosis').checked;
+  const includeProcedure = document.getElementById('includeProcedure').checked;
+  const includePrescription = document.getElementById('includePrescription').checked;
+  const includeVaccination = document.getElementById('includeVaccination').checked;
+  
+  // Build HTML report
+  let reportHTML = buildReportHTML(reportDate, includeDiagnosis, includeProcedure, includePrescription, includeVaccination);
+  
+  // Open in new window/tab
+  const newWindow = window.open('', '_blank');
+  newWindow.document.write(reportHTML);
+  newWindow.document.close();
+  
+  // Close the modal
+  closeReportForm();
+}
+
+// Build the complete HTML report
+function buildReportHTML(reportDate, includeDiagnosis, includeProcedure, includePrescription, includeVaccination) {
+  const data = currentMedicalData;
+  
+  let sectionsHTML = '';
+  
+  if (includeDiagnosis && data.diagnosis) {
+    sectionsHTML += `
+    <div class="section">
+      <div class="section-header">Diagnosis</div>
+      <div class="section-body">
+        <p><strong>Date:</strong> ${data.diagnosis.date || '—'}</p>
+        <p><strong>Reason for Visit:</strong> ${data.diagnosis.reasonForVisit || '—'}</p>
+        <p><strong>Owner Observations:</strong> ${data.diagnosis.ownerObservations || '—'}</p>
+        <p><strong>Duration:</strong> ${data.diagnosis.duration || '—'}</p>
+        <p><strong>Appetite / Activity:</strong> ${data.diagnosis.appetiteActivity || '—'}</p>
+        <p><strong>Exam Notes:</strong> ${data.diagnosis.examNotes || '—'}</p>
+        <p><strong>Vitals:</strong> ${data.diagnosis.vitals || '—'}</p>
+        <p><strong>Observable Signs:</strong> ${data.diagnosis.observableSigns || '—'}</p>
+        <p><strong>Diagnosis:</strong> ${data.diagnosis.diagnosis || '—'}</p>
+        <p><strong>Issue Type:</strong> ${data.diagnosis.issueType || '—'}</p>
+        <p><strong>Certainty:</strong> ${data.diagnosis.certainty || '—'}</p>
+        <p><strong>Notes:</strong> ${data.diagnosis.notes || '—'}</p>
+        <p><strong>Diagnosed By:</strong> ${data.diagnosis.diagnosedBy || '—'}</p>
+      </div>
+    </div>
+    `;
+  }
+  
+  if (includeProcedure && data.procedure) {
+    sectionsHTML += `
+    <div class="section">
+      <div class="section-header">Procedure</div>
+      <div class="section-body">
+        <p><strong>Date:</strong> ${data.procedure.date || '—'}</p>
+        <p><strong>Category:</strong> ${data.procedure.category || '—'}</p>
+        <p><strong>Procedure:</strong> ${data.procedure.procedure || '—'}</p>
+        <p><strong>Description:</strong> ${data.procedure.description || '—'}</p>
+        <p><strong>Clinical Notes:</strong> ${data.procedure.clinicalNotes || '—'}</p>
+        <p><strong>Follow-up Notes:</strong> ${data.procedure.followUpNotes || '—'}</p>
+      </div>
+    </div>
+    `;
+  }
+  
+  if (includePrescription && data.prescription) {
+    let medsHTML = '';
+    if (data.prescription.medications && Array.isArray(data.prescription.medications)) {
+      medsHTML = '<ul>' + data.prescription.medications.map(med => `<li>${med}</li>`).join('') + '</ul>';
+    }
+    sectionsHTML += `
+    <div class="section">
+      <div class="section-header">Prescription</div>
+      <div class="section-body">
+        <p><strong>Date:</strong> ${data.prescription.date || '—'}</p>
+        <p><strong>Prescribed By:</strong> ${data.prescription.prescribedBy || '—'}</p>
+        <p><strong>Status:</strong> ${data.prescription.status || '—'}</p>
+        <p><strong>Medications:</strong></p>
+        ${medsHTML}
+        <p><strong>Instructions:</strong> ${data.prescription.instructions || '—'}</p>
+      </div>
+    </div>
+    `;
+  }
+  
+  if (includeVaccination && data.vaccination) {
+    let vaccinesHTML = '';
+    if (data.vaccination.vaccines && Array.isArray(data.vaccination.vaccines)) {
+      vaccinesHTML = '<ul>' + data.vaccination.vaccines.map(vaccine => `<li>${vaccine}</li>`).join('') + '</ul>';
+    }
+    sectionsHTML += `
+    <div class="section">
+      <div class="section-header">Vaccination</div>
+      <div class="section-body">
+        <p><strong>Date:</strong> ${data.vaccination.date || '—'}</p>
+        <p><strong>Category:</strong> ${data.vaccination.category || '—'}</p>
+        <p><strong>Vaccines Administered:</strong></p>
+        ${vaccinesHTML}
+        <p><strong>Manufacturer:</strong> ${data.vaccination.manufacturer || '—'}</p>
+        <p><strong>Injection Site:</strong> ${data.vaccination.injectionSite || '—'}</p>
+        <p><strong>Administered By:</strong> ${data.vaccination.administeredBy || '—'}</p>
+        <p><strong>Status:</strong> ${data.vaccination.status || '—'}</p>
+        <p><strong>Total Cost:</strong> ${data.vaccination.totalCost || '—'}</p>
+      </div>
+    </div>
+    `;
+  }
+  
+  return `
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Client Medical Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+:root{
+  --ink:#0f172a;
+  --muted:#64748b;
+  --line:#e5e7eb;
+  --soft:#f8fafc;
+}
+*{box-sizing:border-box}
+
+body{
+  margin:0;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif;
+  background:#f1f5f9;
+  color:var(--ink);
+}
+
+@page{
+  size:A4;
+  margin:14mm;
+}
+@media print{
+  body{background:#fff}
+  .page{
+    margin:0;
+    padding-top:26mm;
+    padding-bottom:18mm;
+    border:none;
+  }
+  .print-header,
+  .print-footer{
+    position:fixed;
+    left:0;right:0;
+    display:flex;
+    background:#fff;
+  }
+  .print-header{
+    top:0;
+    padding:8mm 14mm 5mm;
+    border-bottom:1px solid var(--line);
+    font-size:12px;
+    justify-content:space-between;
+  }
+  .print-footer{
+    bottom:0;
+    padding:5mm 14mm 8mm;
+    border-top:1px solid var(--line);
+    font-size:11px;
+    color:var(--muted);
+    justify-content:space-between;
+  }
+  .section{break-inside:avoid}
+  .print-btn{display:none}
+}
+
+.page{
+  max-width:900px;
+  margin:24px auto;
+  background:#fff;
+  border:1px solid var(--line);
+  padding:20px;
+}
+
+.header{
+  display:flex;
+  justify-content:space-between;
+  border-bottom:1px solid var(--line);
+  padding-bottom:12px;
+}
+.brand{
+  display:flex;
+  gap:10px;
+}
+.logo{
+  width:40px;height:40px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  font-weight:700;
+  color:var(--muted);
+}
+.header h1{
+  margin:0;
+  font-size:15px;
+}
+.header small{
+  font-size:12px;
+  color:var(--muted);
+}
+.header-actions{
+  display:flex;
+  gap:8px;
+}
+.meta{
+  text-align:right;
+  font-size:12px;
+  color:var(--muted);
+}
+
+.profile{
+  margin-top:10px;
+  padding:10px;
+  border:1px solid var(--line);
+  background:var(--soft);
+  font-size:12px;
+}
+.profile-grid{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:6px 14px;
+}
+.profile span{
+  color:var(--muted);
+  font-weight:600;
+}
+
+.section{
+  margin-top:16px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  overflow:hidden;
+}
+.section-header{
+  background:var(--soft);
+  padding:8px 12px;
+  font-size:12px;
+  font-weight:700;
+  text-transform:uppercase;
+}
+.section-body{
+  padding:12px;
+  font-size:13px;
+  line-height:1.55;
+}
+.section-body p{margin:0 0 8px}
+.section-body ul{margin:6px 0 0 18px}
+.section-body li{margin-bottom:4px}
+
+.footer{
+  margin-top:14px;
+  padding-top:8px;
+  border-top:1px solid var(--line);
+  font-size:12px;
+  color:var(--muted);
+  display:flex;
+  justify-content:space-between;
+}
+
+.print-header,.print-footer{display:none}
+
+.print-btn{
+  padding:8px 16px;
+  background:#007AFF;
+  color:#fff;
+  border:none;
+  border-radius:6px;
+  font-size:12px;
+  font-weight:600;
+  cursor:pointer;
+}
+.print-btn:hover{opacity:0.9}
+</style>
+</head>
+
+<body>
+
+<div class="print-header">
+  <strong>Clinic Name</strong>
+  <span>Client Medical Report</span>
+</div>
+
+<div class="print-footer">
+  <span>📞 +92-XXX-XXXXXXX | ✉️ clinic@email.com</span>
+  <span>Islamabad, Pakistan</span>
+</div>
+
+<div class="page">
+
+<div class="header">
+  <div class="brand">
+    <div class="logo">LOGO</div>
+    <div>
+      <h1>Clinic Name</h1>
+      <small>Client Medical Report</small>
+    </div>
+  </div>
+  <div class="meta">
+    <div><strong>Ref:</strong> ${data.petRef || 'PET-000123'}</div>
+    <div><strong>Date:</strong> ${reportDate}</div>
+  </div>
+</div>
+
+<div class="profile">
+  <div class="profile-grid">
+    <div><span>Owner:</span> ${data.ownerName || '—'}</div>
+    <div><span>Phone:</span> ${data.ownerPhone || '—'}</div>
+    <div><span>Email:</span> ${data.ownerEmail || '—'}</div>
+
+    <div><span>Pet:</span> ${data.petName || '—'}</div>
+    <div><span>Breed:</span> ${data.petBreed || '—'}</div>
+    <div><span>Gender:</span> ${data.petGender || '—'}</div>
+
+    <div><span>DOB:</span> ${data.petDOB || '—'}</div>
+    <div><span>Weight:</strong> ${data.petWeight || '—'}</div>
+    <div><span>Neutered:</strong> ${data.petNeutered || '—'}</div>
+
+    <div><span>Microchip:</strong> ${data.petMicrochip || '—'}</div>
+    <div><span>Allergies:</strong> ${data.petAllergies || '—'}</div>
+    <div><span>Insurance:</strong> ${data.petInsurance || '—'}</div>
+  </div>
+</div>
+
+${sectionsHTML}
+
+<div class="footer">
+  <span>📞 +92-XXX-XXXXXXX | ✉️ clinic@email.com</span>
+  <span>Islamabad, Pakistan</span>
+</div>
+
+</div>
+</body>
+</html>
+  `;
+}
+
+// Example: Call with sample data
+window.addEventListener('load', function() {
+  populateMedicalReport({
+    petRef: 'PET-001',
+    reportDate: '31 Jan 2026',
+    ownerName: 'John Smith',
+    ownerPhone: '+1 555-0123',
+    ownerEmail: 'john.smith@email.com',
+    petName: 'Maxi (dog)',
+    petBreed: 'Golden Retriever',
+    petGender: 'Male',
+    petDOB: 'N/A',
+    petWeight: 'N/A',
+    petNeutered: 'No',
+    petMicrochip: 'N/A',
+    petAllergies: 'None',
+    petInsurance: 'None',
+    diagnosis: {
+      date: '31 Jan 2026',
+      reasonForVisit: '2323',
+      ownerObservations: '23wqef',
+      duration: 'as2',
+      appetiteActivity: 'asd',
+      examNotes: 'ASAC',
+      vitals: 'ASASCER',
+      observableSigns: 'ERGEVRE',
+      diagnosis: 'se e ae adsa dsse',
+      issueType: 'Chronic',
+      certainty: 'medium',
+      notes: 'se e ae adsa dsse',
+      diagnosedBy: 'bisma'
+    },
+    procedure: {
+      date: '31 Jan 2026',
+      category: 'ADA SDFAD',
+      procedure: 'Suture Kit22, IV Set111',
+      description: ' x d S',
+      clinicalNotes: 'se e ae adsa dsse',
+      followUpNotes: 'DASD ASD'
+    },
+    prescription: {
+      date: '31 Jan 2026',
+      prescribedBy: 'usama',
+      status: 'active',
+      medications: ['Amoxicillin 500mg — asdfasdf — asdfasdf — 23 days'],
+      instructions: 'sadfaf waeef adad fasfw efead  asfefsdd sd'
+    },
+    vaccination: {
+      date: '31 Jan 2026',
+      category: 'Core',
+      vaccines: [
+        'Rabies Vaccine2 (Qty: 1)',
+        'Rabies Vaccine3 (Qty: 1)',
+        'Rabies Vaccine1 (Qty: 1)',
+        'Rabies Vaccine4 (Qty: 1)',
+        'Rabies Vaccine5 (Qty: 1)'
+      ],
+      manufacturer: 'VetVax',
+      injectionSite: 'Left shoulder',
+      administeredBy: 'usama',
+      status: 'given',
+      totalCost: '25'
+    }
+  });
+});
+
+</script>
+</body>
+</html>

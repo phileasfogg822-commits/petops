@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Add/Edit Patient Info Form - Filled with Dummy Data</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background-color: rgba(0, 0, 0, 0.5);
+            display: flex;
+            justify-content: flex-end;
+            align-items: flex-end;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: rgba(0, 0, 0, 0.5);
+            display: flex;
+            justify-content: flex-end;
+            align-items: flex-end;
+        }
+
+        .modal-content {
+            background-color: #fff;
+            border-top-left-radius: 16px;
+            border-top-right-radius: 16px;
+            max-height: 90vh;
+            padding-bottom: 20px;
+            width: 100%;
+            max-width: 600px;
+            box-shadow: 0 -5px 15px rgba(0, 0, 0, 0.2);
+            overflow-y: auto;
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px;
+            border-bottom: 1px solid #e0e0e0;
+            position: sticky;
+            top: 0;
+            background-color: #fff;
+        }
+
+        .modal-header h1 {
+            font-size: 20px;
+            font-weight: 600;
+            color: #000;
+        }
+
+        .close-btn {
+            background: none;
+            border: none;
+            font-size: 24px;
+            cursor: pointer;
+            color: #666;
+        }
+
+        .form-container {
+            padding: 20px;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        .form-label {
+            font-size: 12px;
+            color: #999;
+            margin-bottom: 8px;
+            display: block;
+            font-weight: 500;
+        }
+
+        .form-label.required::after {
+            content: ' *';
+            color: #d32f2f;
+        }
+
+        .form-input,
+        .form-textarea,
+        .form-select {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            font-family: inherit;
+            color: #000;
+            background-color: #fafafa;
+        }
+
+        .form-input:focus,
+        .form-textarea:focus,
+        .form-select:focus {
+            outline: none;
+            border-color: #007AFF;
+            background-color: #fff;
+        }
+
+        .form-textarea {
+            resize: vertical;
+            min-height: 80px;
+        }
+
+        .row {
+            display: flex;
+            gap: 12px;
+        }
+
+        .row .form-group {
+            flex: 1;
+            margin-bottom: 0;
+        }
+
+        .section-divider {
+            height: 1px;
+            background-color: #e0e0e0;
+            margin: 24px 0;
+        }
+
+        .section-title {
+            font-size: 12px;
+            color: #999;
+            margin-bottom: 12px;
+            font-weight: 600;
+            display: block;
+            margin-top: 20px;
+        }
+
+        .section-title:first-child {
+            margin-top: 0;
+        }
+
+        .button-primary {
+            flex: 1;
+            padding: 12px 16px;
+            border-radius: 8px;
+            border: none;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background-color: #007AFF;
+            color: #fff;
+        }
+
+        .button-primary:hover {
+            opacity: 0.9;
+        }
+
+        .button-group {
+            display: flex;
+            gap: 12px;
+            margin-top: 30px;
+        }
+
+        .checkbox-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .checkbox-group input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+        }
+
+        .checkbox-group label {
+            margin: 0;
+            font-size: 14px;
+            cursor: pointer;
+            flex: 1;
+            color: #000;
+        }
+    </style>
+</head>
+<body>
+    <div class="modal-overlay">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h1 id="modalTitle">Edit Patient Information</h1>
+                <button class="close-btn" onclick="closeModal()">✕</button>
+            </div>
+
+            <form class="form-container" id="patientForm">
+                <!-- OWNER/PATIENT INFORMATION SECTION -->
+                <label class="form-label section-title">Owner/Patient Information</label>
+
+                <!-- Owner Full Name -->
+                <div class="form-group">
+                    <label class="form-label required">Owner Full Name</label>
+                    <input type="text" class="form-input" id="ownerName" placeholder="e.g., John Michael Smith" required value="Robert William Thompson">
+                </div>
+
+                <!-- Contact Information Row -->
+                <div class="row">
+                    <div class="form-group">
+                        <label class="form-label required">Phone Number</label>
+                        <input type="tel" class="form-input" id="phoneNumber" placeholder="(555) 123-4567" required value="(212) 555-0147">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Alternate Phone</label>
+                        <input type="tel" class="form-input" id="alternatePhone" placeholder="(555) 987-6543" value="(212) 555-0148">
+                    </div>
+                </div>
+
+                <!-- Email -->
+                <div class="form-group">
+                    <label class="form-label required">Email Address</label>
+                    <input type="email" class="form-input" id="email" placeholder="john.smith@email.com" required value="robert.thompson@businessmail.com">
+                </div>
+
+                <!-- PET INFORMATION SECTION -->
+                <label class="form-label section-title" style="margin-top: 24px;">Pet Information</label>
+
+                <!-- Pet Name -->
+                <div class="form-group">
+                    <label class="form-label required">Pet Name</label>
+                    <input type="text" class="form-input" id="petName" placeholder="e.g., Max, Bella, Charlie" required value="Max">
+                </div>
+
+                <!-- Pet Species -->
+                <div class="form-group">
+                    <label class="form-label required">Species</label>
+                    <select class="form-select" id="petSpecies" required>
+                        <option value="">Select species</option>
+                        <option value="dog" selected>Dog</option>
+                        <option value="cat">Cat</option>
+                        <option value="bird">Bird</option>
+                        <option value="rabbit">Rabbit</option>
+                        <option value="other">Other</option>
+                    </select>
+                </div>
+
+                <!-- Pet Breed and Gender Row -->
+                <div class="row">
+                    <div class="form-group">
+                        <label class="form-label required">Breed</label>
+                        <input type="text" class="form-input" id="petBreed" placeholder="e.g., Golden Retriever" required value="Golden Retriever">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label required">Gender</label>
+                        <select class="form-select" id="petGender" required>
+                            <option value="">Select gender</option>
+                            <option value="male" selected>Male</option>
+                            <option value="female">Female</option>
+                            <option value="unknown">Unknown</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Date of Birth -->
+                <div class="form-group">
+                    <label class="form-label">Date of Birth</label>
+                    <input type="date" class="form-input" id="petDOB" placeholder="Birth date" value="2019-03-15">
+                </div>
+
+                <!-- Color/Markings and Weight Row -->
+                <div class="row">
+                    <div class="form-group">
+                        <label class="form-label">Color/Markings</label>
+                        <input type="text" class="form-input" id="petColor" placeholder="e.g., Golden with white spots" value="Golden with white chest">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Weight</label>
+                        <input type="number" class="form-input" id="petWeight" placeholder="Weight" step="0.1" min="0" value="68.5">
+                    </div>
+                </div>
+
+                <!-- Microchip ID -->
+                <div class="form-group">
+                    <label class="form-label">Microchip ID</label>
+                    <input type="text" class="form-input" id="microchipId" placeholder="e.g., 985112004509880" value="985112004509880">
+                </div>
+
+                <!-- Neutered/Spayed -->
+                <div class="form-group">
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="petNeutered" checked>
+                        <label for="petNeutered">Neutered/Spayed</label>
+                    </div>
+                </div>
+
+                <!-- Allergies -->
+                <div class="form-group">
+                    <label class="form-label">Allergies</label>
+                    <textarea class="form-textarea" id="allergies" placeholder="e.g., Chicken, Dairy, Corn" style="min-height: 60px;">Chicken (severe - causes vomiting), Corn flour</textarea>
+                </div>
+
+                <!-- Chronic Conditions -->
+                <div class="form-group">
+                    <label class="form-label">Chronic Conditions</label>
+                    <textarea class="form-textarea" id="chronicConditions" placeholder="e.g., Arthritis, Hip dysplasia, IBD" style="min-height: 60px;">Early-stage hip dysplasia. Occasional ear infections (seasonal). Sensitive stomach.</textarea>
+                </div>
+
+                <!-- Behavioral Warnings -->
+                <div class="form-group">
+                    <label class="form-label">Behavioral Warnings</label>
+                    <textarea class="form-textarea" id="behavioralWarnings" placeholder="e.g., Aggressive with strangers, Anxious during examinations" style="min-height: 60px;">Very friendly with people and other dogs. Can be anxious during nail trimming. Loves treats and responds well to positive reinforcement.</textarea>
+                </div>
+
+                <!-- Address Section -->
+                <label class="form-label section-title" style="margin-top: 24px;">Address</label>
+
+                <!-- Street Address -->
+                <div class="form-group">
+                    <label class="form-label required">Street Address</label>
+                    <input type="text" class="form-input" id="street" placeholder="123 Oak Avenue" required value="427 Madison Avenue, Suite 500">
+                </div>
+
+                <!-- City, State, ZIP -->
+                <div class="row">
+                    <div class="form-group">
+                        <label class="form-label required">City</label>
+                        <input type="text" class="form-input" id="city" placeholder="New York" required value="New York">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label required">State/Province</label>
+                        <input type="text" class="form-input" id="state" placeholder="NY" required value="NY">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label required">ZIP/Postal Code</label>
+                        <input type="text" class="form-input" id="zip" placeholder="10001" required value="10022">
+                    </div>
+                </div>
+
+                <!-- Country -->
+                <div class="form-group">
+                    <label class="form-label">Country</label>
+                    <input type="text" class="form-input" id="country" placeholder="United States" value="United States">
+                </div>
+
+                <!-- Emergency Contact Section -->
+                <label class="form-label section-title" style="margin-top: 24px;">Emergency Contact</label>
+
+                <!-- Emergency Contact Name -->
+                <div class="form-group">
+                    <label class="form-label">Emergency Contact Name</label>
+                    <input type="text" class="form-input" id="emergencyName" placeholder="Jane Smith" value="Margaret Thompson">
+                </div>
+
+                <!-- Emergency Contact Relationship -->
+                <div class="row">
+                    <div class="form-group">
+                        <label class="form-label">Relationship</label>
+                        <input type="text" class="form-input" id="emergencyRelationship" placeholder="Spouse, Parent, Friend" value="Sister">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Emergency Phone</label>
+                        <input type="tel" class="form-input" id="emergencyPhone" placeholder="(555) 321-0987" value="(212) 555-0152">
+                    </div>
+                </div>
+
+                <!-- Additional Information Section -->
+                <label class="form-label section-title" style="margin-top: 24px;">Additional Information</label>
+
+                <!-- Occupation -->
+                <div class="form-group">
+                    <label class="form-label">Occupation</label>
+                    <input type="text" class="form-input" id="occupation" placeholder="e.g., Software Engineer, Manager" value="Executive Director, Financial Services">
+                </div>
+
+                <!-- Insurance Information -->
+                <div class="form-group">
+                    <label class="form-label">Pet Insurance Company</label>
+                    <input type="text" class="form-input" id="insuranceCompany" placeholder="e.g., Petplan, Nationwide" value="Nationwide Pet Insurance">
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label">Insurance Policy Number</label>
+                    <input type="text" class="form-input" id="insurancePolicyNumber" placeholder="Policy ID" value="NWI-2024-445892">
+                </div>
+
+                <!-- Preferred Contact Method -->
+                <div class="form-group">
+                    <label class="form-label">Preferred Contact Method</label>
+                    <select class="form-select" id="preferredContact">
+                        <option value="">Select preferred method</option>
+                        <option value="phone" selected>Phone</option>
+                        <option value="email">Email</option>
+                        <option value="sms">SMS/Text</option>
+                        <option value="mail">Mail</option>
+                    </select>
+                </div>
+
+                <!-- Additional Notes -->
+                <div class="form-group">
+                    <label class="form-label">Additional Notes</label>
+                    <textarea class="form-textarea" id="notes" placeholder="Any special instructions, preferences, or additional information..." style="min-height: 100px;">Pet owner is very attentive to health concerns. Prefers morning appointments (8-10 AM). Very committed to preventive care and regular check-ups. Works in Manhattan but available to pick up/drop off pet as needed. Has expressed interest in pet wellness programs.</textarea>
+                </div>
+
+                <!-- Consent/Agreement Checkboxes -->
+                <div class="form-group" style="margin-top: 24px;">
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="consentTreatment" checked>
+                        <label for="consentTreatment">I consent to medical treatment for my pet</label>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="consentContact" checked>
+                        <label for="consentContact">I consent to be contacted by clinic for appointments and updates</label>
+                    </div>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="button-group" style="margin-top: 30px;">
+                    <button type="submit" class="button-primary">Save</button>
+                    <button type="button" class="button-primary" style="background-color: #34C759;" onclick="saveAndPrint()">Save & Print</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        function closeModal() {
+            alert('Modal closed');
+        }
+
+        function saveAndPrint() {
+            const formData = {
+                // Owner Information
+                ownerName: document.getElementById('ownerName').value,
+                phoneNumber: document.getElementById('phoneNumber').value,
+                alternatePhone: document.getElementById('alternatePhone').value,
+                email: document.getElementById('email').value,
+                // Pet Information
+                petName: document.getElementById('petName').value,
+                petSpecies: document.getElementById('petSpecies').value,
+                petBreed: document.getElementById('petBreed').value,
+                petGender: document.getElementById('petGender').value,
+                petDOB: document.getElementById('petDOB').value,
+                petColor: document.getElementById('petColor').value,
+                petWeight: document.getElementById('petWeight').value,
+                microchipId: document.getElementById('microchipId').value,
+                petNeutered: document.getElementById('petNeutered').checked,
+                allergies: document.getElementById('allergies').value,
+                chronicConditions: document.getElementById('chronicConditions').value,
+                behavioralWarnings: document.getElementById('behavioralWarnings').value,
+                // Address
+                street: document.getElementById('street').value,
+                city: document.getElementById('city').value,
+                state: document.getElementById('state').value,
+                zip: document.getElementById('zip').value,
+                country: document.getElementById('country').value,
+                // Emergency Contact
+                emergencyName: document.getElementById('emergencyName').value,
+                emergencyRelationship: document.getElementById('emergencyRelationship').value,
+                emergencyPhone: document.getElementById('emergencyPhone').value,
+                // Additional Information
+                occupation: document.getElementById('occupation').value,
+                insuranceCompany: document.getElementById('insuranceCompany').value,
+                insurancePolicyNumber: document.getElementById('insurancePolicyNumber').value,
+                preferredContact: document.getElementById('preferredContact').value,
+                notes: document.getElementById('notes').value,
+                consentTreatment: document.getElementById('consentTreatment').checked,
+                consentContact: document.getElementById('consentContact').checked
+            };
+            console.log('Form Data:', formData);
+            console.log('Printing...');
+            window.print();
+        }
+
+        document.getElementById('patientForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const formData = {
+                // Owner Information
+                ownerName: document.getElementById('ownerName').value,
+                phoneNumber: document.getElementById('phoneNumber').value,
+                alternatePhone: document.getElementById('alternatePhone').value,
+                email: document.getElementById('email').value,
+                // Pet Information
+                petName: document.getElementById('petName').value,
+                petSpecies: document.getElementById('petSpecies').value,
+                petBreed: document.getElementById('petBreed').value,
+                petGender: document.getElementById('petGender').value,
+                petDOB: document.getElementById('petDOB').value,
+                petColor: document.getElementById('petColor').value,
+                petWeight: document.getElementById('petWeight').value,
+                microchipId: document.getElementById('microchipId').value,
+                petNeutered: document.getElementById('petNeutered').checked,
+                allergies: document.getElementById('allergies').value,
+                chronicConditions: document.getElementById('chronicConditions').value,
+                behavioralWarnings: document.getElementById('behavioralWarnings').value,
+                // Address
+                street: document.getElementById('street').value,
+                city: document.getElementById('city').value,
+                state: document.getElementById('state').value,
+                zip: document.getElementById('zip').value,
+                country: document.getElementById('country').value,
+                // Emergency Contact
+                emergencyName: document.getElementById('emergencyName').value,
+                emergencyRelationship: document.getElementById('emergencyRelationship').value,
+                emergencyPhone: document.getElementById('emergencyPhone').value,
+                // Additional Information
+                occupation: document.getElementById('occupation').value,
+                insuranceCompany: document.getElementById('insuranceCompany').value,
+                insurancePolicyNumber: document.getElementById('insurancePolicyNumber').value,
+                preferredContact: document.getElementById('preferredContact').value,
+                notes: document.getElementById('notes').value,
+                consentTreatment: document.getElementById('consentTreatment').checked,
+                consentContact: document.getElementById('consentContact').checked
+            };
+            console.log('Saved Form Data:', formData);
+            alert('Patient information saved successfully!');
+        });
+    </script>
+</body>
+</html>

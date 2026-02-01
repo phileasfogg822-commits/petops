@@ -14,7 +14,8 @@ import { ReminderCard } from "@/components/ReminderCard";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import { mockPets, mockAppointments, mockReminders } from "@/lib/mockData";
+import { api } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
 import type { Appointment, Reminder, Pet } from "@/types";
 
 export default function DashboardScreen() {
@@ -23,6 +24,7 @@ export default function DashboardScreen() {
   const tabBarHeight = useBottomTabBarHeight();
   const { theme } = useTheme();
   const navigation = useNavigation<any>();
+  const { authToken } = useAuth();
 
   const [refreshing, setRefreshing] = useState(false);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -30,35 +32,40 @@ export default function DashboardScreen() {
   const [pets, setPets] = useState<Pet[]>([]);
 
   const loadData = async () => {
-    const storedPets = await storage.getPets();
-    const storedAppointments = await storage.getAppointments();
-    const storedReminders = await storage.getReminders();
-
-    if (storedPets.length === 0) {
-      await storage.setPets(mockPets);
-      setPets(mockPets);
-    } else {
-      setPets(storedPets);
-    }
-
-    if (storedAppointments.length === 0) {
-      await storage.setAppointments(mockAppointments);
-      setAppointments(mockAppointments);
-    } else {
-      setAppointments(storedAppointments);
-    }
-
-    if (storedReminders.length === 0) {
-      await storage.setReminders(mockReminders);
-      setReminders(mockReminders);
-    } else {
-      setReminders(storedReminders);
+    try {
+      if (authToken) {
+        // Load from postgres via API
+        const [aptsFromApi, petsFromApi] = await Promise.all([
+          api.getAppointments(authToken),
+          api.getPets(authToken),
+        ]);
+        setAppointments(aptsFromApi);
+        setPets(petsFromApi);
+        // Save to local storage for offline access
+        await Promise.all([
+          storage.setAppointments(aptsFromApi),
+          storage.setPets(petsFromApi),
+        ]);
+      } else {
+        // Fallback to local storage if no auth token
+        const [localApts, localPets] = await Promise.all([
+          storage.getAppointments(),
+          storage.getPets(),
+        ]);
+        setAppointments(localApts);
+        setPets(localPets);
+      }
+      // Load reminders from local storage
+      const localReminders = await storage.getReminders();
+      setReminders(localReminders);
+    } catch (error) {
+      console.error('Error loading dashboard data:', error);
     }
   };
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [authToken]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -70,18 +77,22 @@ export default function DashboardScreen() {
     (a) => a.date === new Date().toISOString().split("T")[0]
   ).slice(0, 3);
 
-  const upcomingReminders = reminders.filter((r) => !r.completed).slice(0, 3);
-
-  const handleQuickAction = (screen: string) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (screen === "AIChat") {
-      navigation.navigate("ChatTab");
-    } else if (screen === "Patients") {
-      navigation.navigate("PatientsTab");
-    } else if (screen === "Calendar") {
-      navigation.navigate("CalendarTab");
-    }
+  // Get this week's upcoming appointments for reminders
+  const getUpcomingAppointmentsThisWeek = () => {
+    const today = new Date();
+    const endOfWeek = new Date(today);
+    endOfWeek.setDate(endOfWeek.getDate() + 7);
+    
+    const todayStr = today.toISOString().split("T")[0];
+    const endOfWeekStr = endOfWeek.toISOString().split("T")[0];
+    
+    return appointments.filter((a) => {
+      const appointmentDate = a.date || '';
+      return appointmentDate >= todayStr && appointmentDate <= endOfWeekStr && appointmentDate !== todayStr;
+    }).slice(0, 3);
   };
+
+  const upcomingReminders = getUpcomingAppointmentsThisWeek();
 
   const sections = [
     { type: "stats" },
@@ -147,18 +158,18 @@ export default function DashboardScreen() {
             <View style={styles.quickActionsRow}>
               <Pressable
                 style={[styles.quickAction, { backgroundColor: theme.primaryLight }]}
-                onPress={() => handleQuickAction("AIChat")}
+                onPress={() => navigation.navigate("AddAppointment")}
               >
                 <View style={[styles.quickActionIcon, { backgroundColor: theme.primary }]}>
-                  <Feather name="message-circle" size={18} color="#FFFFFF" />
+                  <Feather name="calendar" size={18} color="#FFFFFF" />
                 </View>
                 <ThemedText type="small" style={{ fontWeight: "500", fontSize: 11 }}>
-                  AI Chat
+                  New Appointment
                 </ThemedText>
               </Pressable>
               <Pressable
                 style={[styles.quickAction, { backgroundColor: theme.successLight }]}
-                onPress={() => handleQuickAction("Patients")}
+                onPress={() => navigation.navigate("AddPet")}
               >
                 <View style={[styles.quickActionIcon, { backgroundColor: theme.success }]}>
                   <Feather name="plus" size={18} color="#FFFFFF" />
@@ -169,24 +180,13 @@ export default function DashboardScreen() {
               </Pressable>
               <Pressable
                 style={[styles.quickAction, { backgroundColor: theme.warningLight }]}
-                onPress={() => handleQuickAction("Calendar")}
+                onPress={() => navigation.navigate("EstimateBill")}
               >
                 <View style={[styles.quickActionIcon, { backgroundColor: theme.warning }]}>
-                  <Feather name="calendar" size={18} color="#FFFFFF" />
+                  <Feather name="package" size={18} color="#FFFFFF" />
                 </View>
                 <ThemedText type="small" style={{ fontWeight: "500", fontSize: 11 }}>
-                  Schedule
-                </ThemedText>
-              </Pressable>
-              <Pressable
-                style={[styles.quickAction, { backgroundColor: theme.dangerLight }]}
-                onPress={() => navigation.navigate("ReportsTab")}
-              >
-                <View style={[styles.quickActionIcon, { backgroundColor: theme.danger }]}>
-                  <Feather name="bar-chart-2" size={18} color="#FFFFFF" />
-                </View>
-                <ThemedText type="small" style={{ fontWeight: "500", fontSize: 11 }}>
-                  Reports
+                  New Estimate
                 </ThemedText>
               </Pressable>
             </View>
@@ -229,25 +229,25 @@ export default function DashboardScreen() {
         return (
           <View style={styles.sectionContainer}>
             <View style={styles.sectionHeader}>
-              <ThemedText type="h4">Upcoming Reminders</ThemedText>
+              <ThemedText type="h4">Upcoming This Week</ThemedText>
             </View>
             {upcomingReminders.length > 0 ? (
-              upcomingReminders.map((reminder) => (
-                <ReminderCard 
-                  key={reminder.id} 
-                  reminder={reminder} 
+              upcomingReminders.map((appointment) => (
+                <AppointmentCard 
+                  key={appointment.id} 
+                  appointment={appointment} 
                   onPress={() => {
-                    if (reminder.petId) {
-                      navigation.navigate("PetDetail", { petId: reminder.petId });
+                    if (appointment.petId) {
+                      navigation.navigate("PetDetail", { petId: appointment.petId });
                     }
                   }}
                 />
               ))
             ) : (
               <View style={[styles.emptyCard, { backgroundColor: theme.backgroundDefault }]}>
-                <Feather name="bell-off" size={32} color={theme.textSecondary} />
+                <Feather name="calendar" size={32} color={theme.textSecondary} />
                 <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.md }}>
-                  No pending reminders
+                  No upcoming appointments this week
                 </ThemedText>
               </View>
             )}

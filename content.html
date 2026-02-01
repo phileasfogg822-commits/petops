@@ -1,0 +1,64 @@
+@page{
+  size: A4;
+  margin: 0;
+}
+
+@media print{
+  body{
+    margin:0;
+    background:#fff;
+  }
+
+  /* HEADER */
+  .print-header{
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 26mm;
+    padding: 8mm 14mm 5mm;
+    border-bottom: 1px solid #e5e7eb;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    background: #fff;
+    font-size: 12px;
+    z-index: 1000;
+  }
+
+  /* FOOTER */
+  .print-footer{
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 18mm;
+    padding: 5mm 14mm 8mm;
+    border-top: 1px solid #e5e7eb;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #fff;
+    font-size: 11px;
+    color: #64748b;
+    z-index: 1000;
+  }
+
+  /* CONTENT AREA */
+  .page{
+    margin: 0;
+    padding:
+      30mm   /* top – header space */
+      14mm
+      22mm   /* bottom – footer space */
+      14mm;
+    box-shadow: none;
+    border: none;
+  }
+
+  /* PAGE BREAK SAFETY */
+  .section{
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

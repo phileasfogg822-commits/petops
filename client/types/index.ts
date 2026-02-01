@@ -13,16 +13,47 @@ export interface Pet {
   id: string;
   number: string;
   name: string;
-  species: "dog" | "cat" | "bird" | "rabbit" | "other";
+  species: 'dog' | 'cat' | 'bird' | 'rabbit' | 'other';
   breed: string;
+  // ISO date for DOB if available
+  dob?: string;
+  // Human readable age (kept for compatibility)
   age: string;
-  gender: "male" | "female";
+  gender: 'male' | 'female' | 'unknown';
   owner: string;
   ownerPhone: string;
   ownerEmail: string;
-  lastVisit: string;
+  ownerAddress?: string;
+  ownerAddressStructured?: {
+    street?: string;
+    city?: string;
+    state?: string;
+    postalCode?: string;
+    country?: string;
+  };
+  emergencyContact?: { name: string; phone: string };
+  color?: string;
+  microchipId?: string;
+  neutered?: boolean;
+  weight?: number;
+  weightUnit?: 'kg' | 'lb';
+  lastVisit?: string;
+  // Next due visit derived (computed)
+  nextDueVisit?: string;
   medicalAlerts?: string[];
+  allergies?: string[];
+  chronicConditions?: string[];
+  behavioralWarnings?: string[];
+  vaccinated?: boolean;
+  dewormingLastDate?: string;
+  dewormingNotes?: string;
+  insurance?: { provider?: string; policyNumber?: string; expiryDate?: string };
   photoUrl?: string;
+  // Administrative metadata
+  registrationDate?: string;
+  clinic?: string;
+  assignedVet?: { id?: string; name?: string };
+  status?: 'active' | 'inactive' | 'archived' | 'deceased';
 }
 
 export interface Appointment {
@@ -33,14 +64,59 @@ export interface Appointment {
   ownerName: string;
   date: string;
   time: string;
-  type: "checkup" | "vaccination" | "surgery" | "dental" | "emergency" | "followup";
-  status: "scheduled" | "completed" | "cancelled" | "in_progress";
+  type: 'checkup' | 'procedure' | 'vaccination' | 'deworming' | 'surgery' | 'dental' | 'emergency' | 'followup' | string;
+  status: 'scheduled' | 'completed' | 'cancelled' | 'in_progress' | 'no-show' | string;
+  assignedStaff?: string;
+  notes?: string;
+}
+
+export interface BillLineItem {
+  id: string;
+  description: string;
+  category: 'consultation' | 'procedure' | 'medication' | 'service' | 'other' | string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal?: number; // optional override
+  notes?: string;
+  discountPercent?: number; // per-item discount percentage (0-100)
+  discountAmount?: number; // per-item fixed discount amount
+}
+
+export interface PaymentEntry {
+  id: string;
+  date: string;
+  method: 'cash' | 'card' | 'online' | 'insurance' | string;
+  amount: number;
+  reference?: string;
+  notes?: string;
+}
+
+export interface Bill {
+  id: string;
+  petId: string;
+  ref?: string;
+  date: string; // invoice/billing date
+  status: 'draft' | 'issued' | 'paid' | 'partially_paid' | 'cancelled' | string;
+  responsible?: string; // staff
+  items: BillLineItem[];
+  subtotal?: number;
+  discountAmount?: number; // fixed discount
+  discountPercent?: number; // percent discount (0-100)
+  taxPercent?: number; // percent
+  total?: number;
+  payments?: PaymentEntry[];
+  
+  // Payment tracking fields
+  paymentStatus?: 'paid' | 'partially_paid' | 'due'; // payment status
+  paidAmount?: number; // total amount paid
+  balanceAmount?: number; // remaining balance (total - paidAmount)
+  
   notes?: string;
 }
 
 export interface CheckupAttachment {
   id: string;
-  type: "image" | "video" | "xray" | "document" | "audio";
+  type: 'image' | 'video' | 'xray' | 'document' | 'audio';
   uri: string;
   name: string;
 }
@@ -58,7 +134,7 @@ export interface Checkup {
 
 export interface PrescriptionAttachment {
   id: string;
-  type: "image" | "video" | "xray" | "document";
+  type: 'image' | 'video' | 'xray' | 'document';
   uri: string;
   name: string;
 }
@@ -72,12 +148,89 @@ export interface Prescription {
   instructions: string;
   date: string;
   attachments?: PrescriptionAttachment[];
+  prescribedBy?: string;
+  linkedDiagnosisId?: string;
+  status?: 'active' | 'completed';
+}
+
+export interface Medication {
+  id: string;
+  name: string;
+  form?: 'tablet' | 'syrup' | 'injection' | 'topical' | 'other';
+  strength?: string;
+  dosage?: string; // e.g. '1 tablet'
+  frequency?: string; // e.g. 'twice daily'
+  durationDays?: number;
+  route?: string; // oral, IM, SC, topical
+  instructions?: string;
+  // Optional link to an `InventoryItem` (id) for stock tracking
+  inventoryId?: string;
+}
+
+// Backwards-compatible: Prescription.medications is optional; older records may have simple medicine field
+export interface Prescription {
+  medications?: Medication[];
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: string;
+  species?: string[];
+  manufacturer?: string;
+  price?: number;
+  stock?: number;
+  expiryDate?: string;
+  type?: 'medicine' | 'procedure' | 'vaccine' | 'deworming' | 'supply' | 'other';
+}
+
+export interface Vaccination {
+  id: string;
+  petId: string;
+  // Backwards-compatible single-item fields
+  vaccineId?: string;
+  vaccineName?: string;
+  // Multi-item support
+  items?: { vaccineId: string; vaccineName: string; quantity?: number; cost?: number }[];
+  category: 'Core' | 'Non-Core' | 'Optional';
+  species: string;
+  manufacturer?: string;
+  batchNumber?: string;
+  expiryDate?: string;
+  administeredDate?: string;
+  staffId?: string;
+  injectionSite?: string;
+  notes?: string;
+  nextDueDate?: string;
+  reminderEnabled?: boolean;
+  billable?: boolean;
+  cost?: number;
+  adminFee?: number;
+  total?: number;
+  quantity?: number;
+  billRef?: string;
+  status?: 'given' | 'scheduled' | 'overdue';
+}
+
+export interface DewormingRecord {
+  id: string;
+  petId: string;
+  items?: { productId: string; productName: string; quantity?: number; cost?: number }[];
+  // Backwards-compatible single-item fields
+  productId?: string;
+  productName?: string;
+  date?: string;
+  staffId?: string;
+  notes?: string;
+  quantity?: number;
+  billRef?: string;
+  status?: 'given' | 'scheduled' | 'overdue';
 }
 
 export interface Reminder {
   id: string;
   petId: string;
-  type: "vaccination" | "followup" | "medicine" | "checkup";
+  type: 'vaccination' | 'followup' | 'medicine' | 'checkup';
   title: string;
   dueDate: string;
   completed: boolean;
@@ -86,7 +239,7 @@ export interface Reminder {
 
 export interface ChatMessage {
   id: string;
-  role: "user" | "assistant";
+  role: 'user' | 'assistant';
   content: string;
   timestamp: string;
   petId?: string;
@@ -96,13 +249,13 @@ export interface Conversation {
   id: string;
   customerName: string;
   petName: string;
-  status: "in_progress" | "completed";
-  category: "hot_lead" | "warm_lead" | "cold_lead";
+  status: 'in_progress' | 'completed';
+  category: 'hot_lead' | 'warm_lead' | 'cold_lead';
   startTime: string;
   duration: string;
   messageCount: number;
   tags: string[];
-  sentiment: "positive" | "neutral" | "urgent";
+  sentiment: 'positive' | 'neutral' | 'urgent';
   lastMessage: string;
   messages: { role: string; content: string; timestamp: string }[];
 }
@@ -120,4 +273,69 @@ export interface ReportsData {
   conversionRate: number;
   avgResponseTime: number;
   monthlyTrends: { month: string; contacts: number; conversions: number }[];
+}
+export interface DiagnosisAttachment {
+  id: string;
+  type: 'image' | 'document';
+  uri: string;
+  name: string;
+}
+
+export interface Diagnosis {
+  id: string;
+  petId: string;
+  date: string;
+  diagnosis: string;
+  issueType: 'Acute' | 'Chronic' | 'Follow-up';
+  diagnosedBy: string;
+  notes?: string;
+  attachments?: DiagnosisAttachment[];
+  // Visit context
+  visitType?: 'Consult' | 'Follow-up' | 'Emergency' | 'Telemedicine' | 'Other';
+  reasonForVisit?: string;
+  // Subjective findings reported by owner
+  subjective?: {
+    ownerReported?: string;
+    duration?: string;
+    behavioralChanges?: string;
+    appetiteActivity?: string;
+  };
+  // Objective findings from exam
+  objective?: {
+    examNotes?: string;
+    vitals?: string;
+    observableSigns?: string;
+  };
+  // Assessment details
+  differentials?: string[];
+  diagnosticCertainty?: 'low' | 'medium' | 'high' | string;
+}
+
+export interface Procedure {
+  id: string;
+  petId: string;
+  date: string; // ISO date
+  performedBy?: string; // staff id or name
+  category?: string;
+  name: string;
+  description?: string;
+  durationMinutes?: number;
+  outcome?: string;
+  followUpNotes?: string;
+  clinicalNotes?: string;
+  // Inventory items used during the procedure (inventory item ids)
+  usedInventoryIds?: string[];
+}
+
+export interface Staff {
+  id: string;
+  name: string;
+  role: 'doctor' | 'veterinarian' | 'nurse' | 'attendant' | 'surgeon' | 'admin' | string;
+  email?: string;
+  phone?: string;
+  qualifications?: string[];
+  licenseNumber?: string;
+  workingHours?: string;
+  photoUrl?: string;
+  notes?: string;
 }

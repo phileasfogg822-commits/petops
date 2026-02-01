@@ -1,17 +1,17 @@
-import React from "react";
-import { View, StyleSheet, Pressable, Image } from "react-native";
-import { Feather } from "@expo/vector-icons";
+import React from 'react';
+import { View, StyleSheet, Pressable, Image } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withSpring,
-} from "react-native-reanimated";
-import * as Haptics from "expo-haptics";
+} from 'react-native-reanimated';
+import * as Haptics from 'expo-haptics';
 
-import { ThemedText } from "@/components/ThemedText";
-import { useTheme } from "@/hooks/useTheme";
-import { Spacing, BorderRadius } from "@/constants/theme";
-import type { Pet } from "@/types";
+import { ThemedText } from '@/components/ThemedText';
+import { useTheme } from '@/hooks/useTheme';
+import { Spacing, BorderRadius } from '@/constants/theme';
+import type { Pet } from '@/types';
 
 interface PetCardProps {
   pet: Pet;
@@ -42,10 +42,10 @@ export function PetCard({ pet, onPress }: PetCardProps) {
   };
 
   const getSpeciesImage = () => {
-    if (pet.species === "dog") {
-      return require("../../assets/images/pet-dog.png");
+    if (pet.species === 'dog') {
+      return require('../../assets/images/pet-dog.png');
     }
-    return require("../../assets/images/pet-cat.png");
+    return require('../../assets/images/pet-cat.png');
   };
 
   return (
@@ -53,13 +53,14 @@ export function PetCard({ pet, onPress }: PetCardProps) {
       onPress={handlePress}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
-      style={[
-        styles.card,
-        { backgroundColor: theme.backgroundDefault },
-        animatedStyle,
-      ]}
+      style={[styles.card, { backgroundColor: theme.backgroundDefault }, animatedStyle]}
     >
-      <Image source={getSpeciesImage()} style={styles.avatar} />
+      {/* ✅ FIXED AVATAR */}
+      <Image
+        source={pet.photoUrl ? { uri: pet.photoUrl } : getSpeciesImage()}
+        style={styles.avatar}
+      />
+
       <View style={styles.content}>
         <View style={styles.header}>
           <ThemedText type="body" style={styles.name}>
@@ -71,24 +72,31 @@ export function PetCard({ pet, onPress }: PetCardProps) {
             </ThemedText>
           </View>
         </View>
+
         <ThemedText type="small" style={{ color: theme.textSecondary }}>
           {pet.species.charAt(0).toUpperCase() + pet.species.slice(1)} - {pet.breed}
         </ThemedText>
+
         <View style={styles.footer}>
           <Feather name="user" size={12} color={theme.textSecondary} />
           <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4 }}>
             {pet.owner}
           </ThemedText>
         </View>
-        {pet.medicalAlerts && pet.medicalAlerts.length > 0 ? (
+
+        {pet.medicalAlerts && pet.medicalAlerts.length > 0 && (
           <View style={[styles.alertBadge, { backgroundColor: theme.dangerLight }]}>
             <Feather name="alert-circle" size={12} color={theme.danger} />
-            <ThemedText type="small" style={{ color: theme.danger, marginLeft: 4, fontSize: 11 }}>
+            <ThemedText
+              type="small"
+              style={{ color: theme.danger, marginLeft: 4, fontSize: 11 }}
+            >
               Medical Alert
             </ThemedText>
           </View>
-        ) : null}
+        )}
       </View>
+
       <Feather name="chevron-right" size={20} color={theme.textSecondary} />
     </AnimatedPressable>
   );
@@ -96,8 +104,8 @@ export function PetCard({ pet, onPress }: PetCardProps) {
 
 const styles = StyleSheet.create({
   card: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     padding: Spacing.lg,
     borderRadius: BorderRadius.lg,
     marginBottom: Spacing.md,
@@ -112,12 +120,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     marginBottom: Spacing.xs,
   },
   name: {
-    fontWeight: "600",
+    fontWeight: '600',
     marginRight: Spacing.sm,
   },
   badge: {
@@ -126,17 +134,17 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.xs,
   },
   footer: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     marginTop: Spacing.xs,
   },
   alertBadge: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: Spacing.sm,
     paddingVertical: 4,
     borderRadius: BorderRadius.xs,
     marginTop: Spacing.sm,
-    alignSelf: "flex-start",
+    alignSelf: 'flex-start',
   },
 });

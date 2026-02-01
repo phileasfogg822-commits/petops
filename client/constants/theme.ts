@@ -76,6 +76,26 @@ export const Spacing = {
   buttonHeight: 52,
 };
 
+// Global Button Standard - Applied app-wide to all buttons
+export const ButtonStandard = {
+  // Fixed height for all buttons
+  height: 52,
+  // Horizontal padding (left + right)
+  paddingHorizontal: 24,
+  // Vertical padding (top + bottom)
+  paddingVertical: 12,
+  // Minimum width ensures short labels (OK, Yes) still respect spacing
+  minWidth: 120, // Approximately 6 character width at body font size
+  // Border radius for all buttons
+  borderRadius: 12,
+  // Font weight
+  fontWeight: "600" as const,
+  // Font size
+  fontSize: 16,
+  // Line height
+  lineHeight: 24,
+};
+
 export const BorderRadius = {
   xs: 8,
   sm: 12,

@@ -6,6 +6,7 @@ import { useScreenOptions } from "@/hooks/useScreenOptions";
 
 export type ProfileStackParamList = {
   Profile: undefined;
+  Staff: undefined;
 };
 
 const Stack = createNativeStackNavigator<ProfileStackParamList>();
@@ -21,6 +22,11 @@ export default function ProfileStackNavigator() {
         options={{
           headerTitle: "Profile",
         }}
+      />
+      <Stack.Screen
+        name="Staff"
+        component={require('@/screens/StaffScreen').default}
+        options={{ headerTitle: 'Staff' }}
       />
     </Stack.Navigator>
   );

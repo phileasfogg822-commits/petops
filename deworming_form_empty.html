@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Add/Edit Deworming Form - Empty</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background-color: rgba(0, 0, 0, 0.5);
+            display: flex;
+            justify-content: flex-end;
+            align-items: flex-end;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: rgba(0, 0, 0, 0.5);
+            display: flex;
+            justify-content: flex-end;
+            align-items: flex-end;
+        }
+
+        .modal-content {
+            background-color: #fff;
+            border-top-left-radius: 16px;
+            border-top-right-radius: 16px;
+            max-height: 90vh;
+            padding-bottom: 20px;
+            width: 100%;
+            max-width: 600px;
+            box-shadow: 0 -5px 15px rgba(0, 0, 0, 0.2);
+            overflow-y: auto;
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px;
+            border-bottom: 1px solid #e0e0e0;
+            position: sticky;
+            top: 0;
+            background-color: #fff;
+        }
+
+        .modal-header h1 {
+            font-size: 20px;
+            font-weight: 600;
+            color: #000;
+        }
+
+        .close-btn {
+            background: none;
+            border: none;
+            font-size: 24px;
+            cursor: pointer;
+            color: #666;
+        }
+
+        .form-container {
+            padding: 20px;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        .form-label {
+            font-size: 12px;
+            color: #999;
+            margin-bottom: 8px;
+            display: block;
+            font-weight: 500;
+        }
+
+        .form-label.required::after {
+            content: ' *';
+            color: #d32f2f;
+        }
+
+        .form-input,
+        .form-textarea,
+        .form-select {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            font-family: inherit;
+            color: #000;
+            background-color: #fafafa;
+        }
+
+        .form-input:focus,
+        .form-textarea:focus,
+        .form-select:focus {
+            outline: none;
+            border-color: #007AFF;
+            background-color: #fff;
+        }
+
+        .form-textarea {
+            resize: vertical;
+            min-height: 80px;
+        }
+
+        .button-group {
+            display: flex;
+            gap: 12px;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+
+        .button-pill {
+            padding: 8px 12px;
+            border-radius: 8px;
+            border: none;
+            font-size: 12px;
+            cursor: pointer;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            background-color: #f0f0f0;
+            color: #000;
+        }
+
+        .button-pill.active {
+            background-color: #007AFF;
+            color: #fff;
+        }
+
+        .button-pill:hover {
+            opacity: 0.8;
+        }
+
+        .row {
+            display: flex;
+            gap: 12px;
+        }
+
+        .row .form-group {
+            flex: 1;
+            margin-bottom: 0;
+        }
+
+        .deworming-list {
+            margin-top: 10px;
+            margin-bottom: 15px;
+        }
+
+        .deworming-item {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            padding: 12px;
+            background-color: #f0f0f0;
+            border-radius: 6px;
+            margin-bottom: 8px;
+            font-size: 12px;
+        }
+
+        .deworming-info {
+            flex: 1;
+        }
+
+        .deworming-info p {
+            margin: 2px 0;
+            color: #333;
+        }
+
+        .remove-btn {
+            background: none;
+            border: none;
+            color: #d32f2f;
+            font-size: 16px;
+            cursor: pointer;
+            padding: 0;
+            margin-left: 10px;
+        }
+
+        .button-primary {
+            flex: 1;
+            padding: 12px 16px;
+            border-radius: 8px;
+            border: none;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background-color: #007AFF;
+            color: #fff;
+        }
+
+        .button-primary:hover {
+            opacity: 0.9;
+        }
+
+        .button-secondary {
+            flex: 1;
+            padding: 12px 16px;
+            border-radius: 8px;
+            border: none;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background-color: #f0f0f0;
+            color: #000;
+        }
+
+        .button-secondary:hover {
+            opacity: 0.8;
+        }
+
+        .section-title {
+            font-size: 12px;
+            color: #999;
+            margin-bottom: 12px;
+            font-weight: 600;
+            display: block;
+            margin-top: 20px;
+        }
+
+        .section-title:first-child {
+            margin-top: 0;
+        }
+
+        .deworming-form {
+            background-color: #f9f9f9;
+            padding: 12px;
+            border-radius: 8px;
+            border: 1px solid #e0e0e0;
+            margin-bottom: 12px;
+        }
+
+        .deworming-form .form-group {
+            margin-bottom: 12px;
+        }
+
+        .deworming-form .form-label {
+            margin-bottom: 6px;
+        }
+
+        .checkbox-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .checkbox-group input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            cursor: pointer;
+        }
+
+        .checkbox-group label {
+            margin: 0;
+            font-size: 14px;
+            cursor: pointer;
+            flex: 1;
+        }
+    </style>
+</head>
+<body>
+    <div class="modal-overlay">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h1 id="modalTitle">Add Deworming</h1>
+                <button class="close-btn" onclick="closeModal()">✕</button>
+            </div>
+
+            <form class="form-container" id="dewormingForm">
+                <!-- Deworming Date -->
+                <div class="form-group">
+                    <label class="form-label required">Deworming Date</label>
+                    <input type="date" class="form-input" id="dewormDate" required>
+                </div>
+
+                <!-- Administered By -->
+                <div class="form-group">
+                    <label class="form-label">Administered By</label>
+                    <div class="button-group">
+                        <button type="button" class="button-pill" onclick="selectStaff('Dr. Smith', this)">Dr. Smith</button>
+                        <button type="button" class="button-pill" onclick="selectStaff('Dr. Johnson', this)">Dr. Johnson</button>
+                        <button type="button" class="button-pill" onclick="selectStaff('Dr. Williams', this)">Dr. Williams</button>
+                    </div>
+                    <span class="form-label" style="margin-top: 10px; display: block; color: #666;" id="selectedStaff"></span>
+                </div>
+
+                <!-- Deworming Products -->
+                <div class="form-group">
+                    <label class="form-label section-title">Deworming Products</label>
+                    
+                    <!-- Add Product Form -->
+                    <div class="deworming-form">
+                        <div class="form-group">
+                            <label class="form-label required">Product Name</label>
+                            <input type="text" class="form-input" id="productName" placeholder="e.g., Panacur, Pyrantel, Fenbendazole">
+                        </div>
+                        
+                        <div class="row">
+                            <div class="form-group">
+                                <label class="form-label">Dosage</label>
+                                <input type="text" class="form-input" id="productDosage" placeholder="e.g., 22mg/kg">
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label">Quantity</label>
+                                <input type="number" class="form-input" id="productQuantity" placeholder="e.g., 1" min="1" value="1">
+                            </div>
+                        </div>
+
+                        <button type="button" onclick="addProduct()" style="width: 100%; padding: 8px; background-color: #34C759; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: 600;">Add Product</button>
+                    </div>
+
+                    <!-- Products List -->
+                    <div class="deworming-list" id="productsList"></div>
+                </div>
+
+                <!-- Notes -->
+                <div class="form-group">
+                    <label class="form-label">Notes</label>
+                    <textarea class="form-textarea" id="notes" placeholder="Reactions, observations, follow-up instructions" style="min-height: 80px;"></textarea>
+                </div>
+
+                <!-- Billable -->
+                <div class="form-group">
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="billable" checked>
+                        <label for="billable">Billable</label>
+                    </div>
+                </div>
+
+                <!-- Cost -->
+                <div class="form-group">
+                    <label class="form-label">Cost ($)</label>
+                    <input type="number" class="form-input" id="cost" placeholder="0.00" min="0" step="0.01">
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="button-group" style="margin-top: 30px;">
+                    <button type="submit" class="button-primary">Save</button>
+                    <button type="button" class="button-primary" style="background-color: #34C759;" onclick="saveAndPrint()">Save & Print</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        let products = [];
+        let selectedStaff = '';
+
+        function selectStaff(staff, btn) {
+            document.querySelectorAll('.button-group')[0].querySelectorAll('button').forEach(b => {
+                b.classList.remove('active');
+            });
+            btn.classList.add('active');
+            selectedStaff = staff;
+            document.getElementById('selectedStaff').textContent = 'Selected: ' + staff;
+            console.log('Selected Staff:', staff);
+        }
+
+        function addProduct() {
+            const name = document.getElementById('productName').value.trim();
+            const dosage = document.getElementById('productDosage').value.trim();
+            const quantity = parseInt(document.getElementById('productQuantity').value) || 1;
+
+            if (name) {
+                products.push({
+                    id: Date.now(),
+                    name,
+                    dosage,
+                    quantity
+                });
+
+                document.getElementById('productName').value = '';
+                document.getElementById('productDosage').value = '';
+                document.getElementById('productQuantity').value = '1';
+
+                renderProducts();
+            } else {
+                alert('Please fill in required product fields');
+            }
+        }
+
+        function removeProduct(id) {
+            products = products.filter(p => p.id !== id);
+            renderProducts();
+        }
+
+        function renderProducts() {
+            const list = document.getElementById('productsList');
+            list.innerHTML = products.map(p => `
+                <div class="deworming-item">
+                    <div class="deworming-info">
+                        <p><strong>${p.name}</strong></p>
+                        ${p.dosage ? `<p>Dosage: ${p.dosage}</p>` : ''}
+                        <p>Quantity: ${p.quantity}</p>
+                    </div>
+                    <button type="button" class="remove-btn" onclick="removeProduct(${p.id})">✕</button>
+                </div>
+            `).join('');
+        }
+
+        function closeModal() {
+            alert('Modal closed');
+        }
+
+        function saveAndPrint() {
+            const formData = {
+                dewormDate: document.getElementById('dewormDate').value,
+                administeredBy: selectedStaff,
+                products: products,
+                notes: document.getElementById('notes').value,
+                billable: document.getElementById('billable').checked,
+                cost: parseFloat(document.getElementById('cost').value) || 0
+            };
+            console.log('Form Data:', formData);
+            console.log('Printing...');
+            window.print();
+        }
+
+        document.getElementById('dewormingForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const formData = {
+                dewormDate: document.getElementById('dewormDate').value,
+                administeredBy: selectedStaff,
+                products: products,
+                notes: document.getElementById('notes').value,
+                billable: document.getElementById('billable').checked,
+                cost: parseFloat(document.getElementById('cost').value) || 0
+            };
+            console.log('Saved Form Data:', formData);
+            alert('Deworming saved successfully!');
+        });
+    </script>
+</body>
+</html>

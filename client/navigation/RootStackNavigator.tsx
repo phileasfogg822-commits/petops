@@ -6,6 +6,8 @@ import PetDetailScreen from "@/screens/PetDetailScreen";
 import AddPetScreen from "@/screens/AddPetScreen";
 import AddAppointmentScreen from "@/screens/AddAppointmentScreen";
 import ReportsScreen from "@/screens/ReportsScreen";
+import InventoryScreen from "@/screens/InventoryScreen";
+import EstimateBillScreen from "@/screens/EstimateBillScreen";
 import { useScreenOptions } from "@/hooks/useScreenOptions";
 
 export type RootStackParamList = {
@@ -14,6 +16,8 @@ export type RootStackParamList = {
   AddPet: undefined;
   AddAppointment: { date?: string };
   Reports: undefined;
+  Inventory: undefined;
+  EstimateBill: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -56,6 +60,21 @@ export default function RootStackNavigator() {
         component={ReportsScreen}
         options={{
           headerTitle: "Reports & Analytics",
+        }}
+      />
+      <Stack.Screen
+        name="Inventory"
+        component={InventoryScreen}
+        options={{
+          headerTitle: "Inventory",
+        }}
+      />
+      <Stack.Screen
+        name="EstimateBill"
+        component={EstimateBillScreen}
+        options={{
+          headerTitle: "New Estimate",
+          presentation: "modal",
         }}
       />
     </Stack.Navigator>

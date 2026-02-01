@@ -13,7 +13,8 @@ import { EmptyState } from "@/components/EmptyState";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import { mockAppointments } from "@/lib/mockData";
+import { api } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
 import type { Appointment } from "@/types";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -24,6 +25,7 @@ export default function CalendarScreen() {
   const headerHeight = useHeaderHeight();
   const tabBarHeight = useBottomTabBarHeight();
   const { theme } = useTheme();
+  const { authToken } = useAuth();
   const navigation = useNavigation<any>();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -31,18 +33,31 @@ export default function CalendarScreen() {
   const [selectedDate, setSelectedDate] = useState(new Date());
 
   const loadAppointments = async () => {
-    const storedAppointments = await storage.getAppointments();
-    if (storedAppointments.length === 0) {
-      await storage.setAppointments(mockAppointments);
-      setAppointments(mockAppointments);
-    } else {
+    try {
+      let appointmentData: Appointment[] = [];
+
+      if (authToken) {
+        // Load from postgres via API
+        appointmentData = await api.getAppointments(authToken);
+        // Save to local storage for offline access
+        await storage.setAppointments(appointmentData);
+      } else {
+        // Fallback to local storage if no auth token
+        appointmentData = await storage.getAppointments();
+      }
+
+      setAppointments(appointmentData);
+    } catch (error) {
+      console.error('Error loading appointments:', error);
+      // Fallback to local storage on error
+      const storedAppointments = await storage.getAppointments();
       setAppointments(storedAppointments);
     }
   };
 
   useEffect(() => {
     loadAppointments();
-  }, []);
+  }, [authToken]);
 
   useFocusEffect(
     useCallback(() => {
@@ -314,10 +329,7 @@ const styles = StyleSheet.create({
     borderRadius: 28,
     alignItems: "center",
     justifyContent: "center",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
+    boxShadow: "0 4px 8px rgba(0, 0, 0, 0.2)",
     elevation: 8,
   },
 });

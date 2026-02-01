@@ -1,19 +1,36 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
 
 /**
- * Gets the base URL for the Express API server (e.g., "http://localhost:3000")
+ * Gets the base URL for the Express API server
+ * For web: dynamically detects based on current domain
+ * For native: uses explicit env var or localhost fallback
  * @returns {string} The API base URL
  */
 export function getApiUrl(): string {
-  let host = process.env.EXPO_PUBLIC_DOMAIN;
-
-  if (!host) {
-    throw new Error("EXPO_PUBLIC_DOMAIN is not set");
+  // 1. For web (browser): detect current domain at RUNTIME
+  if (typeof window !== 'undefined' && window.location) {
+    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    if (!isLocalhost) {
+      // Not localhost → use same-origin (use current domain)
+      return window.location.origin;
+    }
+    // Localhost → use explicit localhost for web
+    return "http://localhost:5000";
   }
 
-  return `https://${host}`;
-}
+  // 2. For native app: use explicit env var if set
+  if (process.env.EXPO_PUBLIC_API_URL) {
+    return process.env.EXPO_PUBLIC_API_URL;
+  }
 
+  // 3. Replit legacy support
+  if (process.env.EXPO_PUBLIC_DOMAIN) {
+    return `https://${process.env.EXPO_PUBLIC_DOMAIN}`;
+  }
+
+  // 4. Native fallback
+  return "http://localhost:5000";
+}
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;

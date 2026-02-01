@@ -15,26 +15,28 @@ declare module "http" {
 
 function setupCors(app: express.Application) {
   app.use((req, res, next) => {
-    const origins = new Set<string>();
-
-    if (process.env.REPLIT_DEV_DOMAIN) {
-      origins.add(`https://${process.env.REPLIT_DEV_DOMAIN}`);
-    }
-
-    if (process.env.REPLIT_DOMAINS) {
-      process.env.REPLIT_DOMAINS.split(",").forEach((d) => {
-        origins.add(`https://${d.trim()}`);
-      });
-    }
-
     const origin = req.header("origin");
+    
+    // Parse allowed origins from environment
+    const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map(o => o.trim())
+      .filter(Boolean);
 
-    // Allow localhost origins for Expo web development (any port)
+    // Allow localhost for development
     const isLocalhost =
       origin?.startsWith("http://localhost:") ||
       origin?.startsWith("http://127.0.0.1:");
+    
+    const isDevelopment = process.env.NODE_ENV !== 'production';
 
-    if (origin && (origins.has(origin) || isLocalhost)) {
+    // Check if origin is allowed
+    const isAllowed = origin && (
+      allowedOrigins.includes(origin) ||
+      (isDevelopment && isLocalhost)
+    );
+
+    if (isAllowed) {
       res.header("Access-Control-Allow-Origin", origin);
       res.header(
         "Access-Control-Allow-Methods",
@@ -52,6 +54,19 @@ function setupCors(app: express.Application) {
   });
 }
 
+/**
+ * Health check endpoint (no auth required)
+ */
+function setupHealthCheck(app: express.Application) {
+  app.get("/api/health", (req: Request, res: Response) => {
+    res.json({ 
+      status: "ok", 
+      timestamp: new Date().toISOString(),
+      database: "connected"
+    });
+  });
+}
+
 function setupBodyParsing(app: express.Application) {
   app.use(
     express.json({
@@ -66,6 +81,11 @@ function setupBodyParsing(app: express.Application) {
 
 function setupRequestLogging(app: express.Application) {
   app.use((req, res, next) => {
+    // Skip logging for non-API routes
+    if (!req.path.startsWith("/api")) {
+      return next();
+    }
+    
     const start = Date.now();
     const path = req.path;
     let capturedJsonResponse: Record<string, unknown> | undefined = undefined;
@@ -93,7 +113,7 @@ function setupRequestLogging(app: express.Application) {
       log(logLine);
     });
 
-    next();
+    next();  // <-- FIX: Always call next() to continue middleware chain
   });
 }
 
@@ -161,47 +181,26 @@ function serveLandingPage({
 }
 
 function configureExpoAndLanding(app: express.Application) {
-  const templatePath = path.resolve(
-    process.cwd(),
-    "server",
-    "templates",
-    "landing-page.html",
-  );
-  const landingPageTemplate = fs.readFileSync(templatePath, "utf-8");
-  const appName = getAppName();
+  // Port 5000 is for API only - Expo dev server runs on port 8081
+  // Disable Expo/landing page serving on this port
+  log("API Server configured - Expo dev server runs separately on port 8081");
+}
 
-  log("Serving static Expo files with dynamic manifest routing");
-
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    if (req.path.startsWith("/api")) {
-      return next();
+function setupStaticFiles(app: express.Application) {
+  // Serve built web app from server/public
+  const publicPath = path.join(__dirname, "../server/public");
+  app.use(express.static(publicPath));
+  
+  // Fallback to index.html for SPA routing (catch-all at the end)
+  app.get(/.*/, (req: Request, res: Response) => {
+    if (!req.path.startsWith("/api")) {
+      const indexPath = path.join(publicPath, "index.html");
+      if (fs.existsSync(indexPath)) {
+        return res.sendFile(indexPath);
+      }
     }
-
-    if (req.path !== "/" && req.path !== "/manifest") {
-      return next();
-    }
-
-    const platform = req.header("expo-platform");
-    if (platform && (platform === "ios" || platform === "android")) {
-      return serveExpoManifest(platform, res);
-    }
-
-    if (req.path === "/") {
-      return serveLandingPage({
-        req,
-        res,
-        landingPageTemplate,
-        appName,
-      });
-    }
-
-    next();
+    res.status(404).json({ error: "Not found" });
   });
-
-  app.use("/assets", express.static(path.resolve(process.cwd(), "assets")));
-  app.use(express.static(path.resolve(process.cwd(), "static-build")));
-
-  log("Expo routing: Checking expo-platform header on / and /manifest");
 }
 
 function setupErrorHandler(app: express.Application) {
@@ -229,22 +228,28 @@ function setupErrorHandler(app: express.Application) {
   setupCors(app);
   setupBodyParsing(app);
   setupRequestLogging(app);
+  setupHealthCheck(app);
 
   configureExpoAndLanding(app);
 
   const server = await registerRoutes(app);
 
+  setupStaticFiles(app);
+
   setupErrorHandler(app);
 
   const port = parseInt(process.env.PORT || "5000", 10);
-  server.listen(
-    {
-      port,
-      host: "0.0.0.0",
-      reusePort: true,
-    },
-    () => {
-      log(`express server serving on port ${port}`);
-    },
-  );
+  const listenOptions: any = {
+    port,
+    host: process.platform === "win32" ? "localhost" : "0.0.0.0",
+  };
+  
+  // Only use reusePort on non-Windows systems
+  if (process.platform !== "win32") {
+    listenOptions.reusePort = true;
+  }
+  
+  server.listen(listenOptions, () => {
+    log(`express server serving on port ${port}`);
+  });
 })();

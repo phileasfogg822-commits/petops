@@ -1,157 +1,255 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, boolean, timestamp, integer, jsonb } from "drizzle-orm/pg-core";
+import {
+  pgTable,
+  text,
+  varchar,
+  boolean,
+  timestamp,
+  integer,
+  jsonb,
+  numeric,
+} from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
-export const doctors = pgTable("doctors", {
+/* ============================
+   CLINIC (AUTH ROOT)
+============================ */
+
+export const clinics = pgTable("clinics", {
   id: varchar("id")
     .primaryKey()
     .default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
   username: text("username").notNull().unique(),
   password: text("password").notNull(),
-  name: text("name").notNull(),
-  email: text("email"),
-  phone: text("phone"),
-  specialization: text("specialization"),
-  avatarUrl: text("avatar_url"),
-  clinicId: varchar("clinic_id"),
   isActive: boolean("is_active").default(true),
   createdAt: timestamp("created_at").defaultNow(),
   lastLoginAt: timestamp("last_login_at"),
 });
 
-export const appConfig = pgTable("app_config", {
-  id: varchar("id")
-    .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull().unique(),
-  appName: text("app_name").notNull().default("PetClinic AI"),
-  appIconUrl: text("app_icon_url"),
-  primaryColor: text("primary_color").default("#4F46E5"),
-  apiBaseUrl: text("api_base_url"),
-  webhookUrl: text("webhook_url"),
-  webhookSecret: text("webhook_secret"),
-  features: jsonb("features").default({}),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+/* ============================
+   STAFF (Doctors, Nurses, etc.)
+============================ */
 
-export const homeAnnouncements = pgTable("home_announcements", {
+export const staff = pgTable("staff", {
   id: varchar("id")
     .primaryKey()
     .default(sql`gen_random_uuid()`),
   clinicId: varchar("clinic_id").notNull(),
-  title: text("title").notNull(),
-  message: text("message").notNull(),
-  type: text("type").notNull().default("info"),
-  imageUrl: text("image_url"),
-  linkUrl: text("link_url"),
+  name: text("name").notNull(),
+  role: text("role").notNull(), // doctor | nurse | surgeon | attendant
+  email: text("email"),
+  phone: text("phone"),
   isActive: boolean("is_active").default(true),
-  priority: integer("priority").default(0),
-  startDate: timestamp("start_date"),
-  endDate: timestamp("end_date"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-export const pets = pgTable("pets", {
+/* ============================
+   PATIENTS (Pets)
+============================ */
+
+export const patients = pgTable("patients", {
   id: varchar("id")
     .primaryKey()
     .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id"),
-  name: text("name").notNull(),
+  clinicId: varchar("clinic_id").notNull(),
+
+  petName: text("pet_name").notNull(),
   species: text("species").notNull(),
   breed: text("breed"),
   age: text("age"),
   gender: text("gender"),
   weight: text("weight"),
-  owner: text("owner").notNull(),
+
+  ownerName: text("owner_name").notNull(),
   ownerPhone: text("owner_phone"),
   ownerEmail: text("owner_email"),
-  photoUrl: text("photo_url"),
+
+  assignedStaffId: varchar("assigned_staff_id").notNull(), // MANDATORY
+
   status: text("status").default("active"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
-export const appointments = pgTable("appointments", {
+/* ============================
+   INVENTORY
+============================ */
+
+export const inventoryItems = pgTable("inventory_items", {
   id: varchar("id")
     .primaryKey()
     .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id"),
-  petId: varchar("pet_id").notNull(),
-  doctorId: varchar("doctor_id"),
-  date: text("date").notNull(),
-  time: text("time").notNull(),
-  type: text("type").notNull(),
-  status: text("status").default("scheduled"),
-  notes: text("notes"),
+  clinicId: varchar("clinic_id").notNull(),
+
+  type: text("type").notNull(), // medicine | test | surgery | procedure
+  name: text("name").notNull(),
+  price: numeric("price", { precision: 10, scale: 2 }).notNull(),
+
+  stockQty: integer("stock_qty").default(0),
+  isActive: boolean("is_active").default(true),
+
   createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
 });
 
-export const checkups = pgTable("checkups", {
-  id: varchar("id")
-    .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  petId: varchar("pet_id").notNull(),
-  date: text("date").notNull(),
-  symptoms: text("symptoms").notNull(),
-  diagnosis: text("diagnosis").notNull(),
-  notes: text("notes"),
-  doctorId: varchar("doctor_id"),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+/* ============================
+   PRESCRIPTIONS (Rx)
+============================ */
 
 export const prescriptions = pgTable("prescriptions", {
   id: varchar("id")
     .primaryKey()
     .default(sql`gen_random_uuid()`),
-  petId: varchar("pet_id").notNull(),
-  checkupId: varchar("checkup_id"),
-  medicine: text("medicine").notNull(),
-  dosage: text("dosage").notNull(),
-  duration: text("duration").notNull(),
-  instructions: text("instructions"),
-  attachments: jsonb("attachments").default([]),
+  clinicId: varchar("clinic_id").notNull(),
+  patientId: varchar("patient_id").notNull(),
+  staffId: varchar("staff_id").notNull(),
+
+  diagnosis: text("diagnosis"),
+  notes: text("notes"),
+
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-export const insertDoctorSchema = createInsertSchema(doctors).pick({
-  username: true,
-  password: true,
-  name: true,
-  email: true,
-  phone: true,
-  specialization: true,
+export const prescriptionItems = pgTable("prescription_items", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  prescriptionId: varchar("prescription_id").notNull(),
+  inventoryItemId: varchar("inventory_item_id").notNull(),
+
+  qty: integer("qty").default(1),
+  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 10, scale: 2 }).notNull(),
 });
+
+/* ============================
+   BILLING
+============================ */
+
+export const bills = pgTable("bills", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+
+  clinicId: varchar("clinic_id").notNull(),
+  patientId: varchar("patient_id").notNull(),
+  staffId: varchar("staff_id").notNull(),
+
+  subtotal: numeric("subtotal", { precision: 10, scale: 2 }).notNull(),
+  discount: numeric("discount", { precision: 10, scale: 2 }).default("0"),
+  tax: numeric("tax", { precision: 10, scale: 2 }).default("0"),
+  total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+
+  pdfUrl: text("pdf_url"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export const billItems = pgTable("bill_items", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  billId: varchar("bill_id").notNull(),
+
+  inventoryItemId: varchar("inventory_item_id").notNull(),
+  description: text("description"),
+  qty: integer("qty").default(1),
+  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 10, scale: 2 }).notNull(),
+});
+
+/* ============================
+   VACCINATIONS
+============================ */
+
+export const vaccinations = pgTable("vaccinations", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  clinicId: varchar("clinic_id").notNull(),
+  patientId: varchar("patient_id").notNull(),
+  staffId: varchar("staff_id").notNull(),
+
+  vaccineId: varchar("vaccine_id"), // Reference to inventory item
+  vaccineName: text("vaccine_name").notNull(),
+  category: text("category").default("Core"), // Core | Non-Core | Optional
+  adminDate: text("admin_date"),
+  batch: text("batch"),
+  expiryDate: text("expiry_date"),
+  injectionSite: text("injection_site"),
+  notes: text("notes"),
+  nextDueDate: text("next_due_date"),
+  reminderEnabled: boolean("reminder_enabled").default(true),
+  reminderInterval: text("reminder_interval"), // 1y | 3y | custom
+  billable: boolean("billable").default(true),
+  cost: numeric("cost", { precision: 10, scale: 2 }).default("0"),
+  adminFee: numeric("admin_fee", { precision: 10, scale: 2 }).default("0"),
+
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+/* ============================
+   DEWORMINGS
+============================ */
+
+export const dewormings = pgTable("dewormings", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  clinicId: varchar("clinic_id").notNull(),
+  patientId: varchar("patient_id").notNull(),
+  staffId: varchar("staff_id").notNull(),
+
+  dewormingId: varchar("deworming_id"), // Reference to inventory item
+  dewormingName: text("deworming_name").notNull(),
+  type: text("type").default("Oral"), // Oral | Injection | Topical
+  adminDate: text("admin_date"),
+  batch: text("batch"),
+  expiryDate: text("expiry_date"),
+  notes: text("notes"),
+  nextDueDate: text("next_due_date"),
+  reminderEnabled: boolean("reminder_enabled").default(true),
+  reminderInterval: text("reminder_interval"), // Monthly | Quarterly | Custom
+  billable: boolean("billable").default(true),
+  cost: numeric("cost", { precision: 10, scale: 2 }).default("0"),
+  adminFee: numeric("admin_fee", { precision: 10, scale: 2 }).default("0"),
+
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+/* ============================
+   ZOD SCHEMAS
+============================ */
 
 export const loginSchema = z.object({
   username: z.string().min(1),
   password: z.string().min(1),
 });
 
-export const insertAppConfigSchema = createInsertSchema(appConfig).omit({
+export const insertClinicSchema = createInsertSchema(clinics).omit({
   id: true,
+  createdAt: true,
+  lastLoginAt: true,
+});
+
+export const insertStaffSchema = createInsertSchema(staff).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertPatientSchema = createInsertSchema(patients).omit({
+  id: true,
+  createdAt: true,
   updatedAt: true,
 });
 
-export const insertAnnouncementSchema = createInsertSchema(homeAnnouncements).omit({
-  id: true,
-  createdAt: true,
-});
-
-export const insertPetSchema = createInsertSchema(pets).omit({
+export const insertInventorySchema = createInsertSchema(inventoryItems).omit({
   id: true,
   createdAt: true,
   updatedAt: true,
-});
-
-export const insertAppointmentSchema = createInsertSchema(appointments).omit({
-  id: true,
-  createdAt: true,
-});
-
-export const insertCheckupSchema = createInsertSchema(checkups).omit({
-  id: true,
-  createdAt: true,
 });
 
 export const insertPrescriptionSchema = createInsertSchema(prescriptions).omit({
@@ -159,12 +257,18 @@ export const insertPrescriptionSchema = createInsertSchema(prescriptions).omit({
   createdAt: true,
 });
 
-export type Doctor = typeof doctors.$inferSelect;
-export type InsertDoctor = z.infer<typeof insertDoctorSchema>;
-export type LoginInput = z.infer<typeof loginSchema>;
-export type AppConfig = typeof appConfig.$inferSelect;
-export type HomeAnnouncement = typeof homeAnnouncements.$inferSelect;
-export type Pet = typeof pets.$inferSelect;
-export type Appointment = typeof appointments.$inferSelect;
-export type Checkup = typeof checkups.$inferSelect;
-export type Prescription = typeof prescriptions.$inferSelect;
+export const insertBillSchema = createInsertSchema(bills).omit({
+  id: true,
+  createdAt: true,
+});
+export const insertVaccinationSchema = createInsertSchema(vaccinations).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertDewormingSchema = createInsertSchema(dewormings).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});

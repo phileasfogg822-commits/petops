@@ -1,7 +1,7 @@
 import React from "react";
 import { createNativeBottomTabNavigator } from "@react-navigation/bottom-tabs/unstable";
 
-import HomeStackNavigator from "@/navigation/HomeStackNavigator";
+import DashboardStackNavigator from "@/navigation/DashboardStackNavigator";
 import ProfileStackNavigator from "@/navigation/ProfileStackNavigator";
 
 export type MainTabParamList = {
@@ -21,15 +21,9 @@ export default function MainTabNavigator26() {
     >
       <Tab.Screen
         name="HomeTab"
-        component={HomeStackNavigator}
+        component={DashboardStackNavigator}
         options={{
           title: "Home",
-          icon: {
-            sfSymbolName: "house",
-          },
-          selectedIcon: {
-            sfSymbolName: "house.fill",
-          },
         }}
       />
       <Tab.Screen
@@ -37,12 +31,6 @@ export default function MainTabNavigator26() {
         component={ProfileStackNavigator}
         options={{
           title: "Profile",
-          icon: {
-            sfSymbolName: "person",
-          },
-          selectedIcon: {
-            sfSymbolName: "person.fill",
-          },
         }}
       />
     </Tab.Navigator>

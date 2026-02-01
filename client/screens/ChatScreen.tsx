@@ -136,8 +136,8 @@ export default function ChatScreen() {
       {isTyping ? (
         <View style={[styles.typingIndicator, { backgroundColor: theme.backgroundDefault }]}>
           <View style={[styles.typingDot, { backgroundColor: theme.textSecondary }]} />
-          <View style={[styles.typingDot, { backgroundColor: theme.textSecondary, animationDelay: "0.2s" }]} />
-          <View style={[styles.typingDot, { backgroundColor: theme.textSecondary, animationDelay: "0.4s" }]} />
+          <View style={[styles.typingDot, { backgroundColor: theme.textSecondary }]} />
+          <View style={[styles.typingDot, { backgroundColor: theme.textSecondary }]} />
           <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: Spacing.sm }}>
             AI is typing...
           </ThemedText>

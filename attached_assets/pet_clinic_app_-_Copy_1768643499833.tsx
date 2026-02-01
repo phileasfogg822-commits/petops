@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useEffect } from 'react';
 import { Search, Bell, User, Calendar, FileText, MessageSquare, BarChart3, Settings, LogOut, Plus, X, Upload, Download, Trash2, Edit, Save, ChevronDown, Menu, Home, Users, PawPrint } from 'lucide-react';
 

@@ -1,0 +1,154 @@
+import { print3Template } from './embeddedTemplates';
+
+function formatDate(dateStr?: string): string {
+  if (!dateStr) return 'N/A';
+  try {
+    return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  } catch {
+    return dateStr as any;
+  }
+}
+
+function safeReplace(source: string, find: RegExp | string, replace: string): string {
+  return source.replace(find as any, replace);
+}
+
+export interface ReportDataBill {
+  patient: any;
+  clinic?: any;
+  bill?: any;
+}
+
+export function buildBillReportHtml(data: ReportDataBill, billType: 'invoice' | 'estimate' = 'invoice'): string {
+  let html = print3Template;
+
+  const clinic = (data as any).clinic || {};
+  const clinicName = clinic.clinicName || clinic.name || 'Clinic Name';
+  const clinicEmail = clinic.email || clinic.contactEmail || clinic.emailAddress || '';
+  const clinicPhone = clinic.contactInfo || clinic.phone || clinic.phoneNumber || '';
+
+  const clinicContact: string[] = [];
+  if (clinicPhone) clinicContact.push(`📞 ${clinicPhone}`);
+  if (clinicEmail) clinicContact.push(`✉️ ${clinicEmail}`);
+
+  let clinicLogoUrl = '';
+  if (clinic.photoUrl) {
+    const url = clinic.photoUrl as string;
+    if (url.startsWith('data:') || url.startsWith('data:image') || url.startsWith('iVBOR') || url.startsWith('/')) {
+      clinicLogoUrl = url;
+    } else {
+      clinicLogoUrl = url;
+    }
+  }
+
+  html = safeReplace(html, /<!-- CLINIC_LOGO_SRC -->/i, clinicLogoUrl);
+  html = safeReplace(html, /<!-- CLINIC_NAME -->/i, clinicName);
+  html = safeReplace(html, /<!-- CLINIC_CONTACT -->/i, clinicContact.join(' | ') || '');
+
+  const p = data.patient || {};
+  const ownerName = p.ownerName || p.owner || p.owner_fullname || 'N/A';
+  const phoneNumber = p.phoneNumber || p.phone || p.contact || 'N/A';
+  const emailAddr = p.email || p.emailAddress || '';
+  const petName = p.petName || p.name || 'N/A';
+  const petSpecies = p.petSpecies || p.type || p.species || 'N/A';
+  const petBreed = p.petBreed || p.breed || 'N/A';
+  const petGender = p.petGender || p.gender || 'N/A';
+  const petDOB = p.petDOB || p.dob || p.dateOfBirth;
+  const petWeight = p.petWeight || p.weight || 'N/A';
+  const petNeutered = p.petNeutered || p.neutered || false;
+  const microchipId = p.microchipId || p.chip || p.microchip || 'N/A';
+  const allergies = p.allergies || p.allergyList || [];
+  const insurance = p.insurance || p.insuranceProvider || 'None';
+
+  const profileGrid = `
+    <div><span>Owner:</span> ${ownerName}</div>
+    <div><span>Phone:</span> ${phoneNumber}</div>
+    <div><span>Email:</span> ${emailAddr || 'N/A'}</div>
+
+    <div><span>Pet:</span> ${petName} (${petSpecies})</div>
+    <div><span>Breed:</span> ${petBreed}</div>
+    <div><span>Gender:</span> ${petGender}</div>
+
+    <div><span>DOB:</span> ${formatDate(petDOB)}</div>
+    <div><span>Weight:</span> ${petWeight}</div>
+    <div><span>Neutered:</span> ${petNeutered ? 'Yes' : 'No'}</div>
+
+    <div><span>Microchip:</span> ${microchipId}</div>
+    <div><span>Allergies:</span> ${allergies?.length ? allergies.join(', ') : 'None'}</div>
+    <div><span>Insurance:</span> ${insurance}</div>
+  `;
+  html = safeReplace(html, /<!-- PROFILE_CONTENT -->/i, profileGrid);
+
+  // Use invoice/estimate reference for header
+  html = safeReplace(html, /<div><strong>Ref:<\/strong>[^<]*<\/div>/i, `<div><strong>Ref:</strong> ${data.bill?.ref || 'N/A'}</div>`);
+  const reportDate = data.bill?.date ? formatDate(data.bill.date) : formatDate(new Date().toISOString());
+  html = safeReplace(html, /<div><strong>Date:<\/strong>[^<]*<\/div>/i, `<div><strong>Date:</strong> ${reportDate}</div>`);
+
+  const bill = data.bill;
+  if (bill) {
+    console.log('🔍 Bill data:', { paymentStatus: bill.paymentStatus, paidAmount: bill.paidAmount, balanceAmount: bill.balanceAmount, total: bill.total });
+    const sectionTitle = billType === 'estimate' ? 'Estimate' : 'Invoice';
+    // Compute per-item totals and subtotal if not provided
+    const items = bill.items || [];
+    const computedItems = items.map((item:any) => {
+      const qty = Number(item.quantity || 1);
+      const unit = Number(item.unitPrice || 0);
+      const disc = Number(item.discountAmount || 0);
+      const lineTotal = Number(item.total ?? item.lineTotal ?? Math.max(0, qty * unit - disc));
+      return { ...item, _qty: qty, _unit: unit, _discount: disc, _lineTotal: lineTotal };
+    });
+    const subtotalComputed = Number(bill.subtotal ?? computedItems.reduce((s:any, it:any) => s + (it._qty * it._unit - (it._discount || 0)), 0));
+    const discountAmountComputed = Number(bill.discountAmount ?? subtotalComputed * (bill.discountPercent || 0) / 100);
+    const taxAmountComputed = Number(((subtotalComputed - discountAmountComputed) * (bill.taxPercent || 0)) / 100);
+    const totalComputed = Number(bill.total ?? subtotalComputed - discountAmountComputed + taxAmountComputed);
+
+    let billBody = `
+      ${bill.ref ? `<p><strong>Reference:</strong> ${bill.ref}</p>` : ''}
+      ${bill.status ? `<p><strong>Status:</strong> ${bill.status}</p>` : ''}
+      ${bill.type ? `<p><strong>Type:</strong> ${bill.type}</p>` : ''}
+      <p style="margin-top: 16px;"><strong>Line Items:</strong></p>
+      <table style="width: 100%; border-collapse: collapse; margin: 8px 0;">
+        <tr style="border-bottom: 1px solid #e5e7eb;">
+          <th style="text-align: left; padding: 8px; font-weight: 700;">Description</th>
+          <th style="text-align: right; padding: 8px; font-weight: 700;">Qty</th>
+          <th style="text-align: right; padding: 8px; font-weight: 700;">Unit Price</th>
+          <th style="text-align: right; padding: 8px; font-weight: 700;">Line Total</th>
+        </tr>
+        ${computedItems.map((item:any) => `
+        <tr style="border-bottom: 1px solid #f1f5f9;">
+          <td style="padding: 8px;">${item.description || ''}</td>
+          <td style="text-align: right; padding: 8px;">${item._qty}</td>
+          <td style="text-align: right; padding: 8px;">Rs ${Number(item._unit || 0).toFixed(2)}</td>
+          <td style="text-align: right; padding: 8px;">Rs ${Number(item._lineTotal || 0).toFixed(2)}</td>
+        </tr>
+        `).join('')}
+      </table>
+      <div style="margin-top: 16px; border-top: 2px solid #e5e7eb; padding-top: 12px;">
+        <p><strong>Subtotal:</strong> Rs ${Number(subtotalComputed).toFixed(2)}</p>
+        ${bill.discountPercent ? `<p><strong>Discount (${bill.discountPercent}%):</strong> -Rs ${Number(discountAmountComputed).toFixed(2)}</p>` : (bill.discountAmount ? `<p><strong>Discount:</strong> -Rs ${Number(discountAmountComputed).toFixed(2)}</p>` : '')}
+        ${bill.taxPercent ? `<p><strong>Tax (${bill.taxPercent}%):</strong> Rs ${Number(taxAmountComputed).toFixed(2)}</p>` : (bill.tax ? `<p><strong>Tax:</strong> Rs ${Number(taxAmountComputed).toFixed(2)}</p>` : '')}
+        <p style="font-size: 16px; font-weight: 700; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e5e7eb;"><strong>TOTAL AMOUNT:</strong> Rs ${Number(totalComputed).toFixed(2)}</p>
+        ${(bill.paymentStatus === 'partially_paid' || bill.status === 'partially_paid') ? `<p style="margin-top: 8px;"><strong>Paid Amount:</strong> Rs ${Number(bill.paidAmount || 0).toFixed(2)}</p>` : ''}
+        ${(bill.paymentStatus === 'partially_paid' || bill.status === 'partially_paid') ? `<p style="margin-top: 8px; font-weight: 700; color: #dc2626;"><strong>Balance Amount:</strong> Rs ${Number(bill.balanceAmount ?? Math.max(0, totalComputed - (bill.paidAmount || 0))).toFixed(2)}</p>` : ''}
+      </div>
+
+      ${bill.notes ? `<p style="margin-top: 12px; color: #555;"><strong>Notes:</strong> ${bill.notes}</p>` : ''}
+    `;
+    html = safeReplace(html, /(<div class="section">\s*)<div class="section-header">Diagnosis<\/div>(\s*<div class="section-body">)[\s\S]*?(<\/div>\s*<\/div>)/i, `$1<div class="section-header">${sectionTitle}</div>$2${billBody}$3`);
+  } else {
+    html = safeReplace(html, /<div class="section">\s*<div class="section-header">Diagnosis<\/div>[\s\S]*?<\/div>\s*<\/div>/i, '');
+  }
+
+  // Remove other sections
+  html = safeReplace(html, /<div class="section">\s*<div class="section-header">Prescription<\/div>[\s\S]*?<\/div>\s*<\/div>/i, '');
+  html = safeReplace(html, /<div class="section">\s*<div class="section-header">Procedure<\/div>[\s\S]*?<\/div>\s*<\/div>/i, '');
+  html = safeReplace(html, /<div class="section">\s*<div class="section-header">Vaccination<\/div>[\s\S]*?<\/div>\s*<\/div>/i, '');
+
+  return html;
+}
+
+export default buildBillReportHtml;
+
+export function generateBillHtml(data: ReportDataBill, billType: 'invoice' | 'estimate' = 'invoice') {
+  return buildBillReportHtml(data, billType);
+}

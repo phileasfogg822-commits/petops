@@ -1,27 +1,41 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   ScrollView,
   StyleSheet,
   Image,
   Pressable,
-  TextInput, // 👈 ADD THIS
+  TextInput,
+  Modal,
+  Switch,
+  ActivityIndicator,
+  Linking,
 } from 'react-native';
 import { Platform } from 'react-native';
-import type { Diagnosis } from '@/types';
+import type { Diagnosis, DiagnosisAttachment } from '@/types';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHeaderHeight } from '@react-navigation/elements';
-import { useRoute } from '@react-navigation/native';
+import { useRoute, useFocusEffect } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
 import { Alert } from 'react-native';
+import { uriToBase64, getFileTypeFromBase64 } from '@/lib/imageUtils';
 
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
 import { useTheme } from '@/hooks/useTheme';
+import PetInfoTab from './PetInfoTab';
+import PetDiagnosisTab from './PetDiagnosisTab';
+import PetProceduresTab from './PetProceduresTab';
+import PetAppointmentsTab from './PetAppointmentsTab';
+import PetBillingTab from './PetBillingTab';
+import PetVaccinationsTab from './PetVaccinationsTab';
+import PetRxTab from './PetRxTab';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { storage } from '@/lib/storage';
+import { formatDiagnosisForPrint, generateProfessionalPrint } from '@/lib/printUtils';
 import type { Pet } from '@/types';
 
 /* ---------------- TYPES ---------------- */
@@ -31,6 +45,7 @@ type TabType =
   | 'diagnosis'
   | 'rx'
   | 'procedures'
+  | 'vaccinations'
   | 'appointments'
   | 'billing';
 
@@ -50,9 +65,47 @@ export default function PetDetailScreen() {
   const [activeTab, setActiveTab] = useState<TabType>('overview');
   const [showPhotoMenu, setShowPhotoMenu] = useState(false);
   const [diagnoses, setDiagnoses] = useState<Diagnosis[]>([]);
-  const [showAddDiagnosis, setShowAddDiagnosis] = useState(false);
-  const [newDiagnosis, setNewDiagnosis] = useState('');
-  const [newNotes, setNewNotes] = useState('');
+  const [showDiagnosisModal, setShowDiagnosisModal] = useState(false);
+  const [editingDiagnosis, setEditingDiagnosis] = useState<Diagnosis | null>(null);
+  const [staffList, setStaffList] = useState<string[]>([]);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [printFrom, setPrintFrom] = useState<string | undefined>(undefined);
+  const [printTo, setPrintTo] = useState<string | undefined>(undefined);
+  const [includeDiagnosis, setIncludeDiagnosis] = useState(true);
+  const [includeProcedures, setIncludeProcedures] = useState(true);
+  const [includePrescriptions, setIncludePrescriptions] = useState(true);
+  const [includeVaccinations, setIncludeVaccinations] = useState(true);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [availableDates, setAvailableDates] = useState<string[]>([]);
+  const [selectedDate, setSelectedDate] = useState<string>('ALL');
+  const [showDateDropdown, setShowDateDropdown] = useState(false);
+  const [debugRecord, setDebugRecord] = useState<any>(null);
+  const [showDebugModal, setShowDebugModal] = useState(false);
+  const [reportHtml, setReportHtml] = useState<string | null>(null);
+  const [showReportPreview, setShowReportPreview] = useState(false);
+  const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+  const [diagnosisDate, setDiagnosisDate] = useState<string>('');
+  const [diagnosisText, setDiagnosisText] = useState<string>('');
+  const [issueType, setIssueType] = useState<'Acute' | 'Chronic' | 'Recurrent'>('Acute');
+  const [diagnosedBy, setDiagnosedBy] = useState<string>('');
+  const [diagnosisNotes, setDiagnosisNotes] = useState<string>('');
+  const [diagnosisAttachments, setDiagnosisAttachments] = useState<DiagnosisAttachment[]>(
+    [],
+  );
+  // Extended diagnosis fields per spec
+  const [visitType, setVisitType] = useState<'Consult' | 'Follow-up' | 'Emergency' | 'Telemedicine' | 'Other'>('Consult');
+  const [reasonForVisit, setReasonForVisit] = useState<string>('');
+  const [subjectiveOwnerReported, setSubjectiveOwnerReported] = useState<string>('');
+  const [subjectiveDuration, setSubjectiveDuration] = useState<string>('');
+  const [subjectiveBehavior, setSubjectiveBehavior] = useState<string>('');
+  const [subjectiveAppetite, setSubjectiveAppetite] = useState<string>('');
+  const [objectiveExamNotes, setObjectiveExamNotes] = useState<string>('');
+  const [objectiveVitals, setObjectiveVitals] = useState<string>('');
+  const [objectiveObservable, setObjectiveObservable] = useState<string>('');
+  const [differentials, setDifferentials] = useState<string[]>([]);
+  const [diagnosticCertainty, setDiagnosticCertainty] = useState<'low' | 'medium' | 'high' | string>('medium');
 
   /* ---------------- LOAD DATA ---------------- */
 
@@ -64,11 +117,36 @@ export default function PetDetailScreen() {
         setPet(found);
         setEditedPet(found);
         const d = await storage.getDiagnoses(found.id);
-        setDiagnoses(d);
-        // 🔑 THIS WAS MISSING
+        // Sort by date descending
+        setDiagnoses(
+          d.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
+        );
+      }
+
+      // Load staff list (map stored staff objects to names)
+      const staff = await storage.getStaff();
+      const names = Array.isArray(staff) ? staff.map((x: any) => (typeof x === 'string' ? x : x.name)) : [];
+      if (names.length > 0) {
+        setStaffList(names);
+      } else {
+        // Fallback to predefined staff list
+        setStaffList([
+          'Dr. Sarah Johnson',
+          'Dr. Michael Chen',
+          'Dr. Emily Rodriguez',
+          'Nurse James Wilson',
+          'Nurse Lisa Anderson',
+        ]);
       }
     })();
   }, [petId]);
+
+  /* Reset tab to overview when screen is focused */
+  useFocusEffect(
+    useCallback(() => {
+      setActiveTab('overview');
+    }, []),
+  );
 
   /* ---------------- ACTIONS ---------------- */
 
@@ -104,11 +182,20 @@ export default function PetDetailScreen() {
 
     if (!result.canceled && editedPet) {
       const uri = result.assets[0].uri;
-      const updated = { ...editedPet, photoUrl: uri };
-
-      setEditedPet(updated);
-      setPet(updated);
-      await storage.updatePet(petId, updated);
+      
+      // Convert image to base64 for database storage
+      try {
+        const base64 = await uriToBase64(uri);
+        const updated = { ...editedPet, photoUrl: base64 };
+        
+        setEditedPet(updated);
+        setPet(updated);
+        await storage.updatePet(petId, updated);
+        Alert.alert('Success', 'Photo uploaded and saved to database');
+      } catch (error) {
+        console.error('Error converting image:', error);
+        Alert.alert('Error', 'Failed to process image');
+      }
     }
   };
 
@@ -139,6 +226,413 @@ export default function PetDetailScreen() {
         { text: 'Remove Photo', onPress: handleRemovePhoto, style: 'destructive' },
         { text: 'Cancel', style: 'cancel' },
       ]);
+    }
+  };
+
+  /* ---------------- DIAGNOSIS HELPERS ---------------- */
+
+  const resetDiagnosisForm = () => {
+    setDiagnosisDate(new Date().toISOString().split('T')[0]);
+    setDiagnosisText('');
+    setIssueType('Acute');
+    setDiagnosedBy(staffList[0] || '');
+    setDiagnosisNotes('');
+    setDiagnosisAttachments([]);
+    setEditingDiagnosis(null);
+    // reset extended fields
+    setVisitType('Consult');
+    setReasonForVisit('');
+    setSubjectiveOwnerReported('');
+    setSubjectiveDuration('');
+    setSubjectiveBehavior('');
+    setSubjectiveAppetite('');
+    setObjectiveExamNotes('');
+    setObjectiveVitals('');
+    setObjectiveObservable('');
+    setDifferentials([]);
+    setDiagnosticCertainty('medium');
+  };
+
+  const openAddDiagnosis = () => {
+    resetDiagnosisForm();
+    setShowDiagnosisModal(true);
+  };
+
+  const openEditDiagnosis = (diagnosis: Diagnosis) => {
+    setEditingDiagnosis(diagnosis);
+    setDiagnosisDate(diagnosis.date);
+    setDiagnosisText(diagnosis.diagnosis);
+    setIssueType(diagnosis.issueType);
+    setDiagnosedBy(diagnosis.diagnosedBy);
+    setDiagnosisNotes(diagnosis.notes || '');
+    setDiagnosisAttachments(diagnosis.attachments || []);
+    // populate extended fields
+    setVisitType(diagnosis.visitType || 'Consult');
+    setReasonForVisit(diagnosis.reasonForVisit || '');
+    setSubjectiveOwnerReported(diagnosis.subjective?.ownerReported || '');
+    setSubjectiveDuration(diagnosis.subjective?.duration || '');
+    setSubjectiveBehavior(diagnosis.subjective?.behavioralChanges || '');
+    setSubjectiveAppetite(diagnosis.subjective?.appetiteActivity || '');
+    setObjectiveExamNotes(diagnosis.objective?.examNotes || '');
+    setObjectiveVitals(diagnosis.objective?.vitals || '');
+    setObjectiveObservable(diagnosis.objective?.observableSigns || '');
+    setDifferentials(diagnosis.differentials || []);
+    setDiagnosticCertainty((diagnosis.diagnosticCertainty as any) || 'medium');
+    setShowDiagnosisModal(true);
+  };
+
+  const handleSaveDiagnosis = async () => {
+    if (!diagnosisText.trim()) {
+      Alert.alert('Required Field', 'Please enter a diagnosis.');
+      return;
+    }
+
+    if (!diagnosedBy.trim()) {
+      Alert.alert('Required Field', 'Please select who diagnosed this.');
+      return;
+    }
+
+    if (!pet) return;
+
+    const diagnosisData: Diagnosis = {
+      id: editingDiagnosis?.id || Date.now().toString(),
+      petId: pet.id,
+      date: diagnosisDate,
+      diagnosis: diagnosisText.trim(),
+      issueType,
+      diagnosedBy,
+      notes: diagnosisNotes.trim() || undefined,
+      attachments: diagnosisAttachments.length > 0 ? diagnosisAttachments : undefined,
+      // extended fields
+      visitType,
+      reasonForVisit: reasonForVisit || undefined,
+      subjective: {
+        ownerReported: subjectiveOwnerReported || undefined,
+        duration: subjectiveDuration || undefined,
+        behavioralChanges: subjectiveBehavior || undefined,
+        appetiteActivity: subjectiveAppetite || undefined,
+      },
+      objective: {
+        examNotes: objectiveExamNotes || undefined,
+        vitals: objectiveVitals || undefined,
+        observableSigns: objectiveObservable || undefined,
+      },
+      differentials: differentials.length ? differentials : undefined,
+      diagnosticCertainty: diagnosticCertainty || undefined,
+    };
+
+    if (editingDiagnosis) {
+      await storage.updateDiagnosis(editingDiagnosis.id, diagnosisData);
+      setDiagnoses((prev) =>
+        prev
+          .map((d) => (d.id === editingDiagnosis.id ? diagnosisData : d))
+          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
+      );
+    } else {
+      await storage.addDiagnosis(diagnosisData);
+      setDiagnoses((prev) =>
+        [...prev, diagnosisData].sort(
+          (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+        ),
+      );
+    }
+
+    setShowDiagnosisModal(false);
+    resetDiagnosisForm();
+  };
+
+  const handleDeleteDiagnosis = async (diagnosisId: string) => {
+    setDeleteTargetId(diagnosisId);
+    setShowDeleteConfirm(true);
+  };
+
+  const performDeleteDiagnosis = async () => {
+    if (!deleteTargetId) return;
+
+    try {
+      // Filter out the diagnosis from state
+      const updatedDiagnoses = diagnoses.filter((d) => d.id !== deleteTargetId);
+      setDiagnoses(updatedDiagnoses);
+
+      // Update in storage
+      if (pet) {
+        const allDiagnoses = await storage.getDiagnoses(pet.id);
+        const filteredDiagnoses = allDiagnoses.filter((d) => d.id !== deleteTargetId);
+        // Store by rewriting all diagnoses (simulating deletion)
+        for (const diagnosis of filteredDiagnoses) {
+          await storage.updateDiagnosis(diagnosis.id, diagnosis);
+        }
+      }
+
+      setShowDeleteConfirm(false);
+      setDeleteTargetId(null);
+    } catch (error) {
+      console.error('Error deleting diagnosis:', error);
+      alert('Failed to delete diagnosis. Please try again.');
+      setShowDeleteConfirm(false);
+      setDeleteTargetId(null);
+    }
+  };
+
+  const handleAddAttachment = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['image/*', 'application/pdf'],
+        copyToCacheDirectory: true,
+      });
+
+      if (!result.canceled && result.assets[0]) {
+        const asset = result.assets[0];
+        
+        // Convert file to base64
+        const base64 = await uriToBase64(asset.uri);
+        const fileType = getFileTypeFromBase64(base64);
+        
+        const attachment: DiagnosisAttachment = {
+          id: Date.now().toString(),
+          type: fileType,
+          uri: base64, // Store base64 instead of URI
+          name: asset.name || 'attachment',
+        };
+        setDiagnosisAttachments((prev) => [...prev, attachment]);
+        Alert.alert('Success', `${asset.name || 'File'} uploaded and saved to database`);
+      }
+    } catch (error) {
+      console.error('Error picking document:', error);
+      Alert.alert('Error', 'Failed to pick or process document');
+    }
+  };
+
+  const handleRemoveAttachment = (attachmentId: string) => {
+    setDiagnosisAttachments((prev) => prev.filter((a) => a.id !== attachmentId));
+  };
+
+  const handlePrintDiagnosis = async (diagnosis: Diagnosis) => {
+    if (!pet) return;
+    try {
+      const printData = formatDiagnosisForPrint(diagnosis, pet.name, pet.age, pet.type, pet.owner);
+      await generateProfessionalPrint(printData);
+    } catch (error) {
+      Alert.alert('Print Error', 'Could not print the diagnosis report');
+      console.error('Print error:', error);
+    }
+  };
+
+  const openPrintModal = () => {
+    (async () => {
+      if (!pet) return;
+      setIncludeDiagnosis(true);
+      setIncludeProcedures(true);
+      setIncludePrescriptions(true);
+      setIncludeVaccinations(true);
+
+      try {
+        const ds = await storage.getDiagnoses(pet.id) || [];
+        const ps = await storage.getProcedures(pet.id) || [];
+        const rs = await storage.getPrescriptions(pet.id) || [];
+        const vs = await storage.getVaccinations(pet.id) || [];
+
+        const dates = new Set<string>();
+        const addDate = (d: any) => {
+          if (!d || !d.date) return;
+          try {
+            const dd = new Date(d.date);
+            if (!isNaN(dd.getTime())) dates.add(dd.toISOString().split('T')[0]);
+          } catch (e) {}
+        };
+
+        ds.forEach(addDate);
+        ps.forEach(addDate);
+        rs.forEach(addDate);
+        vs.forEach(addDate);
+
+        const arr = Array.from(dates).sort((a, b) => (a < b ? 1 : -1));
+        setAvailableDates(arr);
+        setSelectedDate(arr[0] || 'ALL');
+      } catch (e) {
+        setAvailableDates([]);
+        setSelectedDate('ALL');
+      }
+
+      setShowPrintModal(true);
+    })();
+  };
+
+  const onConfirmPrint = async () => {
+    if (!pet) return;
+    setIsGeneratingReport(true);
+    try {
+      const sel = selectedDate;
+
+      const matchesDate = (d?: string) => {
+        if (!sel || sel === 'ALL') return true;
+        if (!d) return false;
+        try {
+          return new Date(d).toISOString().split('T')[0] === sel;
+        } catch (e) {
+          return false;
+        }
+      };
+
+      const record: any = { patient: {}, clinic: undefined };
+      record.patient = {
+        ref: pet.number || pet.id,
+        ownerName: pet.owner || '',
+        phoneNumber: pet.ownerPhone || '',
+        email: pet.ownerEmail || '',
+        petName: pet.name,
+        petSpecies: pet.species,
+        petBreed: pet.breed,
+        petGender: pet.gender,
+        petDOB: pet.dob,
+        petWeight: pet.weight,
+        petNeutered: !!pet.neutered,
+        microchipId: pet.microchipId,
+        allergies: pet.allergies || [],
+        insurance: pet.insurance?.company ? `${pet.insurance.company} (${pet.insurance.policyNumber || ''})` : undefined,
+      };
+
+      // fetch all history in parallel
+      const [ds, ps, rs, vs] = await Promise.all([
+        storage.getDiagnoses(pet.id),
+        storage.getProcedures(pet.id),
+        storage.getPrescriptions(pet.id),
+        storage.getVaccinations(pet.id),
+      ]);
+
+      if (includeDiagnosis) {
+        record.diagnosis = (ds || [])
+          .filter((x) => matchesDate(x.date))
+          .map((x) => ({
+            id: x.id,
+            date: x.date,
+            diagnosis: x.diagnosis,
+            issueType: x.issueType,
+            diagnosedBy: x.diagnosedBy,
+            visitType: x.visitType,
+            reasonForVisit: x.reasonForVisit,
+            ownerNotes: x.subjective?.ownerReported,
+            subjective: x.subjective,
+            objective: x.objective,
+            notes: x.notes,
+            differentials: x.differentials,
+            diagnosticCertainty: x.diagnosticCertainty,
+            attachments: x.attachments || [],
+          }));
+      }
+
+      if (includeProcedures) {
+        record.procedures = (ps || [])
+          .filter((x) => matchesDate(x.date))
+          .map((x) => ({ 
+            id: x.id, 
+            date: x.date, 
+            category: x.category,
+            name: x.name || x.procedure || 'Procedure', 
+            description: x.description || x.notes || '', 
+            performedBy: x.performedBy,
+            followUpNotes: x.followUpNotes,
+            clinicalNotes: x.clinicalNotes,
+            findings: x.findings || undefined 
+          }));
+      }
+
+      if (includePrescriptions) {
+        record.prescriptions = (rs || [])
+          .filter((x) => matchesDate(x.date))
+          .map((x) => ({ 
+            id: x.id, 
+            date: x.date, 
+            medication: x.medication || x.name || '', 
+            medications: x.medications || [],
+            dosage: x.dosage || x.strength || undefined, 
+            frequency: x.frequency || undefined, 
+            duration: x.duration || undefined, 
+            prescribedBy: x.prescribedBy,
+            linkedDiagnosisId: x.linkedDiagnosisId,
+            instructions: x.instructions || x.directions || '',
+            status: x.status
+          }));
+      }
+
+      if (includeVaccinations) {
+        record.vaccinations = (vs || [])
+          .filter((x) => matchesDate(x.date || x.administeredDate))
+          .map((x) => ({ 
+            id: x.id, 
+            date: x.date || x.administeredDate,
+            items: x.items || [],
+            category: x.category,
+            name: x.vaccine || x.name || '', 
+            manufacturer: x.manufacturer || undefined, 
+            lotNumber: x.lotNumber || undefined, 
+            expirationDate: x.expirationDate || undefined, 
+            route: x.route || x.site || '', 
+            injectionSite: x.injectionSite,
+            administeredBy: x.staffId,
+            reaction: x.reaction || undefined, 
+            notes: x.notes || undefined,
+            status: x.status,
+            cost: x.cost,
+            total: x.total
+          }));
+      }
+
+      // Attach clinic info then build report HTML
+      try {
+        const doc = await storage.getDoctor();
+        if (doc) record.clinic = doc;
+      } catch (e) {
+        // ignore
+      }
+
+      // Build report HTML
+      const { buildReportHtml } = require('@/lib/reportBuilder');
+      const html = buildReportHtml(record);
+
+      // Open report directly (web: Blob URL in new tab, native: data URL)
+      try {
+        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+          const blob = new Blob([html], { type: 'text/html' });
+          const blobUrl = URL.createObjectURL(blob);
+          window.open(blobUrl, '_blank');
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
+        } else {
+          const url = 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
+          await Linking.openURL(url);
+        }
+      } catch (e) {
+        console.error('Failed to open report in browser', e);
+        Alert.alert('Open Report', 'Could not open report in browser.');
+        // Fallback: store reportHtml for preview if open failed
+        setReportHtml(html);
+        setShowReportPreview(true);
+      }
+
+      setDebugRecord(record);
+      setShowPrintModal(false);
+    } catch (error) {
+      console.error('Report generation failed', error);
+      Alert.alert('Report Error', 'Failed to generate report');
+    } finally {
+      setIsGeneratingReport(false);
+    }
+  };
+
+  const onPrintFromPreview = async () => {
+    if (!reportHtml) return;
+    setIsPrinting(true);
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { printClientReport } = require('@/lib/printClientReport');
+      await printClientReport({ html: reportHtml }, { mode: 'detailed', share: true });
+      setShowReportPreview(false);
+      Alert.alert('Success', 'Report printed successfully');
+    } catch (error) {
+      console.error('Print failed', error);
+      Alert.alert('Print Error', 'Failed to print report');
+    } finally {
+      setIsPrinting(false);
     }
   };
 
@@ -226,210 +720,99 @@ export default function PetDetailScreen() {
   const renderTabContent = () => {
     if (!pet || !editedPet) return null;
 
-    if (activeTab === 'diagnosis') {
-      return (
-        <View style={styles.tabContent}>
-          {/* ADD BUTTON */}
-          <Pressable
-            onPress={() => setShowAddDiagnosis(true)}
-            style={{
-              backgroundColor: theme.primary,
-              padding: Spacing.md,
-              borderRadius: BorderRadius.md,
-              alignItems: 'center',
-              marginBottom: Spacing.md,
+    switch (activeTab) {
+      case 'diagnosis':
+        return (
+          <PetDiagnosisTab
+            diagnoses={diagnoses}
+            openAddDiagnosis={openAddDiagnosis}
+            openEditDiagnosis={openEditDiagnosis}
+            handlePrintDiagnosis={handlePrintDiagnosis}
+            showDiagnosisModal={showDiagnosisModal}
+            closeDiagnosisModal={() => {
+              setShowDiagnosisModal(false);
+              resetDiagnosisForm();
             }}
-          >
-            <ThemedText type="body" style={{ color: '#fff' }}>
-              + Add Diagnosis
-            </ThemedText>
-          </Pressable>
+            editingDiagnosis={editingDiagnosis}
+            diagnosisDate={diagnosisDate}
+            setDiagnosisDate={setDiagnosisDate}
+            diagnosisText={diagnosisText}
+            setDiagnosisText={setDiagnosisText}
+            issueType={issueType}
+            setIssueType={setIssueType}
+            diagnosedBy={diagnosedBy}
+            setDiagnosedBy={setDiagnosedBy}
+            diagnosisNotes={diagnosisNotes}
+            setDiagnosisNotes={setDiagnosisNotes}
+            diagnosisAttachments={diagnosisAttachments}
+            handleAddAttachment={handleAddAttachment}
+            handleRemoveAttachment={handleRemoveAttachment}
+            handleSaveDiagnosis={handleSaveDiagnosis}
+            visitType={visitType}
+            setVisitType={setVisitType}
+            reasonForVisit={reasonForVisit}
+            setReasonForVisit={setReasonForVisit}
+            subjectiveOwnerReported={subjectiveOwnerReported}
+            setSubjectiveOwnerReported={setSubjectiveOwnerReported}
+            subjectiveDuration={subjectiveDuration}
+            setSubjectiveDuration={setSubjectiveDuration}
+            subjectiveBehavior={subjectiveBehavior}
+            setSubjectiveBehavior={setSubjectiveBehavior}
+            subjectiveAppetite={subjectiveAppetite}
+            setSubjectiveAppetite={setSubjectiveAppetite}
+            objectiveExamNotes={objectiveExamNotes}
+            setObjectiveExamNotes={setObjectiveExamNotes}
+            objectiveVitals={objectiveVitals}
+            setObjectiveVitals={setObjectiveVitals}
+            objectiveObservable={objectiveObservable}
+            setObjectiveObservable={setObjectiveObservable}
+            differentials={differentials}
+            setDifferentials={setDifferentials}
+            diagnosticCertainty={diagnosticCertainty}
+            setDiagnosticCertainty={setDiagnosticCertainty}
+            staffList={staffList}
+            insets={insets}
+            handleDeleteDiagnosis={handleDeleteDiagnosis}
+            pet={pet}
+            onUpdateDiagnosis={async (d) => {
+              setDiagnoses(diagnoses.map(x => x.id === d.id ? d : x));
+            }}
+          />
+        );
 
-          {/* ADD FORM */}
-          {showAddDiagnosis && (
-            <View style={[styles.infoCard, { backgroundColor: theme.backgroundDefault }]}>
-              <TextInput
-                placeholder="Diagnosis"
-                value={newDiagnosis}
-                onChangeText={setNewDiagnosis}
-                placeholderTextColor={theme.textSecondary}
-                style={styles.input}
-              />
+      case 'rx':
+        return (
+          <PetRxTab petId={pet.id} />
+        );
 
-              <TextInput
-                placeholder="Notes (optional)"
-                value={newNotes}
-                onChangeText={setNewNotes}
-                placeholderTextColor={theme.textSecondary}
-                style={[styles.input, { height: 80 }]}
-                multiline
-              />
+      case 'procedures':
+        return <PetProceduresTab petId={pet.id} insets={insets} />;
 
-              <View style={{ flexDirection: 'row', marginTop: Spacing.sm }}>
-                <Button
-                  onPress={async () => {
-                    if (!newDiagnosis.trim()) return;
+      case 'overview':
+        return (
+          <PetInfoTab
+            editedPet={editedPet}
+            isEditing={isEditing}
+            setIsEditing={setIsEditing}
+            setEditedPet={setEditedPet}
+            handleSave={handleSave}
+            handleCancel={handleCancel}
+            onNavigateToTab={(tab) => setActiveTab(tab)}
+          />
+        );
 
-                    const record: Diagnosis = {
-                      id: Date.now().toString(),
-                      petId: pet.id,
-                      date: new Date().toISOString().split('T')[0],
-                      diagnosis: newDiagnosis,
-                      notes: newNotes,
-                    };
+      case 'vaccinations':
+        return <PetVaccinationsTab petId={pet.id} />;
 
-                    await storage.addDiagnosis(record);
-                    setDiagnoses((prev) => [...prev, record]);
-                    setNewDiagnosis('');
-                    setNewNotes('');
-                    setShowAddDiagnosis(false);
-                  }}
-                >
-                  Save
-                </Button>
+      case 'appointments':
+        return <PetAppointmentsTab petId={pet.id} />;
 
-                <Pressable
-                  onPress={() => setShowAddDiagnosis(false)}
-                  style={{ marginLeft: Spacing.md }}
-                >
-                  <ThemedText type="body" style={{ color: theme.textSecondary }}>
-                    Cancel
-                  </ThemedText>
-                </Pressable>
-              </View>
-            </View>
-          )}
+      case 'billing':
+        return <PetBillingTab route={{ params: { petId: pet.id } }} />;
 
-          {/* LIST */}
-          {diagnoses.map((d) => (
-            <View
-              key={d.id}
-              style={[styles.infoCard, { backgroundColor: theme.backgroundDefault }]}
-            >
-              <ThemedText type="small" style={{ color: theme.textSecondary }}>
-                {d.date}
-              </ThemedText>
-
-              <ThemedText type="body" style={{ fontWeight: '600', marginTop: 4 }}>
-                {d.diagnosis}
-              </ThemedText>
-
-              {d.notes ? (
-                <ThemedText
-                  type="small"
-                  style={{ color: theme.textSecondary, marginTop: 4 }}
-                >
-                  {d.notes}
-                </ThemedText>
-              ) : null}
-            </View>
-          ))}
-
-          {diagnoses.length === 0 && !showAddDiagnosis && (
-            <View style={styles.emptyTab}>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>
-                No diagnosis added yet
-              </ThemedText>
-            </View>
-          )}
-        </View>
-      );
+      default:
+        return null;
     }
-
-    return (
-      <View style={styles.tabContent}>
-        {/* OWNER CARD */}
-        <View style={[styles.infoCard, { backgroundColor: theme.backgroundDefault }]}>
-          <View style={styles.sectionHeader}>
-            <ThemedText type="body" style={styles.sectionLabel}>
-              Owner Information
-            </ThemedText>
-
-            <Pressable onPress={() => setIsEditing((p) => !p)}>
-              <Feather name="edit-2" size={16} color={theme.primary} />
-            </Pressable>
-          </View>
-
-          {renderEditableField(
-            'Owner Name',
-            editedPet.owner,
-            'owner',
-            'user',
-            theme.primaryLight,
-            theme.primary,
-          )}
-
-          {renderEditableField(
-            'Phone',
-            editedPet.ownerPhone,
-            'ownerPhone',
-            'phone',
-            theme.successLight,
-            theme.success,
-            'phone-pad',
-          )}
-
-          {renderEditableField(
-            'Email',
-            editedPet.ownerEmail,
-            'ownerEmail',
-            'mail',
-            theme.warningLight,
-            theme.warning,
-            'email-address',
-          )}
-        </View>
-
-        {/* PET CARD */}
-        <View style={[styles.infoCard, { backgroundColor: theme.backgroundDefault }]}>
-          <ThemedText type="body" style={styles.sectionLabel}>
-            Pet Details
-          </ThemedText>
-
-          {renderEditableField(
-            'Pet Name',
-            editedPet.name,
-            'name',
-            'heart',
-            theme.dangerLight,
-            theme.danger,
-          )}
-
-          {renderEditableField(
-            'Breed',
-            editedPet.breed,
-            'breed',
-            'tag',
-            theme.primaryLight,
-            theme.primary,
-          )}
-
-          {renderEditableField(
-            'Age',
-            editedPet.age,
-            'age',
-            'calendar',
-            theme.successLight,
-            theme.success,
-          )}
-        </View>
-
-        {/* ACTIONS */}
-        {isEditing && (
-          <View style={styles.editActions}>
-            <Button onPress={handleSave} style={styles.saveButton}>
-              Save Changes
-            </Button>
-
-            <Pressable onPress={handleCancel} style={styles.cancelButton}>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>
-                Cancel
-              </ThemedText>
-            </Pressable>
-          </View>
-        )}
-      </View>
-    );
   };
 
   /* ---------------- LOADING ---------------- */
@@ -447,8 +830,9 @@ export default function PetDetailScreen() {
   const tabs: { key: TabType; label: string; icon: any }[] = [
     { key: 'overview', label: 'Info', icon: 'info' },
     { key: 'diagnosis', label: 'Diagnosis', icon: 'activity' },
-    { key: 'rx', label: 'Rx', icon: 'file-text' },
+    { key: 'rx', label: 'Prescriptions', icon: 'file-text' },
     { key: 'procedures', label: 'Procedures', icon: 'tool' },
+    { key: 'vaccinations', label: 'Vaccinations', icon: 'shield' },
     { key: 'appointments', label: 'Appointments', icon: 'calendar' },
     { key: 'billing', label: 'Billing', icon: 'credit-card' },
   ];
@@ -510,6 +894,24 @@ export default function PetDetailScreen() {
           <ThemedText type="small" style={{ color: theme.textSecondary }}>
             {pet.breed} • {pet.age}
           </ThemedText>
+        </View>
+        <View style={{ flex: 1, alignItems: 'flex-end' }}>
+          <Pressable
+            onPress={openPrintModal}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: BorderRadius.md,
+              backgroundColor: theme.backgroundSecondary,
+            }}
+          >
+            <Feather name="printer" size={16} color={theme.text} />
+            <ThemedText type="small" style={{ marginLeft: 8 }}>
+              Report
+            </ThemedText>
+          </Pressable>
         </View>
       </View>
 
@@ -592,6 +994,185 @@ export default function PetDetailScreen() {
 
       {/* CONTENT */}
       <View style={{ marginTop: Spacing.lg }}>{renderTabContent()}</View>
+
+      {/* DELETE CONFIRMATION MODAL */}
+      {/* PRINT / EXPORT MODAL */}
+      <Modal visible={showPrintModal} animationType="slide" transparent={true} onRequestClose={() => setShowPrintModal(false)}>
+        <View style={styles.printModalContainer}>
+          <View style={[styles.modalInner, { backgroundColor: theme.backgroundRoot }]}>
+            <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>Export Client Report</ThemedText>
+
+            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: 6 }}>Select a date (only dates with data shown)</ThemedText>
+            <View style={{ marginBottom: Spacing.md }}>
+              <Pressable
+                onPress={() => setShowDateDropdown((s) => !s)}
+                style={{ borderWidth: 1, borderColor: theme.border, padding: Spacing.sm, borderRadius: BorderRadius.md }}
+              >
+                <ThemedText type="body">{selectedDate === 'ALL' ? 'All records' : selectedDate}</ThemedText>
+              </Pressable>
+
+              {showDateDropdown && (
+                <View style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, marginTop: Spacing.sm, maxHeight: 160, backgroundColor: theme.backgroundDefault }}>
+                  <Pressable onPress={() => { setSelectedDate('ALL'); setShowDateDropdown(false); }} style={{ padding: Spacing.sm }}>
+                    <ThemedText type="body" style={{ color: selectedDate === 'ALL' ? theme.primary : theme.text }}>All records</ThemedText>
+                  </Pressable>
+                  {availableDates.length === 0 && (
+                    <View style={{ padding: Spacing.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary }}>No dated records available</ThemedText>
+                    </View>
+                  )}
+                  {availableDates.map((d) => (
+                    <Pressable key={d} onPress={() => { setSelectedDate(d); setShowDateDropdown(false); }} style={{ padding: Spacing.sm }}>
+                      <ThemedText type="body" style={{ color: selectedDate === d ? theme.primary : theme.text }}>{d}</ThemedText>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+            </View>
+
+            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: 6 }}>Include sections</ThemedText>
+            <View style={styles.optionRow}>
+              <ThemedText type="body">Diagnosis</ThemedText>
+              <Switch value={includeDiagnosis} onValueChange={setIncludeDiagnosis} />
+            </View>
+            <View style={styles.optionRow}>
+              <ThemedText type="body">Procedures</ThemedText>
+              <Switch value={includeProcedures} onValueChange={setIncludeProcedures} />
+            </View>
+            <View style={styles.optionRow}>
+              <ThemedText type="body">Prescriptions</ThemedText>
+              <Switch value={includePrescriptions} onValueChange={setIncludePrescriptions} />
+            </View>
+            <View style={styles.optionRow}>
+              <ThemedText type="body">Vaccinations</ThemedText>
+              <Switch value={includeVaccinations} onValueChange={setIncludeVaccinations} />
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: Spacing.md, marginTop: Spacing.lg }}>
+              <Pressable onPress={() => setShowPrintModal(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
+                <ThemedText type="body" style={{ color: theme.text }}>Cancel</ThemedText>
+              </Pressable>
+
+              <Pressable onPress={onConfirmPrint} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center' }}>
+                {isPrinting ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Generate Report</ThemedText>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* DEBUG MODAL - Show built record */}
+      <Modal visible={showDebugModal} animationType="slide" transparent={true} onRequestClose={() => setShowDebugModal(false)}>
+        <View style={styles.printModalContainer}>
+          <View style={[styles.modalInner, { backgroundColor: theme.backgroundRoot, maxHeight: '95%' }]}>
+            <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>Debug: Built Record</ThemedText>
+            <ScrollView>
+              <ThemedText type="small" style={{ color: theme.text, fontFamily: 'monospace', fontSize: 10 }}>
+                {JSON.stringify(debugRecord, null, 2)}
+              </ThemedText>
+            </ScrollView>
+            <Pressable onPress={() => setShowDebugModal(false)} style={{ paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center', marginTop: Spacing.md }}>
+              <ThemedText type="body" style={{ color: '#fff' }}>Close</ThemedText>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* REPORT PREVIEW MODAL */}
+      <Modal visible={showReportPreview} animationType="slide" transparent={false} onRequestClose={() => setShowReportPreview(false)}>
+        <View style={{ flex: 1, backgroundColor: theme.backgroundRoot, paddingTop: insets.top }}>
+          {/* Header */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: Spacing.lg, paddingVertical: Spacing.md, borderBottomWidth: 1, borderBottomColor: '#00000010' }}>
+            <ThemedText type="h3">Report Preview</ThemedText>
+            <Pressable onPress={() => setShowReportPreview(false)}>
+              <Feather name="x" size={24} color={theme.text} />
+            </Pressable>
+          </View>
+
+          {/* Report Content - Scrollable WebView-like display */}
+          {reportHtml ? (
+            <ScrollView style={{ flex: 1, paddingHorizontal: Spacing.md, paddingVertical: Spacing.md }} contentContainerStyle={{ paddingBottom: Spacing.xl }}>
+              <View style={{ backgroundColor: '#fff', borderRadius: BorderRadius.lg, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.lg, marginTop: Spacing.md }}>
+                <ThemedText type="small" style={{ color: theme.text, fontFamily: 'monospace', fontSize: 11, lineHeight: 1.6 }}>
+                  {reportHtml.replace(/<[^>]*>/g, '')}
+                </ThemedText>
+              </View>
+            </ScrollView>
+          ) : (
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+              <ActivityIndicator size="large" color={theme.primary} />
+              <ThemedText type="body" style={{ marginTop: Spacing.md, color: theme.textSecondary }}>Generating report...</ThemedText>
+            </View>
+          )}
+
+          {/* Footer - Print Button */}
+          <View style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.lg, paddingBottom: insets.bottom + Spacing.lg, backgroundColor: theme.backgroundRoot, borderTopWidth: 1, borderTopColor: '#00000010', flexDirection: 'row', gap: Spacing.md }}>
+            <Pressable 
+              onPress={() => setShowReportPreview(false)} 
+              style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}
+            >
+              <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Close</ThemedText>
+            </Pressable>
+            <Pressable 
+              onPress={async () => {
+                if (!reportHtml) return;
+                try {
+                  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                    const blob = new Blob([reportHtml], { type: 'text/html' });
+                    const blobUrl = URL.createObjectURL(blob);
+                    window.open(blobUrl, '_blank');
+                    setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
+                  } else {
+                    const url = 'data:text/html;charset=utf-8,' + encodeURIComponent(reportHtml);
+                    await Linking.openURL(url);
+                  }
+                } catch (e) {
+                  console.error('Failed to open report in browser', e);
+                  Alert.alert('Open Report', 'Could not open report in browser.');
+                }
+              }}
+              disabled={isPrinting}
+              style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center', opacity: isPrinting ? 0.6 : 1 }}
+            >
+              {isPrinting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Feather name="external-link" size={18} color="#fff" />
+                  <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Open Report</ThemedText>
+                </View>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={showDeleteConfirm} animationType="fade" transparent={true} onRequestClose={() => setShowDeleteConfirm(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
+          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 3.84, elevation: 5 }}>
+            <View style={{ marginBottom: Spacing.lg }}>
+              <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.dangerLight, justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.md }}>
+                <Feather name="trash-2" size={24} color={theme.danger} />
+              </View>
+              <ThemedText type="h3" style={{ marginBottom: Spacing.sm }}>Delete Diagnosis?</ThemedText>
+              <ThemedText type="body" style={{ color: theme.textSecondary }}>This action cannot be undone. This diagnosis record will be permanently removed.</ThemedText>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: Spacing.md }}>
+              <Pressable onPress={() => setShowDeleteConfirm(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
+                <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
+              </Pressable>
+              <Pressable onPress={performDeleteDiagnosis} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}>
+                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -664,6 +1245,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: Spacing.sm,
   },
+  printModalContainer: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    padding: Spacing.lg,
+  },
+  modalInner: {
+    borderRadius: BorderRadius.lg,
+    padding: Spacing.lg,
+    width: '100%',
+    maxHeight: '85%'
+  },
+  optionRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: Spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: '#00000008',
+  },
+  dateInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: BorderRadius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    backgroundColor: 'transparent',
+  },
   input: {
     borderWidth: 1,
     borderColor: '#E5E7EB',
@@ -672,5 +1281,10 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.sm,
     color: '#111827',
     marginBottom: Spacing.sm,
+  },
+  emptyTab: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing['5xl'],
   },
 });

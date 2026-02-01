@@ -14,7 +14,7 @@ import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
 import type { Appointment, Pet } from "@/types";
 
-const appointmentTypes: Appointment["type"][] = ["checkup", "vaccination", "surgery", "dental", "emergency", "followup"];
+const appointmentTypes: Appointment["type"][] = ["checkup", "procedure", "vaccination", "deworming"];
 const timeSlots = ["09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "14:00", "14:30", "15:00", "15:30", "16:00", "16:30"];
 
 export default function AddAppointmentScreen() {
