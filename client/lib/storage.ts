@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { api } from './api';
 import type {
   Doctor,
   Pet,
@@ -65,6 +66,8 @@ const STORAGE_KEYS = {
 };
 
 export const storage = {
+  // Detect web runtime — web app should use only online database
+  // (window exists and has location)
   async getDoctor(): Promise<Doctor | null> {
     try {
       const data = await AsyncStorage.getItem(STORAGE_KEYS.DOCTOR);
@@ -79,6 +82,20 @@ export const storage = {
   },
 
   async getPets(): Promise<Pet[]> {
+    // Web: fetch from API directly
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) {
+      try {
+        const token = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+        const clinicId = currentClinicId || undefined;
+        const res = await api.getPets(token || '', clinicId);
+        return res || [];
+      } catch (e) {
+        console.error('storage.getPets (web) error:', e);
+        return [];
+      }
+    }
+
     try {
       const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.PETS));
       return data ? JSON.parse(data) : [];
@@ -89,6 +106,18 @@ export const storage = {
 
   async getPet(id?: string): Promise<Pet | null> {
     if (!id) return null;
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) {
+      try {
+        const token = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+        const pet = await api.getPet(token || '', id);
+        return pet || null;
+      } catch (e) {
+        console.error('storage.getPet (web) error:', e);
+        return null;
+      }
+    }
+
     try {
       const pets = await this.getPets();
       return pets.find((p) => p.id === id) || null;
@@ -98,16 +127,45 @@ export const storage = {
   },
 
   async setPets(pets: Pet[]): Promise<void> {
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) {
+      // No local caching in web: no-op
+      return;
+    }
     await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.PETS), JSON.stringify(pets));
   },
 
   async addPet(pet: Pet): Promise<void> {
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) {
+      try {
+        const token = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+        await api.addPet(token || '', pet);
+        return;
+      } catch (e) {
+        console.error('storage.addPet (web) error:', e);
+        return;
+      }
+    }
+
     const pets = await this.getPets();
     pets.push(pet);
     await this.setPets(pets);
   },
 
   async updatePet(id: string, updates: Partial<Pet>): Promise<void> {
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) {
+      try {
+        const token = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+        await api.updatePet(token || '', id, updates);
+        return;
+      } catch (e) {
+        console.error('storage.updatePet (web) error:', e);
+        return;
+      }
+    }
+
     const pets = await this.getPets();
     const index = pets.findIndex((p) => p.id === id);
     if (index !== -1) {
@@ -117,6 +175,19 @@ export const storage = {
   },
 
   async getAppointments(): Promise<Appointment[]> {
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) {
+      try {
+        const token = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+        const clinicId = currentClinicId || undefined;
+        const res = await api.getAppointments(token || '', undefined);
+        return res || [];
+      } catch (e) {
+        console.error('storage.getAppointments (web) error:', e);
+        return [];
+      }
+    }
+
     try {
       const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.APPOINTMENTS));
       return data ? JSON.parse(data) : [];
@@ -281,16 +352,42 @@ export const storage = {
   },
 
   async setAppointments(appointments: Appointment[]): Promise<void> {
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) return; // web has no local caching
     await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.APPOINTMENTS), JSON.stringify(appointments));
   },
 
   async addAppointment(appointment: Appointment): Promise<void> {
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) {
+      try {
+        const token = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+        await api.addAppointment(token || '', appointment);
+        return;
+      } catch (e) {
+        console.error('storage.addAppointment (web) error:', e);
+        return;
+      }
+    }
+
     const appointments = await this.getAppointments();
     appointments.push(appointment);
     await this.setAppointments(appointments);
   },
 
   async updateAppointment(id: string, updates: Partial<Appointment>): Promise<void> {
+    const isWeb = typeof window !== 'undefined' && !!(window as any).location;
+    if (isWeb) {
+      try {
+        const token = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+        await api.updateAppointment(token || '', id, updates);
+        return;
+      } catch (e) {
+        console.error('storage.updateAppointment (web) error:', e);
+        return;
+      }
+    }
+
     const appointments = await this.getAppointments();
     const index = appointments.findIndex((a) => a.id === id);
     if (index !== -1) {
