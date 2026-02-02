@@ -6,6 +6,7 @@ import * as Haptics from 'expo-haptics';
 import { EstimateForm } from '@/components/EstimateForm';
 import { useTheme } from '@/hooks/useTheme';
 import { storage } from '@/lib/storage';
+import sync from '@/lib/sync';
 import { generateBillReference } from '@/lib/estimateBillUtils';
 import { useAuth } from '@/contexts/AuthContext';
 import type { Bill } from '@/types';
@@ -56,8 +57,10 @@ export default function EstimateBillScreen() {
     // Save to appropriate storage based on mode
     if (isInvoiceMode) {
       await storage.addBill(bill);
+      try { await sync.enqueueCreate('bills', bill); } catch (e) { console.warn('enqueue bill failed', e); }
     } else {
       await storage.addEstimate(bill);
+      try { await sync.enqueueCreate('estimates', bill); } catch (e) { console.warn('enqueue estimate failed', e); }
     }
     
     navigation.goBack();

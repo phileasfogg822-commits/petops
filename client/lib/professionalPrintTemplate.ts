@@ -26,7 +26,7 @@ interface PrintTemplateData {
   content: string; // HTML content for the main body
 }
 
-interface ClinicInfo {
+export interface ClinicInfo {
   name: string;
   website: string;
   email: string;

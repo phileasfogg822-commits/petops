@@ -1,6 +1,6 @@
 import { print3Template } from './embeddedTemplates';
 
-interface ReportData {
+export interface ReportData {
   patient: {
     ref: string;
     ownerName: string;
@@ -40,6 +40,7 @@ interface ReportData {
     notes?: string;
     differentials?: string[];
     diagnosticCertainty?: string;
+    attachments?: Array<{ id: string; type: string; uri: string; name: string }>;
   }>;
   procedures?: Array<{
     id: string;
@@ -96,7 +97,7 @@ interface ReportData {
   }>;
 }
 
-function formatDate(dateStr?: string): string {
+export function formatDate(dateStr?: string): string {
   if (!dateStr) return 'N/A';
   try {
     return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
@@ -105,7 +106,7 @@ function formatDate(dateStr?: string): string {
   }
 }
 
-function safeReplace(source: string, find: RegExp | string, replace: string): string {
+export function safeReplace(source: string, find: RegExp | string, replace: string): string {
   return source.replace(find as any, replace);
 }
 

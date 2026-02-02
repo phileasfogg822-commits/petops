@@ -14,6 +14,7 @@ import { Spacing, BorderRadius } from '@/constants/theme';
 import { Feather } from '@expo/vector-icons';
 import { Button } from '@/components/Button';
 import { storage } from '@/lib/storage';
+import sync from '@/lib/sync';
 import { formatPrescriptionForPrint, generateProfessionalPrint } from '@/lib/printUtils';
 import type { Prescription, Medication, Diagnosis, InventoryItem } from '@/types';
 
@@ -108,9 +109,11 @@ export default function PetRxTab({ petId }: Props) {
 
     if (editingRx) {
       await storage.updatePrescription(editingRx.id, payload);
+      try { await sync.enqueueUpdate('prescriptions', editingRx.id, payload); } catch (e) { console.warn('enqueue prescription update failed', e); }
       setPrescriptions((p) => p.map((x) => (x.id === editingRx.id ? payload : x)));
     } else {
       await storage.addPrescription(payload as any);
+      try { await sync.enqueueCreate('prescriptions', payload); } catch (e) { console.warn('enqueue prescription failed', e); }
       setPrescriptions((p) => [payload, ...p]);
     }
 
@@ -142,7 +145,7 @@ export default function PetRxTab({ petId }: Props) {
   const handlePrint = async (rx: Prescription) => {
     try {
       const pet = await storage.getPet(petId);
-      const printData = formatPrescriptionForPrint(rx, pet?.name, pet?.age, pet?.type, pet?.owner);
+      const printData = formatPrescriptionForPrint(rx, pet?.name, pet?.age, pet?.species, pet?.owner);
       await generateProfessionalPrint(printData);
     } catch (error) {
       Alert.alert('Print Error', 'Could not print the prescription');
@@ -163,6 +166,7 @@ export default function PetRxTab({ petId }: Props) {
       // persist change
       try {
         await storage.setPrescriptions(petId, updated as any);
+        try { await sync.enqueueDelete('prescriptions', deleteTargetId); } catch (e) { console.warn('enqueue prescription delete failed', e); }
       } catch (e) {
         // ignore persistence error but log
         console.error('Failed to persist prescriptions after delete', e);

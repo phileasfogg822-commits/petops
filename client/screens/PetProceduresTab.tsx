@@ -6,6 +6,7 @@ import { Button } from '@/components/Button';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { useTheme } from '@/hooks/useTheme';
 import { storage } from '@/lib/storage';
+import sync from '@/lib/sync';
 import { formatProcedureForPrint, generateProfessionalPrint } from '@/lib/printUtils';
 import type { Procedure, InventoryItem } from '@/types';
 
@@ -93,7 +94,7 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
     setDate(p.date || new Date().toISOString().split('T')[0]);
     setPerformedBy(p.performedBy || '');
     setCategory(p.category || '');
-    setSelectedProcedures(typeof p.name === 'string' ? [{id: p.id, name: p.name}] : [{id: '1', name: p.name?.toString() || ''}]);
+    setSelectedProcedures([{id: p.id, name: typeof p.name === 'string' ? p.name : ''}]);
     setDescription(p.description || '');
     setFollowUpNotes(p.followUpNotes || '');
     setClinicalNotes(p.clinicalNotes || '');
@@ -120,9 +121,11 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
 
     if (editing) {
       await storage.updateProcedure(editing.id, payload as any);
+      try { await sync.enqueueUpdate('procedures', editing.id, payload); } catch (e) { console.warn('enqueue procedure update failed', e); }
       setProcedures((prev: any) => prev.map((r: any) => (r.id === editing.id ? payload : r)));
     } else {
       await storage.addProcedure(payload as any);
+      try { await sync.enqueueCreate('procedures', payload); } catch (e) { console.warn('enqueue procedure failed', e); }
       setProcedures((prev: any) => [payload, ...prev]);
     }
 
@@ -141,6 +144,7 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
       setProcedures(updated);
       try {
         await storage.setProcedures(petId, updated as any);
+        try { await sync.enqueueDelete('procedures', deleteTargetId); } catch (e) { console.warn('enqueue procedure delete failed', e); }
       } catch (e) {
         console.error('Failed to persist procedures after delete', e);
       }

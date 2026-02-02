@@ -14,10 +14,10 @@ type Props = {
 };
 
 const DEFAULT_STAFF: Staff[] = [
-  { id: '1', name: 'Dr. Sarah Johnson', role: 'veterinarian', clinicId: 'default' },
-  { id: '2', name: 'Dr. Michael Chen', role: 'veterinarian', clinicId: 'default' },
-  { id: '3', name: 'Nurse Emily', role: 'nurse', clinicId: 'default' },
-  { id: '4', name: 'Nurse James', role: 'nurse', clinicId: 'default' },
+  { id: '1', name: 'Dr. Sarah Johnson', role: 'veterinarian' },
+  { id: '2', name: 'Dr. Michael Chen', role: 'veterinarian' },
+  { id: '3', name: 'Nurse Emily', role: 'nurse' },
+  { id: '4', name: 'Nurse James', role: 'nurse' },
 ];
 
 export default function StaffPicker({ value, onChange, placeholder }: Props) {

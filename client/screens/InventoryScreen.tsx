@@ -6,6 +6,7 @@ import { Spacing, BorderRadius } from '@/constants/theme';
 import { Button } from '@/components/Button';
 import { Feather } from '@expo/vector-icons';
 import { storage } from '@/lib/storage';
+import sync from '@/lib/sync';
 import type { InventoryItem } from '@/types';
 
 export default function InventoryScreen() {
@@ -41,7 +42,9 @@ export default function InventoryScreen() {
   const save = async () => {
     if (!name) return Alert.alert('Validation','Name is required');
     if (editing) {
-      await storage.updateInventoryItem(editing.id, { name, stock: Number(stock)||0, price: Number(price)||0, type });
+      const updates = { name, stock: Number(stock)||0, price: Number(price)||0, type };
+      await storage.updateInventoryItem(editing.id, updates);
+      try { await sync.enqueueUpdate('inventory', editing.id, updates); } catch (e) { console.warn('enqueue inventory update failed', e); }
       await load();
     } else {
       const id = Date.now().toString();
@@ -49,6 +52,7 @@ export default function InventoryScreen() {
       const all = [...items, obj];
       await storage.setInventory(all);
       setItems(all);
+      try { await sync.enqueueCreate('inventory', obj); } catch (e) { console.warn('enqueue inventory create failed', e); }
     }
     setShowModal(false);
   };
@@ -64,6 +68,7 @@ export default function InventoryScreen() {
       const updated = items.filter(i => i.id !== deleteTargetId);
       setItems(updated);
       await storage.setInventory(updated);
+      try { await sync.enqueueDelete('inventory', deleteTargetId); } catch (e) { console.warn('enqueue inventory delete failed', e); }
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     } catch (error) {
@@ -194,11 +199,11 @@ export default function InventoryScreen() {
       <View style={{ marginTop: Spacing.md }}>
         {/* Medicines Section - Table Row */}
         <View style={{ marginBottom: Spacing.lg }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.sm, flexWrap: 'wrap' }}>
             <ThemedText type="h3">Medicines</ThemedText>
-            <View style={{ flexDirection: 'row' }}>
-              <Button onPress={() => openNew('medicine')} style={{ marginRight: Spacing.sm, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Add Item</Button>
-              <Button onPress={() => { setBulkMode('medicine'); setBulkModalVisible(true); }} style={{ marginRight: Spacing.sm, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Upload CSV</Button>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
+              <Button onPress={() => openNew('medicine')} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Add Item</Button>
+              <Button onPress={() => { setBulkMode('medicine'); setBulkModalVisible(true); }} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Upload CSV</Button>
               <Button onPress={() => insertDemo('medicine')} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Insert Demo</Button>
             </View>
           </View>
@@ -228,11 +233,11 @@ export default function InventoryScreen() {
 
         {/* Procedures Section - Table Row */}
         <View style={{ marginBottom: Spacing.lg }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.sm, flexWrap: 'wrap' }}>
             <ThemedText type="h3">Procedures</ThemedText>
-            <View style={{ flexDirection: 'row' }}>
-              <Button onPress={() => openNew('procedure')} style={{ marginRight: Spacing.sm, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Add Item</Button>
-              <Button onPress={() => { setBulkMode('procedure'); setBulkModalVisible(true); }} style={{ marginRight: Spacing.sm, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Upload CSV</Button>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
+              <Button onPress={() => openNew('procedure')} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Add Item</Button>
+              <Button onPress={() => { setBulkMode('procedure'); setBulkModalVisible(true); }} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Upload CSV</Button>
               <Button onPress={() => insertDemo('procedure')} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Insert Demo</Button>
             </View>
           </View>
@@ -262,11 +267,11 @@ export default function InventoryScreen() {
 
         {/* Vaccines Section - Table Row */}
         <View style={{ marginBottom: Spacing.lg }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.sm, flexWrap: 'wrap' }}>
             <ThemedText type="h3">Vaccines</ThemedText>
-            <View style={{ flexDirection: 'row' }}>
-              <Button onPress={() => openNew('vaccine')} style={{ marginRight: Spacing.sm, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Add Item</Button>
-              <Button onPress={() => { setBulkMode('vaccine'); setBulkModalVisible(true); }} style={{ marginRight: Spacing.sm, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Upload CSV</Button>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
+              <Button onPress={() => openNew('vaccine')} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Add Item</Button>
+              <Button onPress={() => { setBulkMode('vaccine'); setBulkModalVisible(true); }} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Upload CSV</Button>
               <Button onPress={() => insertDemo('vaccine')} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Insert Demo</Button>
             </View>
           </View>
@@ -297,11 +302,11 @@ export default function InventoryScreen() {
       
       {/* Deworming Section - Table Row */}
       <View style={{ marginBottom: Spacing.lg }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.sm, flexWrap: 'wrap' }}>
           <ThemedText type="h3">Deworming</ThemedText>
-          <View style={{ flexDirection: 'row' }}>
-            <Button onPress={() => openNew('deworming')} style={{ marginRight: Spacing.sm, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Add Item</Button>
-            <Button onPress={() => { setBulkMode('deworming'); setBulkModalVisible(true); }} style={{ marginRight: Spacing.sm, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Upload CSV</Button>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
+            <Button onPress={() => openNew('deworming')} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Add Item</Button>
+            <Button onPress={() => { setBulkMode('deworming'); setBulkModalVisible(true); }} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Upload CSV</Button>
             <Button onPress={() => insertDemo('deworming')} style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm }}>Insert Demo</Button>
           </View>
         </View>

@@ -8,6 +8,7 @@ import buildBillReportHtml, { generateBillHtml } from '@/lib/reportBuilderBillin
 import { Button } from '@/components/Button';
 import { EstimateForm } from '@/components/EstimateForm';
 import { storage } from '@/lib/storage';
+import sync from '@/lib/sync';
 import { searchBillByReference } from '@/lib/estimateBillUtils';
 // printing utilities replaced by billing HTML builder
 import type { Bill } from '@/types';
@@ -88,9 +89,11 @@ export default function BillingTab({ petId }: Props) {
       if (editing) {
         // Update existing estimate
         await storage.updateEstimate(editing.id, savedEstimate);
+        try { await sync.enqueueUpdate('estimates', editing.id, savedEstimate); } catch (e) { console.warn('enqueue estimate update failed', e); }
       } else {
         // Add new estimate
         await storage.addEstimate(savedEstimate as any);
+        try { await sync.enqueueCreate('estimates', savedEstimate); } catch (e) { console.warn('enqueue estimate failed', e); }
       }
       setEstimates(e => {
         // If editing, remove old version, then add new
@@ -102,9 +105,11 @@ export default function BillingTab({ petId }: Props) {
       if (editing) {
         // Update existing bill
         await storage.updateBill(editing.id, savedBill);
+        try { await sync.enqueueUpdate('bills', editing.id, savedBill); } catch (e) { console.warn('enqueue bill update failed', e); }
       } else {
         // Add new bill
         await storage.addBill(savedBill);
+        try { await sync.enqueueCreate('bills', savedBill); } catch (e) { console.warn('enqueue bill failed', e); }
       }
       console.log('📝 After addBill/updateBill, savedBill:', {
         id: savedBill.id,
@@ -133,10 +138,12 @@ export default function BillingTab({ petId }: Props) {
     try {
       if (activeView === 'invoices') {
         await storage.deleteBill(deleteTargetId);
+        try { await sync.enqueueDelete('bills', deleteTargetId); } catch (e) { console.warn('enqueue bill delete failed', e); }
         // Immediately update UI by filtering out deleted bill
         setInvoices(prev => prev.filter(b => b.id !== deleteTargetId));
       } else {
         await storage.deleteEstimate(deleteTargetId);
+        try { await sync.enqueueDelete('estimates', deleteTargetId); } catch (e) { console.warn('enqueue estimate delete failed', e); }
         // Immediately update UI by filtering out deleted estimate
         setEstimates(prev => prev.filter(e => e.id !== deleteTargetId));
       }

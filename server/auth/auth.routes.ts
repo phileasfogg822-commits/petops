@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import express from "express";
 import { db } from "../db";
-import { clinics } from "@shared/schema";
+// import clinics schema not required here; use tenant DB queries instead
 import { eq } from "drizzle-orm";
 import bcrypt from "bcrypt";
 import pg from "pg";
@@ -64,12 +64,12 @@ router.post("/login", async (req: Request, res: Response) => {
 
         const { password: _, ...clinicData } = clinic;
 
-        res.json({
-          success: true,
-          doctor: clinicData,
-          token: `session_${clinic.id}_${Date.now()}`,
-        });
-        return;
+            res.json({
+              success: true,
+              doctor: clinicData,
+              token: `session_${clinic.id}_${Date.now()}`,
+            });
+            return;
       } finally {
         tenantClient.release();
         await tenantPool.end();
@@ -78,12 +78,7 @@ router.post("/login", async (req: Request, res: Response) => {
       adminClient.release();
       await adminPool.end();
     }
-
-    res.json({
-      success: true,
-      doctor: clinicData,
-      token: `session_${clinic.id}_${Date.now()}`,
-    });
+        // Response already returned above inside tenant client block
   } catch (error) {
     console.error("Login error:", error);
     res.status(500).json({ error: "Internal server error" });

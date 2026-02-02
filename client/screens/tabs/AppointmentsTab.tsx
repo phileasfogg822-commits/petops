@@ -6,6 +6,7 @@ import { Spacing, BorderRadius } from "@/constants/theme";
 import { Feather } from "@expo/vector-icons";
 import { Button } from "@/components/Button";
 import { storage } from "@/lib/storage";
+import sync from '@/lib/sync';
 import { buildAppointmentReportHtml } from "@/lib/reportBuilder";
 import type { Appointment } from "@/types";
 
@@ -59,6 +60,7 @@ export default function AppointmentsTab({ petId }: Props) {
     if (editing) {
       const updates = { date, time, type, status, notes, assignedStaff };
       await storage.updateAppointment(editing.id, updates as any);
+      try { await sync.enqueueUpdate('appointments', editing.id, updates); } catch (e) { console.warn('enqueue appointment update failed', e); }
       setAppointments((p) => p.map((x) => x.id === editing.id ? { ...x, ...updates } as Appointment : x));
       setShowModal(false);
       return;
@@ -80,6 +82,7 @@ export default function AppointmentsTab({ petId }: Props) {
     };
 
     await storage.addAppointment(newAppt as any);
+    try { await sync.enqueueCreate('appointments', newAppt); } catch (e) { console.warn('enqueue appointment failed', e); }
     setAppointments((p) => [newAppt, ...p]);
     setShowModal(false);
   };
@@ -105,15 +108,15 @@ export default function AppointmentsTab({ petId }: Props) {
     try {
       const pet = await storage.getPet(a.petId);
       const clinic = await storage.getDoctor();
-      const petObj = pet || { name: '', age: '', type: '', owner: '', ref: 'N/A' };
+      const petObj = pet || { name: '', age: '', species: '', owner: '', breed: '', gender: '', dob: '', weight: '', neutered: false, microchipId: '', allergies: [], insurance: undefined };
       const reportData = {
         patient: {
-          ref: petObj.ref || 'N/A',
+          ref: (petObj as any).ref || 'N/A',
           ownerName: petObj.owner || a.ownerName || 'N/A',
-          phoneNumber: petObj.phone || 'N/A',
-          email: petObj.email || 'N/A',
+          phoneNumber: (petObj as any).ownerPhone || 'N/A',
+          email: (petObj as any).ownerEmail || 'N/A',
           petName: a.petName || petObj.name || 'N/A',
-          petSpecies: a.petSpecies || petObj.type || 'N/A',
+          petSpecies: a.petSpecies || petObj.species || 'N/A',
           petBreed: petObj.breed || 'N/A',
           petGender: petObj.gender || 'N/A',
           petDOB: petObj.dob,
@@ -121,12 +124,12 @@ export default function AppointmentsTab({ petId }: Props) {
           petNeutered: petObj.neutered || false,
           microchipId: petObj.microchipId || '',
           allergies: petObj.allergies || [],
-          insurance: petObj.insurance || 'None',
+          insurance: petObj.insurance ? (petObj.insurance.provider ? `${petObj.insurance.provider} (${petObj.insurance.policyNumber || ''})` : undefined) : 'None',
         },
         clinic: {
           clinicName: clinic?.clinicName || 'Clinic Name',
           email: clinic?.email || '',
-          contactInfo: clinic?.phoneNumber || '',
+          contactInfo: clinic?.contactInfo || clinic?.phoneNumber || '',
           photoUrl: clinic?.photoUrl || '',
         },
         appointments: [a],
@@ -151,6 +154,7 @@ export default function AppointmentsTab({ petId }: Props) {
     try {
       const updated = appointments.filter(a => a.id !== deleteTargetId);
       setAppointments(updated);
+      try { await sync.enqueueDelete('appointments', deleteTargetId); } catch (e) { console.warn('enqueue appointment delete failed', e); }
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     } catch (error) {
@@ -252,7 +256,7 @@ export default function AppointmentsTab({ petId }: Props) {
                       id: editing?.id || Date.now().toString(),
                       petId: petId || 'unknown',
                       petName: petObj.name,
-                      petSpecies: petObj.type || 'unknown',
+                      petSpecies: petObj.species || 'unknown',
                       ownerName: petObj.owner || '',
                       date,
                       time,
@@ -263,12 +267,12 @@ export default function AppointmentsTab({ petId }: Props) {
                     };
                     const reportData = {
                       patient: {
-                        ref: petObj.ref || 'N/A',
+                        ref: (petObj as any).ref || 'N/A',
                         ownerName: petObj.owner || 'N/A',
-                        phoneNumber: petObj.phone || 'N/A',
-                        email: petObj.email || 'N/A',
+                        phoneNumber: (petObj as any).ownerPhone || 'N/A',
+                        email: (petObj as any).ownerEmail || 'N/A',
                         petName: petObj.name || 'N/A',
-                        petSpecies: petObj.type || 'N/A',
+                        petSpecies: petObj.species || 'N/A',
                         petBreed: petObj.breed || 'N/A',
                         petGender: petObj.gender || 'N/A',
                         petDOB: petObj.dob,

@@ -131,8 +131,7 @@ export function ViewRecordModal({
         );
 
         await Print.printAsync({
-          html: htmlContent,
-          base64: false,
+          html: htmlContent
         });
       }
     } catch (error) {

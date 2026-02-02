@@ -1,4 +1,5 @@
-// Add these to reportBuilder.ts
+import { ReportData, formatDate, safeReplace } from './reportBuilder';
+import { print3Template } from './embeddedTemplates';
 
 export interface ReportDataBill extends ReportData {
   bill?: {

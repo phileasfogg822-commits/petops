@@ -7,6 +7,7 @@ export interface Doctor {
   workingHours: string;
   contactInfo: string;
   photoUrl?: string;
+  clinicId?: string;
 }
 
 export interface Pet {

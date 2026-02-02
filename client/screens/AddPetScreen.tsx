@@ -12,6 +12,7 @@ import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
+import sync from "@/lib/sync";
 import type { Pet } from "@/types";
 
 const speciesOptions: Pet["species"][] = ["dog", "cat", "bird", "rabbit", "other"];
@@ -57,7 +58,16 @@ export default function AddPetScreen() {
       medicalAlerts: medicalAlerts.trim() ? [medicalAlerts.trim()] : [],
     };
 
+    // Optimistic UI: save locally immediately so the user sees the pet
     await storage.addPet(newPet);
+
+    // Enqueue a server-side create so it will be sent when online
+    try {
+      await sync.enqueueCreate('pets', newPet);
+    } catch (e) {
+      console.warn('Failed to enqueue pet for server sync:', e);
+    }
+
     navigation.goBack();
   };
 

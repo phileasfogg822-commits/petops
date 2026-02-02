@@ -19,7 +19,7 @@ export async function printClientReport(data: PatientRecord | { html: string }, 
     html = (data as { html: string }).html;
   } else {
     // Build final HTML from data object
-    html = buildReportHtml(data as PatientRecord);
+    html = buildReportHtml(data as any);
   }
 
   try {

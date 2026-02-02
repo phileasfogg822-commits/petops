@@ -52,10 +52,9 @@ export async function urisToBase64(uris: string[]): Promise<string[]> {
  * @param base64 - Base64 data URL string
  * @returns 'image' | 'document' | 'unknown'
  */
-export function getFileTypeFromBase64(base64: string): 'image' | 'document' | 'unknown' {
+export function getFileTypeFromBase64(base64: string): 'image' | 'document' {
   if (base64.includes('image/')) return 'image';
-  if (base64.includes('application/pdf') || base64.includes('document')) return 'document';
-  return 'unknown';
+  return 'document';
 }
 
 /**

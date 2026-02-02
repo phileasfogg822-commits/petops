@@ -8,6 +8,7 @@ import { Button } from '@/components/Button';
 import { storage } from '@/lib/storage';
 import { formatVaccinationForPrint, formatDewormingForPrint, generateProfessionalPrint } from '@/lib/printUtils';
 import type { Vaccination, InventoryItem } from '@/types';
+import sync from '@/lib/sync';
 
 type Props = { petId?: string };
 
@@ -124,6 +125,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
       };
 
       await storage.updateVaccination(editing.id, obj as any);
+      try { await sync.enqueueUpdate('vaccinations', editing.id, obj); } catch (e) { console.warn('enqueue vaccination update failed', e); }
       setVaccinations((prev) => prev.map((v) => (v.id === editing.id ? obj : v)));
       setShowModal(false);
       load();
@@ -184,7 +186,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
     nowDate.setHours(0,0,0,0);
     if (reminderEnabled && adate > nowDate) {
       for (const it of items) {
-        await storage.addReminder({
+        const rem = {
           id: 'rem_' + obj.id + '_' + it.vaccineId,
           petId: petId || 'unknown',
           type: 'vaccination',
@@ -192,12 +194,15 @@ export default function PetVaccinationsTab({ petId }: Props) {
           dueDate: adminDate,
           completed: false,
           notificationsEnabled: true,
-        } as any);
+        } as any;
+        await storage.addReminder(rem);
+        try { await sync.enqueueCreate('reminders', rem); } catch (e) { console.warn('enqueue reminder failed', e); }
       }
     }
 
     // Persist grouped record and decrement stock for each
     await storage.addVaccination(obj as any);
+    try { await sync.enqueueCreate('vaccinations', obj); } catch (e) { console.warn('enqueue vaccination failed', e); }
     for (const it of items) {
       await storage.decrementInventoryStock(it.vaccineId, it.quantity || 1);
     }
@@ -209,14 +214,16 @@ export default function PetVaccinationsTab({ petId }: Props) {
 
   const handleMarkGiven = async (v: Vaccination) => {
     if (v.status === 'given') return;
-    await storage.updateVaccination(v.id, { status: 'given', administeredDate: new Date().toISOString().split('T')[0] });
+    const updates = { status: 'given', administeredDate: new Date().toISOString().split('T')[0] };
+    await storage.updateVaccination(v.id, updates);
+    try { await sync.enqueueUpdate('vaccinations', v.id, updates); } catch (e) { console.warn('enqueue vaccination markGiven failed', e); }
     setVaccinations((p) => p.map((x) => (x.id === v.id ? { ...x, status: 'given', administeredDate: new Date().toISOString().split('T')[0] } : x)));
   };
 
   const handlePrint = async (v: Vaccination) => {
     try {
       const pet = await storage.getPet(petId);
-      const printData = formatVaccinationForPrint(v, pet?.name, pet?.age, pet?.type, pet?.owner);
+      const printData = formatVaccinationForPrint(v, pet?.name, pet?.age, pet?.species, pet?.owner);
       await generateProfessionalPrint(printData);
     } catch (error) {
       Alert.alert('Print Error', 'Could not print vaccination record');
@@ -318,6 +325,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
 
     // Persist grouped record and decrement stock
     await storage.addDeworming(obj as any);
+    try { await sync.enqueueCreate('dewormings', obj); } catch (e) { console.warn('enqueue deworming failed', e); }
     for (const it of items) {
       await storage.decrementInventoryStock(it.productId, it.quantity || 1);
     }
@@ -330,7 +338,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
   const handlePrintDeworm = async (d: any) => {
     try {
       const pet = await storage.getPet(petId);
-      const printData = formatDewormingForPrint(d, pet?.name, pet?.age, pet?.type, pet?.owner);
+      const printData = formatDewormingForPrint(d, pet?.name, pet?.age, pet?.species, pet?.owner);
       await generateProfessionalPrint(printData);
     } catch (error) {
       Alert.alert('Print Error', 'Could not print deworming record');
@@ -376,6 +384,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
       setVaccinations(updated);
       try {
         await storage.setVaccinations(petId || 'unknown', updated as any);
+        try { await sync.enqueueDelete('vaccinations', deleteTargetId); } catch (e) { console.warn('enqueue vaccination delete failed', e); }
       } catch (e) {
         console.error('Failed to persist vaccinations after delete', e);
       }
@@ -402,6 +411,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
       setDewormings(updated);
       try {
         await storage.setDewormings(petId || 'unknown', updated as any);
+        try { await sync.enqueueDelete('dewormings', deleteDewormTargetId); } catch (e) { console.warn('enqueue deworming delete failed', e); }
       } catch (e) {
         console.error('Failed to persist dewormings after delete', e);
       }

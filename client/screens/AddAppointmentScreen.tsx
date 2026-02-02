@@ -12,6 +12,7 @@ import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
+import sync from '@/lib/sync';
 import type { Appointment, Pet } from "@/types";
 
 const appointmentTypes: Appointment["type"][] = ["checkup", "procedure", "vaccination", "deworming"];
@@ -69,6 +70,7 @@ export default function AddAppointmentScreen() {
     };
 
     await storage.addAppointment(newAppointment);
+    try { await sync.enqueueCreate('appointments', newAppointment); } catch (e) { console.warn('enqueue appointment failed', e); }
     navigation.goBack();
   };
 

@@ -80,7 +80,7 @@ export const storage = {
 
   async getPets(): Promise<Pet[]> {
     try {
-      const data = await AsyncStorage.getItem(STORAGE_KEYS.PETS);
+      const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.PETS));
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
@@ -98,7 +98,7 @@ export const storage = {
   },
 
   async setPets(pets: Pet[]): Promise<void> {
-    await AsyncStorage.setItem(STORAGE_KEYS.PETS, JSON.stringify(pets));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.PETS), JSON.stringify(pets));
   },
 
   async addPet(pet: Pet): Promise<void> {
@@ -167,15 +167,25 @@ export const storage = {
     }
   },
 
-  async setBills(petId: string, bills: any[]): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.BILLS);
+  // Accept either (petId, bills) to merge bills for a pet, or (bills) to replace all bills
+  async setBills(petIdOrBills: string | any[], billsArg?: any[]): Promise<void> {
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.BILLS));
     const all: any[] = data ? JSON.parse(data) : [];
+
+    if (Array.isArray(petIdOrBills) && billsArg === undefined) {
+      // Called as setBills(bills) -> replace all bills
+      await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.BILLS), JSON.stringify(petIdOrBills));
+      return;
+    }
+
+    const petId = typeof petIdOrBills === 'string' ? petIdOrBills : '';
+    const bills = billsArg || [];
     const other = all.filter((b) => b.petId !== petId);
-      await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.BILLS), JSON.stringify([...other, ...bills]));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.BILLS), JSON.stringify([...other, ...bills]));
   },
 
   async addBill(bill: any): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.BILLS);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.BILLS));
     const bills: any[] = data ? JSON.parse(data) : [];
     bills.push(bill);
     console.log('💾 addBill - storing bill to AsyncStorage:', {
@@ -185,12 +195,12 @@ export const storage = {
       balanceAmount: bill.balanceAmount,
       total: bill.total,
     });
-    await AsyncStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(bills));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.BILLS), JSON.stringify(bills));
     console.log('✅ addBill - bill stored successfully');
   },
 
   async updateBill(id: string, updates: any): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.BILLS);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.BILLS));
     const bills: any[] = data ? JSON.parse(data) : [];
     const index = bills.findIndex((b) => b.id === id);
     console.log('💾 updateBill - updating bill:', {
@@ -209,10 +219,10 @@ export const storage = {
         balanceAmount: bills[index].balanceAmount,
         total: bills[index].total,
       });
-      await AsyncStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(bills));
+      await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.BILLS), JSON.stringify(bills));
       
       // Verify it was actually saved
-      const verify = await AsyncStorage.getItem(STORAGE_KEYS.BILLS);
+      const verify = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.BILLS));
       const verifyBills: any[] = verify ? JSON.parse(verify) : [];
       const verifyBill = verifyBills.find((b) => b.id === id);
       console.log('✅ updateBill - AFTER storage.setItem, verified bill is:', {
@@ -228,7 +238,7 @@ export const storage = {
   // Estimates (separate from actual bills)
   async getEstimates(petId?: string): Promise<any[]> {
     try {
-      const data = await AsyncStorage.getItem(STORAGE_KEYS.BILLS + ':estimates');
+      const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.BILLS + ':estimates'));
       const estimates: any[] = data ? JSON.parse(data) : [];
       return petId ? estimates.filter((b) => b.petId === petId) : estimates;
     } catch {
@@ -237,7 +247,7 @@ export const storage = {
   },
 
   async addEstimate(estimate: any): Promise<void> {
-    const key = STORAGE_KEYS.BILLS + ':estimates';
+    const key = makeClinicKey(STORAGE_KEYS.BILLS + ':estimates');
     const data = await AsyncStorage.getItem(key);
     const arr: any[] = data ? JSON.parse(data) : [];
     arr.push(estimate);
@@ -245,7 +255,7 @@ export const storage = {
   },
 
   async updateEstimate(id: string, updates: any): Promise<void> {
-    const key = STORAGE_KEYS.BILLS + ':estimates';
+    const key = makeClinicKey(STORAGE_KEYS.BILLS + ':estimates');
     const data = await AsyncStorage.getItem(key);
     const arr: any[] = data ? JSON.parse(data) : [];
     const index = arr.findIndex((b) => b.id === id);
@@ -256,14 +266,14 @@ export const storage = {
   },
 
   async deleteBill(id: string): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.BILLS);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.BILLS));
     const bills: any[] = data ? JSON.parse(data) : [];
     const filtered = bills.filter((b) => b.id !== id);
-    await AsyncStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(filtered));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.BILLS), JSON.stringify(filtered));
   },
 
   async deleteEstimate(id: string): Promise<void> {
-    const key = STORAGE_KEYS.BILLS + ':estimates';
+    const key = makeClinicKey(STORAGE_KEYS.BILLS + ':estimates');
     const data = await AsyncStorage.getItem(key);
     const arr: any[] = data ? JSON.parse(data) : [];
     const filtered = arr.filter((b) => b.id !== id);
@@ -271,7 +281,7 @@ export const storage = {
   },
 
   async setAppointments(appointments: Appointment[]): Promise<void> {
-    await AsyncStorage.setItem(STORAGE_KEYS.APPOINTMENTS, JSON.stringify(appointments));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.APPOINTMENTS), JSON.stringify(appointments));
   },
 
   async addAppointment(appointment: Appointment): Promise<void> {
@@ -291,7 +301,7 @@ export const storage = {
 
   async getChatMessages(): Promise<ChatMessage[]> {
     try {
-      const data = await AsyncStorage.getItem(STORAGE_KEYS.CHAT_MESSAGES);
+      const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.CHAT_MESSAGES));
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
@@ -425,9 +435,8 @@ export const storage = {
     await AsyncStorage.setItem(STORAGE_KEYS.IS_LOGGED_IN, value.toString());
   },
 
-  async clearAll(): Promise<void> {
-    await AsyncStorage.multiRemove(Object.values(STORAGE_KEYS));
-  },
+  // NOTE: detailed `clearAll` is implemented later (keeps clinic-specific clearing).
+  // earlier simple clearAll removed to avoid duplicate identifier.
 
   async getDiagnoses(petId: string): Promise<Diagnosis[]> {
     try {
@@ -468,26 +477,26 @@ export const storage = {
   },
 
   async setProcedures(petId: string, procedures: any[]): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.PROCEDURES);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.PROCEDURES));
     const allProcedures: any[] = data ? JSON.parse(data) : [];
     const other = allProcedures.filter((p) => p.petId !== petId);
-    await AsyncStorage.setItem(STORAGE_KEYS.PROCEDURES, JSON.stringify([...other, ...procedures]));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.PROCEDURES), JSON.stringify([...other, ...procedures]));
   },
 
   async addProcedure(procedure: any): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.PROCEDURES);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.PROCEDURES));
     const procedures: any[] = data ? JSON.parse(data) : [];
     procedures.push(procedure);
-    await AsyncStorage.setItem(STORAGE_KEYS.PROCEDURES, JSON.stringify(procedures));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.PROCEDURES), JSON.stringify(procedures));
   },
 
   async updateProcedure(id: string, updates: any): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.PROCEDURES);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.PROCEDURES));
     const procedures: any[] = data ? JSON.parse(data) : [];
     const index = procedures.findIndex((p) => p.id === id);
     if (index !== -1) {
       procedures[index] = { ...procedures[index], ...updates };
-      await AsyncStorage.setItem(STORAGE_KEYS.PROCEDURES, JSON.stringify(procedures));
+      await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.PROCEDURES), JSON.stringify(procedures));
     }
   },
 
@@ -501,7 +510,7 @@ export const storage = {
   },
 
   async setStaff(staff: any[]): Promise<void> {
-    await AsyncStorage.setItem(STORAGE_KEYS.STAFF, JSON.stringify(staff));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.STAFF), JSON.stringify(staff));
   },
 
   async addStaff(member: any): Promise<void> {
@@ -531,26 +540,26 @@ export const storage = {
   },
 
   async addVaccination(vaccination: any): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.VACCINATIONS);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.VACCINATIONS));
     const vaccinations: any[] = data ? JSON.parse(data) : [];
     vaccinations.push(vaccination);
-    await AsyncStorage.setItem(STORAGE_KEYS.VACCINATIONS, JSON.stringify(vaccinations));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.VACCINATIONS), JSON.stringify(vaccinations));
   },
 
   async setVaccinations(petId: string, vaccinations: any[]): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.VACCINATIONS);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.VACCINATIONS));
     const all: any[] = data ? JSON.parse(data) : [];
     const other = all.filter((v) => v.petId !== petId);
-    await AsyncStorage.setItem(STORAGE_KEYS.VACCINATIONS, JSON.stringify([...other, ...vaccinations]));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.VACCINATIONS), JSON.stringify([...other, ...vaccinations]));
   },
 
   async updateVaccination(id: string, updates: any): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.VACCINATIONS);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.VACCINATIONS));
     const vaccinations: any[] = data ? JSON.parse(data) : [];
     const index = vaccinations.findIndex((v) => v.id === id);
     if (index !== -1) {
       vaccinations[index] = { ...vaccinations[index], ...updates };
-      await AsyncStorage.setItem(STORAGE_KEYS.VACCINATIONS, JSON.stringify(vaccinations));
+      await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.VACCINATIONS), JSON.stringify(vaccinations));
     }
   },
 
@@ -585,14 +594,14 @@ export const storage = {
     const index = arr.findIndex((d) => d.id === id);
     if (index !== -1) {
       arr[index] = { ...arr[index], ...updates };
-      await AsyncStorage.setItem(STORAGE_KEYS.DEWORMINGS, JSON.stringify(arr));
+      await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.DEWORMINGS), JSON.stringify(arr));
     }
   },
 
   // Inventory (basic)
   async getInventory(): Promise<any[]> {
     try {
-      const data = await AsyncStorage.getItem(STORAGE_KEYS.INVENTORY);
+      const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.INVENTORY));
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
@@ -600,27 +609,27 @@ export const storage = {
   },
 
   async setInventory(items: any[]): Promise<void> {
-    await AsyncStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify(items));
+    await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.INVENTORY), JSON.stringify(items));
   },
 
   async updateInventoryItem(id: string, updates: any): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.INVENTORY);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.INVENTORY));
     const items: any[] = data ? JSON.parse(data) : [];
     const index = items.findIndex((i) => i.id === id);
     if (index !== -1) {
       items[index] = { ...items[index], ...updates };
-      await AsyncStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify(items));
+      await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.INVENTORY), JSON.stringify(items));
     }
   },
 
   async decrementInventoryStock(id: string, qty = 1): Promise<void> {
-    const data = await AsyncStorage.getItem(STORAGE_KEYS.INVENTORY);
+    const data = await AsyncStorage.getItem(makeClinicKey(STORAGE_KEYS.INVENTORY));
     const items: any[] = data ? JSON.parse(data) : [];
     const index = items.findIndex((i) => i.id === id);
     if (index !== -1) {
       items[index].stock = (items[index].stock || 0) - qty;
       if (items[index].stock < 0) items[index].stock = 0;
-      await AsyncStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify(items));
+      await AsyncStorage.setItem(makeClinicKey(STORAGE_KEYS.INVENTORY), JSON.stringify(items));
     }
   },
 

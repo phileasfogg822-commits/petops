@@ -88,7 +88,7 @@ export default function PetDetailScreen() {
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
   const [diagnosisDate, setDiagnosisDate] = useState<string>('');
   const [diagnosisText, setDiagnosisText] = useState<string>('');
-  const [issueType, setIssueType] = useState<'Acute' | 'Chronic' | 'Recurrent'>('Acute');
+  const [issueType, setIssueType] = useState<'Acute' | 'Chronic' | 'Follow-up'>('Acute');
   const [diagnosedBy, setDiagnosedBy] = useState<string>('');
   const [diagnosisNotes, setDiagnosisNotes] = useState<string>('');
   const [diagnosisAttachments, setDiagnosisAttachments] = useState<DiagnosisAttachment[]>(
@@ -153,6 +153,7 @@ export default function PetDetailScreen() {
   const handleSave = async () => {
     if (!editedPet) return;
     await storage.updatePet(petId, editedPet);
+    try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', petId, editedPet); } catch (e) { console.warn('enqueue pet update failed', e); }
     setPet(editedPet);
     setIsEditing(false);
   };
@@ -191,6 +192,7 @@ export default function PetDetailScreen() {
         setEditedPet(updated);
         setPet(updated);
         await storage.updatePet(petId, updated);
+        try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', petId, updated); } catch (e) { console.warn('enqueue pet photo update failed', e); }
         Alert.alert('Success', 'Photo uploaded and saved to database');
       } catch (error) {
         console.error('Error converting image:', error);
@@ -212,6 +214,7 @@ export default function PetDetailScreen() {
           setEditedPet(updated);
           setPet(updated);
           await storage.updatePet(petId, updated);
+          try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', petId, updated); } catch (e) { console.warn('enqueue pet photo remove failed', e); }
         },
       },
     ]);
@@ -323,6 +326,7 @@ export default function PetDetailScreen() {
 
     if (editingDiagnosis) {
       await storage.updateDiagnosis(editingDiagnosis.id, diagnosisData);
+      try { await (await import('@/lib/sync')).default.enqueueUpdate('diagnoses', editingDiagnosis.id, diagnosisData); } catch (e) { console.warn('enqueue diagnosis update failed', e); }
       setDiagnoses((prev) =>
         prev
           .map((d) => (d.id === editingDiagnosis.id ? diagnosisData : d))
@@ -330,6 +334,7 @@ export default function PetDetailScreen() {
       );
     } else {
       await storage.addDiagnosis(diagnosisData);
+      try { await (await import('@/lib/sync')).default.enqueueCreate('diagnoses', diagnosisData); } catch (e) { console.warn('enqueue diagnosis failed', e); }
       setDiagnoses((prev) =>
         [...prev, diagnosisData].sort(
           (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
@@ -362,6 +367,7 @@ export default function PetDetailScreen() {
         for (const diagnosis of filteredDiagnoses) {
           await storage.updateDiagnosis(diagnosis.id, diagnosis);
         }
+        try { await (await import('@/lib/sync')).default.enqueueDelete('diagnoses', deleteTargetId); } catch (e) { console.warn('enqueue diagnosis delete failed', e); }
       }
 
       setShowDeleteConfirm(false);
@@ -387,7 +393,7 @@ export default function PetDetailScreen() {
         // Convert file to base64
         const base64 = await uriToBase64(asset.uri);
         const fileType = getFileTypeFromBase64(base64);
-        
+        // Only allow 'image' or 'document' as type
         const attachment: DiagnosisAttachment = {
           id: Date.now().toString(),
           type: fileType,
@@ -410,7 +416,7 @@ export default function PetDetailScreen() {
   const handlePrintDiagnosis = async (diagnosis: Diagnosis) => {
     if (!pet) return;
     try {
-      const printData = formatDiagnosisForPrint(diagnosis, pet.name, pet.age, pet.type, pet.owner);
+      const printData = formatDiagnosisForPrint(diagnosis, pet.name, pet.age, pet.species, pet.owner);
       await generateProfessionalPrint(printData);
     } catch (error) {
       Alert.alert('Print Error', 'Could not print the diagnosis report');
@@ -489,7 +495,7 @@ export default function PetDetailScreen() {
         petNeutered: !!pet.neutered,
         microchipId: pet.microchipId,
         allergies: pet.allergies || [],
-        insurance: pet.insurance?.company ? `${pet.insurance.company} (${pet.insurance.policyNumber || ''})` : undefined,
+        insurance: pet.insurance?.provider ? `${pet.insurance.provider} (${pet.insurance.policyNumber || ''})` : undefined,
       };
 
       // fetch all history in parallel
@@ -540,17 +546,17 @@ export default function PetDetailScreen() {
       if (includePrescriptions) {
         record.prescriptions = (rs || [])
           .filter((x) => matchesDate(x.date))
-          .map((x) => ({ 
-            id: x.id, 
-            date: x.date, 
-            medication: x.medication || x.name || '', 
+          .map((x) => ({
+            id: x.id,
+            date: x.date,
+            medicine: x.medicine || (x.medications && x.medications[0]?.name) || '',
             medications: x.medications || [],
-            dosage: x.dosage || x.strength || undefined, 
-            frequency: x.frequency || undefined, 
-            duration: x.duration || undefined, 
+            dosage: x.dosage || (x.medications && x.medications[0]?.dosage) || undefined,
+            frequency: (x.medications && x.medications[0]?.frequency) || undefined,
+            duration: x.duration || undefined,
             prescribedBy: x.prescribedBy,
             linkedDiagnosisId: x.linkedDiagnosisId,
-            instructions: x.instructions || x.directions || '',
+            instructions: x.instructions || (x.medications && x.medications[0]?.instructions) || '',
             status: x.status
           }));
       }

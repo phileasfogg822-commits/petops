@@ -30,7 +30,6 @@ export function EstimateForm({
   staff = [],
   onSave,
   onCancel,
-  showAddHistoryButton = true,
   showAddTodaysBillables = true,
   autoGenerateRef = false,
   generatedRef = '',

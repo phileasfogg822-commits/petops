@@ -66,7 +66,7 @@ const ReportsScreen = () => {
       // Calculate KPIs
       const totalPatients = pets.length;
       const totalAppointments = appointments.length;
-      const totalRevenue = (bills as Bill[]).reduce((sum, bill) => sum + (bill.totalAmount || 0), 0);
+      const totalRevenue = (bills as Bill[]).reduce((sum, bill) => sum + (bill.total || 0), 0);
       const completedAppointments = appointments.filter((a: any) => a.status === 'completed').length;
       const completionRate = totalAppointments > 0 ? Math.round((completedAppointments / totalAppointments) * 100) : 0;
 

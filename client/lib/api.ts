@@ -35,7 +35,7 @@ async function request<T>(
     };
 
     if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
+      (headers as any)['Authorization'] = `Bearer ${token}`;
     }
 
     const response = await fetch(url, {
@@ -92,8 +92,9 @@ export const api = {
   /**
    * Pets
    */
-  async getPets(token: string): Promise<any[]> {
-    return request('/pets', { token });
+  async getPets(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/pets/${clinicId}` : '/pets';
+    return request<any[]>(endpoint, { token });
   },
 
   async getPet(token: string, petId: string): Promise<any> {
@@ -119,8 +120,9 @@ export const api = {
   /**
    * Inventory
    */
-  async getInventory(token: string): Promise<any[]> {
-    return request('/inventory', { token });
+  async getInventory(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/inventory/${clinicId}` : '/inventory';
+    return request<any[]>(endpoint, { token });
   },
 
   async decrementInventoryStock(token: string, itemId: string, quantity: number): Promise<any> {
@@ -145,6 +147,29 @@ export const api = {
       body: JSON.stringify(vaccination),
       token,
     });
+  },
+
+  // Generic add methods expected by dataSync
+  async addInventoryItem(token: string, item: any): Promise<any> {
+    return request('/inventory', { method: 'POST', body: JSON.stringify(item), token });
+  },
+
+  async addPrescription(token: string, prescription: any): Promise<any> {
+    return request('/prescriptions', { method: 'POST', body: JSON.stringify(prescription), token });
+  },
+
+  async getPrescriptions(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/prescriptions/${clinicId}` : '/prescriptions';
+    return request<any[]>(endpoint, { token });
+  },
+
+  async addBill(token: string, bill: any): Promise<any> {
+    return request('/bills', { method: 'POST', body: JSON.stringify(bill), token });
+  },
+
+  async getBills(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/bills/${clinicId}` : '/bills';
+    return request<any[]>(endpoint, { token });
   },
 
   async updateVaccination(token: string, vaccinationId: string, updates: any): Promise<any> {
@@ -198,8 +223,8 @@ export const api = {
   /**
    * Staff
    */
-  async getStaff(token: string): Promise<any[]> {
-    return request('/staff', { token });
+  async getStaff(token?: string): Promise<any[]> {
+    return request<any[]>('/staff', { token });
   },
 
   async addStaff(token: string, staff: any): Promise<any> {
@@ -249,140 +274,58 @@ export const api = {
     });
   },
 
-  /**
-   * Inventory Items
-   */
-  async getInventory(token: string, clinicId: string): Promise<any[]> {
-    return request(`/inventory/${clinicId}`, { token });
-  },
-
-  async addInventoryItem(token: string, item: any): Promise<any> {
-    return request('/inventory', {
-      method: 'POST',
-      body: JSON.stringify(item),
-      token,
-    });
-  },
-
-  async updateInventoryItem(token: string, itemId: string, updates: any): Promise<any> {
-    return request(`/inventory/${itemId}`, {
-      method: 'PUT',
-      body: JSON.stringify(updates),
-      token,
-    });
-  },
-
-  async deleteInventoryItem(token: string, itemId: string): Promise<any> {
-    return request(`/inventory/${itemId}`, {
-      method: 'DELETE',
-      token,
-    });
-  },
+  // (duplicate inventory/prescriptions/bills/vaccination/deworming methods removed)
 
   /**
-   * Prescriptions
+   * Sync all clinic data from API after login
+   * Fetches pets, staff, inventory, appointments, etc.
+   * and caches them locally for instant access
    */
-  async getPrescriptions(token: string, clinicId: string): Promise<any[]> {
-    return request(`/prescriptions/${clinicId}`, { token });
+  async syncClinicDataAfterLogin(token: string): Promise<void> {
+    try {
+      console.log('🔄 Syncing clinic data after login...');
+
+      // Import storage here to avoid circular dependency
+      const { storage, getCurrentClinicId } = await import('./storage');
+
+      // Determine clinicId from storage (set during login) or doctor object
+      const storedDoctor = await storage.getDoctor();
+      const clinicId = storedDoctor?.clinicId || storedDoctor?.id || getCurrentClinicId();
+
+      if (!clinicId) {
+        console.warn('⚠️  No clinicId available for sync; skipping sync');
+        return;
+      }
+
+      // Fetch all clinic data in parallel using clinic-scoped endpoints
+      const [pets, staff, inventory, appointments, bills, vaccinations, dewormings] = await Promise.all([
+        request<any[]>(`/pets/${clinicId}`, { token }).catch(() => []),
+        request<any[]>(`/staff/${clinicId}`, { token }).catch(() => []),
+        request<any[]>(`/inventory/${clinicId}`, { token }).catch(() => []),
+        request<any[]>(`/appointments/${clinicId}`, { token }).catch(() => []),
+        request<any[]>(`/bills/${clinicId}`, { token }).catch(() => []),
+        request<any[]>(`/vaccinations/${clinicId}`, { token }).catch(() => []),
+        request<any[]>(`/dewormings/${clinicId}`, { token }).catch(() => []),
+      ]);
+
+      // Cache all data locally
+      await Promise.all([
+        storage.setPets(pets),
+        storage.setStaff(staff),
+        storage.setInventory(inventory),
+        storage.setAppointments(appointments),
+        storage.setBills(clinicId, bills || []),
+        storage.setVaccinations('all', vaccinations || []),
+        storage.setDewormings('all', dewormings || []),
+      ]);
+
+      console.log('✅ Clinic data synced successfully');
+    } catch (error) {
+      console.error('⚠️  Error syncing clinic data:', error);
+      // Don't fail login, just log the error
+    }
   },
 
-  async addPrescription(token: string, prescription: any): Promise<any> {
-    return request('/prescriptions', {
-      method: 'POST',
-      body: JSON.stringify(prescription),
-      token,
-    });
-  },
-
-  /**
-   * Bills
-   */
-  async getBills(token: string, clinicId: string): Promise<any[]> {
-    return request(`/bills/${clinicId}`, { token });
-  },
-
-  async addBill(token: string, bill: any): Promise<any> {
-    return request('/bills', {
-      method: 'POST',
-      body: JSON.stringify(bill),
-      token,
-    });
-  },
-
-  async updateBill(token: string, billId: string, updates: any): Promise<any> {
-    return request(`/bills/${billId}`, {
-      method: 'PUT',
-      body: JSON.stringify(updates),
-      token,
-    });
-  },
-
-  async deleteBill(token: string, billId: string): Promise<any> {
-    return request(`/bills/${billId}`, {
-      method: 'DELETE',
-      token,
-    });
-  },
-
-  /**
-   * Vaccinations
-   */
-  async getVaccinations(token: string, clinicId: string): Promise<any[]> {
-    return request(`/vaccinations/${clinicId}`, { token });
-  },
-
-  async addVaccination(token: string, vaccination: any): Promise<any> {
-    return request('/vaccinations', {
-      method: 'POST',
-      body: JSON.stringify(vaccination),
-      token,
-    });
-  },
-
-  async updateVaccination(token: string, vaccinationId: string, updates: any): Promise<any> {
-    return request(`/vaccinations/${vaccinationId}`, {
-      method: 'PUT',
-      body: JSON.stringify(updates),
-      token,
-    });
-  },
-
-  async deleteVaccination(token: string, vaccinationId: string): Promise<any> {
-    return request(`/vaccinations/${vaccinationId}`, {
-      method: 'DELETE',
-      token,
-    });
-  },
-
-  /**
-   * Dewormings
-   */
-  async getDewormings(token: string, clinicId: string): Promise<any[]> {
-    return request(`/dewormings/${clinicId}`, { token });
-  },
-
-  async addDeworming(token: string, deworming: any): Promise<any> {
-    return request('/dewormings', {
-      method: 'POST',
-      body: JSON.stringify(deworming),
-      token,
-    });
-  },
-
-  async updateDeworming(token: string, dewormingId: string, updates: any): Promise<any> {
-    return request(`/dewormings/${dewormingId}`, {
-      method: 'PUT',
-      body: JSON.stringify(updates),
-      token,
-    });
-  },
-
-  async deleteDeworming(token: string, dewormingId: string): Promise<any> {
-    return request(`/dewormings/${dewormingId}`, {
-      method: 'DELETE',
-      token,
-    });
-  },
 };
 
 export { APIError };

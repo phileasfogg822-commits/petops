@@ -5,6 +5,7 @@ import { Button } from '@/components/Button';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { storage } from '@/lib/storage';
+import sync from '@/lib/sync';
 import { api } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import type { Staff } from '@/types';
@@ -56,19 +57,14 @@ export default function StaffScreen() {
     try {
       setLoading(true);
       if (editing) {
-        if (authToken) {
-          // Update in postgres via API
-          await api.updateStaff(authToken, editing.id, { name, role, email, phone });
-        }
-        await storage.updateStaff(editing.id, { name, role, email, phone });
+        const updates = { name, role, email, phone };
+        await storage.updateStaff(editing.id, updates);
+        try { await sync.enqueueUpdate('staff', editing.id, updates); } catch (e) { console.warn('enqueue staff update failed', e); }
       } else {
         const id = Date.now().toString();
         const obj: Staff = { id, name, role, email, phone };
-        if (authToken) {
-          // Add to postgres via API
-          await api.addStaff(authToken, obj);
-        }
         await storage.addStaff(obj);
+        try { await sync.enqueueCreate('staff', obj); } catch (e) { console.warn('enqueue staff failed', e); }
       }
       await load();
       setModalVisible(false);
@@ -89,13 +85,10 @@ export default function StaffScreen() {
     if (!deleteTargetId) return;
     try {
       setLoading(true);
-      if (authToken) {
-        // Delete from postgres via API
-        await api.deleteStaff(authToken, deleteTargetId);
-      }
       const updated = staff.filter(s => s.id !== deleteTargetId);
       setStaff(updated);
       await storage.setStaff(updated);
+      try { await sync.enqueueDelete('staff', deleteTargetId); } catch (e) { console.warn('enqueue staff delete failed', e); }
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     } catch (error) {

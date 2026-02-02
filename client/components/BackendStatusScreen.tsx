@@ -100,7 +100,7 @@ export default function BackendStatusScreen({ onRetry, errorMessage }: BackendSt
               name={isRetrying ? 'loader' : 'refresh-cw'} 
               size={20} 
               color="#fff" 
-              style={{ marginRight: Spacing.sm, animationIterationCount: isRetrying ? 'infinite' : 'initial' }}
+              style={{ marginRight: Spacing.sm }}
             />
             <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>
               {isRetrying ? 'Retrying...' : 'Retry Connection'}

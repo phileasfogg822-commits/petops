@@ -8,6 +8,7 @@ import { useTheme } from '@/hooks/useTheme';
 import type { Pet } from '@/types';
 import * as ImagePicker from 'expo-image-picker';
 import { storage } from '@/lib/storage';
+import sync from '@/lib/sync';
 import { uriToBase64 } from '@/lib/imageUtils';
 
 type Props = {
@@ -80,6 +81,7 @@ export default function PetInfoTab({
         // persist immediately so other lists see it
         try {
           await storage.updatePet(editedPet.id, { photoUrl: base64 });
+          try { await sync.enqueueUpdate('pets', editedPet.id, { photoUrl: base64 }); } catch (e) { console.warn('enqueue pet photo update failed', e); }
           Alert.alert('Success', 'Photo uploaded and saved to database');
         } catch (e) {
           console.warn('Failed saving photo', e);

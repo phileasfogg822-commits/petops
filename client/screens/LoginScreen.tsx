@@ -162,7 +162,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
 
         <View style={styles.footer}>
           <ThemedText type="small" style={{ color: theme.textSecondary, textAlign: "center" }}>
-            Demo credentials: doctor / petclinic123
+            Secure veterinary clinic management system
           </ThemedText>
         </View>
       </View>

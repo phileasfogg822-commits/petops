@@ -10,7 +10,7 @@ import {
   bills,
   vaccinations,
   dewormings,
-} from "@shared/schema";
+} from "../shared/schema";
 import { eq, and } from "drizzle-orm";
 import authRoutes from "./auth/auth.routes";
 
@@ -34,7 +34,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Update clinic profile
   app.put("/api/clinics/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
       const { name, email, phone, specialization } = req.body;
 
       // Update clinic name if provided
@@ -83,7 +83,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get app config for a clinic
   app.get("/api/config/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
 
       const [config] = await db
         .select()
@@ -105,7 +105,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Update app config (admin only)
   app.put("/api/config/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
       const updates = req.body;
 
       await db
@@ -128,7 +128,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/announcements/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
 
       const announcements = await db
         .select()
@@ -165,7 +165,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put("/api/announcements/:id", async (req: Request, res: Response) => {
     try {
-      const { id } = req.params;
+      const id = String(req.params.id);
 
       await db
         .update(homeAnnouncements)
@@ -202,12 +202,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/pets/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
 
       const petsList = await db
         .select()
-        .from(pets)
-        .where(eq(pets.clinicId, clinicId));
+        .from(patients)
+        .where(eq(patients.clinicId, clinicId));
 
       res.json(petsList);
     } catch (error) {
@@ -218,7 +218,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/pets", async (req: Request, res: Response) => {
     try {
-      const inserted = await db.insert(pets).values(req.body).returning();
+      const inserted = await db.insert(patients).values(req.body).returning();
       const pet = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
       res.json(pet);
     } catch (error) {
@@ -232,9 +232,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
 
       await db
-        .update(pets)
+        .update(patients)
         .set({ ...req.body, updatedAt: new Date() })
-        .where(eq(pets.id, id));
+        .where(eq(patients.id, id));
 
       res.json({ success: true });
     } catch (error) {
@@ -251,7 +251,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/appointments/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
 
       const appointmentsList = await db
         .select()
@@ -373,7 +373,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put("/api/inventory/:id", async (req: Request, res: Response) => {
     try {
-      const { id } = req.params;
+      const id = String(req.params.id);
       const updated = await db
         .update(inventoryItems)
         .set(req.body)
@@ -406,7 +406,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
    */
   app.get("/api/prescriptions/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
       const list = await db
         .select()
         .from(prescriptions)
@@ -440,7 +440,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
    */
   app.get("/api/bills/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
       const list = await db
         .select()
         .from(bills)
@@ -491,7 +491,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
    */
   app.get("/api/vaccinations/:clinicId", async (req: Request, res: Response) => {
     try {
-      const { clinicId } = req.params;
+      const clinicId = String(req.params.clinicId);
       const list = await db
         .select()
         .from(vaccinations)
@@ -520,7 +520,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put("/api/vaccinations/:id", async (req: Request, res: Response) => {
     try {
-      const { id } = req.params;
+      const id = String(req.params.id);
       const updated = await db
         .update(vaccinations)
         .set(req.body)
