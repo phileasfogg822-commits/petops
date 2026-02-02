@@ -6,7 +6,8 @@ import * as Haptics from 'expo-haptics';
 import { EstimateForm } from '@/components/EstimateForm';
 import { useTheme } from '@/hooks/useTheme';
 import { storage } from '@/lib/storage';
-import sync from '@/lib/sync';
+import { api } from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext';
 import { generateBillReference } from '@/lib/estimateBillUtils';
 import { useAuth } from '@/contexts/AuthContext';
 import type { Bill } from '@/types';
@@ -15,7 +16,7 @@ export default function EstimateBillScreen() {
   const { theme } = useTheme();
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
-  const { doctor } = useAuth();
+  const { doctor, token } = useAuth();
 
   // Check if this is for Invoice (INV) or Estimate (EST) - default is EST
   const isInvoiceMode = route.params?.isInvoice || false;
@@ -53,17 +54,25 @@ export default function EstimateBillScreen() {
 
   const handleSave = async (bill: Bill) => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    
-    // Save to appropriate storage based on mode
-    if (isInvoiceMode) {
-      await storage.addBill(bill);
-      try { await sync.enqueueCreate('bills', bill); } catch (e) { console.warn('enqueue bill failed', e); }
-    } else {
-      await storage.addEstimate(bill);
-      try { await sync.enqueueCreate('estimates', bill); } catch (e) { console.warn('enqueue estimate failed', e); }
+    if (!token) {
+      Alert.alert('Error', 'You are not authenticated. Please log in again.');
+      return;
     }
-    
-    navigation.goBack();
+    try {
+      if (isInvoiceMode) {
+        // Server-first: POST to server
+        const savedBill = await api.addBill(token, bill);
+        await storage.addBill(savedBill);
+      } else {
+        // For estimates, if you have a separate endpoint, use it; else fallback to local
+        // Example: const savedEstimate = await api.addEstimate(token, bill);
+        await storage.addEstimate(bill); // fallback if no server endpoint
+      }
+      navigation.goBack();
+    } catch (error: any) {
+      console.error('Error saving bill/estimate:', error);
+      Alert.alert('Error', error?.message || 'Failed to save bill/estimate. Please try again.');
+    }
   };
 
   const handleCancel = () => {

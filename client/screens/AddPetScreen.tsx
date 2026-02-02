@@ -12,7 +12,8 @@ import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import sync from "@/lib/sync";
+import { api } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
 import type { Pet } from "@/types";
 
 const speciesOptions: Pet["species"][] = ["dog", "cat", "bird", "rabbit", "other"];
@@ -33,6 +34,7 @@ export default function AddPetScreen() {
   const [ownerPhone, setOwnerPhone] = useState("");
   const [ownerEmail, setOwnerEmail] = useState("");
   const [medicalAlerts, setMedicalAlerts] = useState("");
+  const { token } = useAuth();
 
   const handleSave = async () => {
     if (!name.trim() || !breed.trim() || !ownerName.trim()) {
@@ -40,35 +42,38 @@ export default function AddPetScreen() {
       return;
     }
 
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
-    const pets = await storage.getPets();
-    const newPet: Pet = {
-      id: Date.now().toString(),
-      number: `PET${String(pets.length + 1).padStart(3, "0")}`,
-      name: name.trim(),
-      species,
-      breed: breed.trim(),
-      age: age.trim() || "Unknown",
-      gender,
-      owner: ownerName.trim(),
-      ownerPhone: ownerPhone.trim(),
-      ownerEmail: ownerEmail.trim(),
-      lastVisit: new Date().toISOString().split("T")[0],
-      medicalAlerts: medicalAlerts.trim() ? [medicalAlerts.trim()] : [],
-    };
-
-    // Optimistic UI: save locally immediately so the user sees the pet
-    await storage.addPet(newPet);
-
-    // Enqueue a server-side create so it will be sent when online
-    try {
-      await sync.enqueueCreate('pets', newPet);
-    } catch (e) {
-      console.warn('Failed to enqueue pet for server sync:', e);
+    if (!token) {
+      Alert.alert("Error", "You are not authenticated. Please log in again.");
+      return;
     }
 
-    navigation.goBack();
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
+    try {
+      // Build new pet object (without id, let server assign)
+      const newPet: Omit<Pet, 'id'> & Partial<Pick<Pet, 'id'>> = {
+        number: undefined, // let server assign if needed
+        name: name.trim(),
+        species,
+        breed: breed.trim(),
+        age: age.trim() || "Unknown",
+        gender,
+        owner: ownerName.trim(),
+        ownerPhone: ownerPhone.trim(),
+        ownerEmail: ownerEmail.trim(),
+        lastVisit: new Date().toISOString().split("T")[0],
+        medicalAlerts: medicalAlerts.trim() ? [medicalAlerts.trim()] : [],
+      };
+
+      // Server-first: POST to server
+      const savedPet = await api.addPet(token, newPet);
+      // Save to local cache
+      await storage.addPet(savedPet);
+      navigation.goBack();
+    } catch (error: any) {
+      console.error("Error saving pet:", error);
+      Alert.alert("Error", error?.message || "Failed to save pet. Please try again.");
+    }
   };
 
   const renderInput = (

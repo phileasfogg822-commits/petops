@@ -12,7 +12,8 @@ import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import sync from '@/lib/sync';
+import { api } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
 import type { Appointment, Pet } from "@/types";
 
 const appointmentTypes: Appointment["type"][] = ["checkup", "procedure", "vaccination", "deworming"];
@@ -32,6 +33,7 @@ export default function AddAppointmentScreen() {
   const [selectedType, setSelectedType] = useState<Appointment["type"]>("checkup");
   const [selectedTime, setSelectedTime] = useState<string>("");
   const [notes, setNotes] = useState("");
+  const { token } = useAuth();
 
   useEffect(() => {
     loadPets();
@@ -51,27 +53,39 @@ export default function AddAppointmentScreen() {
       return;
     }
 
+    if (!token) {
+      Alert.alert("Error", "You are not authenticated. Please log in again.");
+      return;
+    }
+
     const pet = pets.find((p) => p.id === selectedPetId);
     if (!pet) return;
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-    const newAppointment: Appointment = {
-      id: Date.now().toString(),
-      petId: selectedPetId,
-      petName: pet.name,
-      petSpecies: pet.species,
-      ownerName: pet.owner,
-      date: initialDate,
-      time: selectedTime,
-      type: selectedType,
-      status: "scheduled",
-      notes: notes.trim(),
-    };
+    try {
+      // Build new appointment object (without id, let server assign)
+      const newAppointment: Omit<Appointment, 'id'> & Partial<Pick<Appointment, 'id'>> = {
+        petId: selectedPetId,
+        petName: pet.name,
+        petSpecies: pet.species,
+        ownerName: pet.owner,
+        date: initialDate,
+        time: selectedTime,
+        type: selectedType,
+        status: "scheduled",
+        notes: notes.trim(),
+      };
 
-    await storage.addAppointment(newAppointment);
-    try { await sync.enqueueCreate('appointments', newAppointment); } catch (e) { console.warn('enqueue appointment failed', e); }
-    navigation.goBack();
+      // Server-first: POST to server
+      const savedAppointment = await api.addAppointment(token, newAppointment);
+      // Save to local cache
+      await storage.addAppointment(savedAppointment);
+      navigation.goBack();
+    } catch (error: any) {
+      console.error("Error saving appointment:", error);
+      Alert.alert("Error", error?.message || "Failed to save appointment. Please try again.");
+    }
   };
 
   const renderSelector = (
