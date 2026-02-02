@@ -7,8 +7,11 @@ import { getApiUrl } from './query-client';
 
 function getAPIBaseUrl(): string {
   const baseUrl = getApiUrl();
+  console.log('[API] getAPIBaseUrl - baseUrl:', baseUrl);
   // Append /api only if not already present
-  return baseUrl && !baseUrl.endsWith('/api') ? `${baseUrl}/api` : baseUrl || 'http://localhost:5000/api';
+  const finalUrl = baseUrl && !baseUrl.endsWith('/api') ? `${baseUrl}/api` : baseUrl || 'http://localhost:5000/api';
+  console.log('[API] getAPIBaseUrl - final URL:', finalUrl);
+  return finalUrl;
 }
 
 class APIError extends Error {
@@ -23,8 +26,6 @@ async function request<T>(
   options: RequestInit & { token?: string } = {}
 ): Promise<T> {
   const { token, ...fetchOptions } = options;
-  // Call getAPIBaseUrl() fresh every time - don't cache!
-  // This ensures we always use the current domain at runtime
   const baseUrl = getAPIBaseUrl();
   const url = `${baseUrl}${endpoint}`;
 
@@ -38,18 +39,42 @@ async function request<T>(
       (headers as any)['Authorization'] = `Bearer ${token}`;
     }
 
+    const method = fetchOptions.method || 'GET';
+    const timestamp = new Date().toISOString();
+    // Log outgoing request with timestamp
+    console.log(`[API ${timestamp}] ${method} ${url}`, {
+      method,
+      url,
+      hasToken: !!token,
+      tokenLength: token?.length,
+    });
+
+    const startTime = Date.now();
     const response = await fetch(url, {
       ...fetchOptions,
       headers,
     });
+    const duration = Date.now() - startTime;
+
+    // Log response with timing
+    console.log(`[API] ${method} ${url} → ${response.status} (${duration}ms)`, {
+      status: response.status,
+      statusText: response.statusText,
+      ok: response.ok,
+    });
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
+      console.error(`[API] ${response.status} error from ${url}:`, errorData);
       throw new APIError(response.status, errorData.message || response.statusText);
     }
 
-    return response.json() as Promise<T>;
+    const data = await response.json();
+    console.log(`[API] Success response from ${url}:`, data);
+    return data as T;
   } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    console.error(`[API ERROR] ${url}: ${errorMsg}`, error);
     if (error instanceof APIError) {
       throw error;
     }
