@@ -18,6 +18,7 @@ import { useNavigation } from '@react-navigation/native';
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
 import { getApiUrl } from "@/lib/query-client";
+import { NetworkTestModal } from "@/components/NetworkTestModal";
 import type { Doctor } from "@/types";
 
 const defaultDoctor: Doctor = {
@@ -43,6 +44,7 @@ export default function ProfileScreen() {
   const [isEditing, setIsEditing] = useState(false);
   const [editedDoctor, setEditedDoctor] = useState<Doctor>(defaultDoctor);
   const [showPhotoMenu, setShowPhotoMenu] = useState(false);
+  const [showNetworkTest, setShowNetworkTest] = useState(false);
 
   useEffect(() => {
     loadDoctor();
@@ -418,6 +420,7 @@ export default function ProfileScreen() {
               Edit Profile
             </Button>
             <Button onPress={() => navigation.navigate('Staff' as never)} style={[styles.editButton, { marginBottom: Spacing.md }]}>Manage Staff</Button>
+            <Button onPress={() => setShowNetworkTest(true)} style={[styles.editButton, { marginBottom: Spacing.md, backgroundColor: '#0066cc' }]}>Network Test</Button>
             <Pressable 
               style={({ pressed }) => [
                 styles.logoutButton,
@@ -433,7 +436,8 @@ export default function ProfileScreen() {
           </>
         )}
       </View>
-    </KeyboardAwareScrollViewCompat>
+
+      <NetworkTestModal visible={showNetworkTest} onClose={() => setShowNetworkTest(false)} />
   );
 }
 
