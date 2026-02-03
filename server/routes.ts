@@ -10,6 +10,10 @@ import {
   bills,
   vaccinations,
   dewormings,
+  diagnoses,
+  procedures,
+  reminders,
+  estimates,
 } from "../shared/schema";
 import { eq, and } from "drizzle-orm";
 import authRoutes from "./auth/auth.routes";
@@ -27,9 +31,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Middleware to attach tenant DB to requests when clinicId is provided
   app.use('/api', async (req: Request, res: Response, next: Function) => {
     // Extract clinicId from URL path (e.g., /api/pets/clinic-001)
-    const urlMatch = req.url.match(/\/(clinic-\d+)/);
-    const clinicId = urlMatch ? urlMatch[1] : 
-      (req.query.clinicId as string) || 
+    const urlToCheck = req.originalUrl || req.url;
+    const urlMatch = urlToCheck.match(/\/(clinic-[^\/\?]+)/i);
+    const clinicId = urlMatch ? urlMatch[1] :
+      (req.query.clinicId as string) ||
       (req.body?.clinicId as string);
 
     // If clinicId provided, attach tenant DB to request
@@ -320,6 +325,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existingTenantDb && database) {
         releaseTenantDb(clinicId);
       }
+    }
   });
 
   app.post("/api/appointments", async (req: Request, res: Response) => {
@@ -741,6 +747,310 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
       await database.delete(dewormings).where(eq(dewormings.id, id));
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  /**
+   * ===============================
+   * DIAGNOSES
+   * ===============================
+   */
+  app.get("/api/diagnoses/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
+    try {
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
+        .select()
+        .from(diagnoses)
+        .where(eq(diagnoses.clinicId, clinicId));
+      res.json(list);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
+    }
+  });
+
+  app.post("/api/diagnoses", async (req: Request, res: Response) => {
+    try {
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
+        .insert(diagnoses)
+        .values(req.body)
+        .returning();
+
+      const diagnosis = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
+      res.json(diagnosis);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.put("/api/diagnoses/:id", async (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id);
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const updated = await database
+        .update(diagnoses)
+        .set(req.body)
+        .where(eq(diagnoses.id, id))
+        .returning();
+
+      const diagnosis = Array.isArray(updated) ? updated[0] : (updated as any)[0];
+      res.json(diagnosis);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.delete("/api/diagnoses/:id", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      await database.delete(diagnoses).where(eq(diagnoses.id, id));
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  /**
+   * ===============================
+   * PROCEDURES
+   * ===============================
+   */
+  app.get("/api/procedures/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
+    try {
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
+        .select()
+        .from(procedures)
+        .where(eq(procedures.clinicId, clinicId));
+      res.json(list);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
+    }
+  });
+
+  app.post("/api/procedures", async (req: Request, res: Response) => {
+    try {
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
+        .insert(procedures)
+        .values(req.body)
+        .returning();
+
+      const procedure = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
+      res.json(procedure);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.put("/api/procedures/:id", async (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id);
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const updated = await database
+        .update(procedures)
+        .set(req.body)
+        .where(eq(procedures.id, id))
+        .returning();
+
+      const procedure = Array.isArray(updated) ? updated[0] : (updated as any)[0];
+      res.json(procedure);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.delete("/api/procedures/:id", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      await database.delete(procedures).where(eq(procedures.id, id));
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  /**
+   * ===============================
+   * REMINDERS
+   * ===============================
+   */
+  app.get("/api/reminders/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
+    try {
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
+        .select()
+        .from(reminders)
+        .where(eq(reminders.clinicId, clinicId));
+      res.json(list);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
+    }
+  });
+
+  app.post("/api/reminders", async (req: Request, res: Response) => {
+    try {
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
+        .insert(reminders)
+        .values(req.body)
+        .returning();
+
+      const reminder = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
+      res.json(reminder);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.put("/api/reminders/:id", async (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id);
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const updated = await database
+        .update(reminders)
+        .set(req.body)
+        .where(eq(reminders.id, id))
+        .returning();
+
+      const reminder = Array.isArray(updated) ? updated[0] : (updated as any)[0];
+      res.json(reminder);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.delete("/api/reminders/:id", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      await database.delete(reminders).where(eq(reminders.id, id));
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  /**
+   * ===============================
+   * ESTIMATES
+   * ===============================
+   */
+  app.get("/api/estimates/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
+    try {
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
+        .select()
+        .from(estimates)
+        .where(eq(estimates.clinicId, clinicId));
+      res.json(list);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
+    }
+  });
+
+  app.post("/api/estimates", async (req: Request, res: Response) => {
+    try {
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
+        .insert(estimates)
+        .values(req.body)
+        .returning();
+
+      const estimate = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
+      res.json(estimate);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.put("/api/estimates/:id", async (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id);
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const updated = await database
+        .update(estimates)
+        .set(req.body)
+        .where(eq(estimates.id, id))
+        .returning();
+
+      const estimate = Array.isArray(updated) ? updated[0] : (updated as any)[0];
+      res.json(estimate);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.delete("/api/estimates/:id", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      await database.delete(estimates).where(eq(estimates.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);

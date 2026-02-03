@@ -221,6 +221,71 @@ export const dewormings = pgTable("dewormings", {
 });
 
 /* ============================
+   DIAGNOSES
+============================ */
+
+export const diagnoses = pgTable("diagnoses", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  clinicId: varchar("clinic_id").notNull(),
+  patientId: varchar("patient_id").notNull(),
+  diagnosisName: text("diagnosis_name").notNull(),
+  notes: text("notes"),
+  diagnosedAt: timestamp("diagnosed_at").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+/* ============================
+   PROCEDURES
+============================ */
+
+export const procedures = pgTable("procedures", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  clinicId: varchar("clinic_id").notNull(),
+  patientId: varchar("patient_id").notNull(),
+  procedureName: text("procedure_name").notNull(),
+  notes: text("notes"),
+  scheduledAt: timestamp("scheduled_at"),
+  status: text("status").default("scheduled"), // scheduled | completed | cancelled
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+/* ============================
+   REMINDERS
+============================ */
+
+export const reminders = pgTable("reminders", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  clinicId: varchar("clinic_id").notNull(),
+  patientId: varchar("patient_id").notNull(),
+  reminderType: text("reminder_type").notNull(),
+  reminderDate: timestamp("reminder_date").notNull(),
+  message: text("message"),
+  status: text("status").default("pending"), // pending | sent | completed
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+/* ============================
+   ESTIMATES
+============================ */
+
+export const estimates = pgTable("estimates", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  clinicId: varchar("clinic_id").notNull(),
+  patientId: varchar("patient_id").notNull(),
+  total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+  status: text("status").default("draft"), // draft | approved | rejected
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+/* ============================
    ZOD SCHEMAS
 ============================ */
 
