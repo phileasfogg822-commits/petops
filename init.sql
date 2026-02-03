@@ -89,3 +89,42 @@ CREATE TABLE IF NOT EXISTS appointments (
   status TEXT DEFAULT 'pending',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Clinics/Users table for tenant database authentication
+CREATE TABLE IF NOT EXISTS clinics (
+  id VARCHAR PRIMARY KEY,
+  name TEXT NOT NULL,
+  username TEXT UNIQUE NOT NULL,
+  password TEXT NOT NULL,  -- bcrypt hashed
+  email TEXT,
+  phone TEXT,
+  address TEXT,
+  is_active BOOLEAN DEFAULT true,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+/**
+ * MULTI-TENANT MAPPING TABLE
+ * 
+ * This table lives in the main clinic_db and maps each clinic to its dedicated database.
+ * When a user logs in with a clinic ID, this table is queried to find which database
+ * contains that clinic's data.
+ * 
+ * To add a new clinic (2 steps):
+ * 1. Create a new PostgreSQL database: CREATE DATABASE clinic_db_<clinic_id>;
+ * 2. Insert a row into this tenants table:
+ *    INSERT INTO tenants (clinic_id, db_name, username) 
+ *    VALUES ('clinic-001', 'clinic_db_clinic_001', 'doctor@clinic1.com')
+ *    ON CONFLICT (clinic_id) DO NOTHING;
+ */
+CREATE TABLE IF NOT EXISTS tenants (
+  clinic_id VARCHAR PRIMARY KEY,
+  db_name VARCHAR NOT NULL UNIQUE,
+  username VARCHAR UNIQUE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_tenants_db_name ON tenants(db_name);
+CREATE INDEX IF NOT EXISTS idx_tenants_username ON tenants(username);

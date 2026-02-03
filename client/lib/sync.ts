@@ -216,4 +216,27 @@ export function stopSyncProcessor() {
   }
 }
 
-export default { enqueueCreate, enqueueUpdate, enqueueDelete, processQueueOnce, startSyncProcessor, stopSyncProcessor };
+/**
+ * Force sync all pending changes - useful before logout
+ * Returns true if sync completed successfully
+ */
+export async function forceSyncAll(token?: string): Promise<boolean> {
+  if (token) authToken = token;
+  try {
+    console.log("🔄 Force syncing all pending changes...");
+    await processQueueOnce();
+    const remainingQueue = await readQueue();
+    if (remainingQueue.length === 0) {
+      console.log("✅ All changes synced successfully");
+      return true;
+    } else {
+      console.warn(`⚠️ ${remainingQueue.length} items still pending after sync`);
+      return false;
+    }
+  } catch (error) {
+    console.error("❌ Force sync failed:", error);
+    return false;
+  }
+}
+
+export default { enqueueCreate, enqueueUpdate, enqueueDelete, processQueueOnce, startSyncProcessor, stopSyncProcessor, forceSyncAll };

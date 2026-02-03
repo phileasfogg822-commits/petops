@@ -13,11 +13,47 @@ import {
 } from "../shared/schema";
 import { eq, and } from "drizzle-orm";
 import authRoutes from "./auth/auth.routes";
+import { getTenantDb, releaseTenantDb } from "./tenantDb";
 
 /**
  * Register all API routes and return the HTTP server
  */
 export async function registerRoutes(app: Express): Promise<Server> {
+  /**
+   * ===============================
+   * TENANT DATABASE MIDDLEWARE
+   * ===============================
+   */
+  // Middleware to attach tenant DB to requests when clinicId is provided
+  app.use('/api', async (req: Request, res: Response, next: Function) => {
+    // Extract clinicId from URL path (e.g., /api/pets/clinic-001)
+    const urlMatch = req.url.match(/\/(clinic-\d+)/);
+    const clinicId = urlMatch ? urlMatch[1] : 
+      (req.query.clinicId as string) || 
+      (req.body?.clinicId as string);
+
+    // If clinicId provided, attach tenant DB to request
+    if (clinicId) {
+      try {
+        const tenantDb = await getTenantDb(clinicId);
+        (req as any).tenantDb = tenantDb;
+        (req as any).clinicId = clinicId;
+      } catch (error) {
+        console.error(`[Tenant] Error loading DB for clinic ${clinicId}:`, error);
+        return res.status(400).json({ error: 'Invalid or unknown clinic ID' });
+      }
+    }
+
+    // Clean up tenant DB connection when response finishes
+    res.on('finish', () => {
+      if (clinicId && (req as any).tenantDb) {
+        releaseTenantDb(clinicId);
+      }
+    });
+
+    next();
+  });
+
   /**
    * ===============================
    * AUTH ROUTES (MODULAR)
@@ -201,10 +237,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
    */
 
   app.get("/api/pets/:clinicId", async (req: Request, res: Response) => {
-    try {
-      const clinicId = String(req.params.clinicId);
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
 
-      const petsList = await db
+    try {
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const petsList = await database
         .select()
         .from(patients)
         .where(eq(patients.clinicId, clinicId));
@@ -213,12 +255,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
   app.post("/api/pets", async (req: Request, res: Response) => {
     try {
-      const inserted = await db.insert(patients).values(req.body).returning();
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database.insert(patients).values(req.body).returning();
       const pet = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
       res.json(pet);
     } catch (error) {
@@ -230,8 +277,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put("/api/pets/:id", async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
 
-      await db
+      await database
         .update(patients)
         .set({ ...req.body, updatedAt: new Date() })
         .where(eq(patients.id, id));
@@ -250,10 +298,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
    */
 
   app.get("/api/appointments/:clinicId", async (req: Request, res: Response) => {
-    try {
-      const clinicId = String(req.params.clinicId);
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
 
-      const appointmentsList = await db
+    try {
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const appointmentsList = await database
         .select()
         .from(appointments)
         .where(eq(appointments.clinicId, clinicId));
@@ -262,12 +316,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
-    }
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
   });
 
   app.post("/api/appointments", async (req: Request, res: Response) => {
     try {
-      const inserted = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
         .insert(appointments)
         .values(req.body)
         .returning();
@@ -290,7 +348,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/staff", async (req: Request, res: Response) => {
     try {
       console.log("[API] GET /api/staff - Fetching all staff");
-      const staffList = await db.select().from(staff);
+      
+      // Use tenant DB if clinicId provided, otherwise use admin db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const staffList = await database.select().from(staff);
       console.log(`[API] GET /api/staff - Success: ${staffList.length} staff found`);
       res.json(staffList);
     } catch (error) {
@@ -308,9 +369,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Get staff by clinic
   app.get("/api/staff/clinic/:clinicId", async (req: Request, res: Response) => {
+    const { clinicId } = req.params;
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
     try {
-      const { clinicId } = req.params;
-      const staffList = await db
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const staffList = await database
         .select()
         .from(staff)
         .where(eq(staff.clinicId, clinicId));
@@ -318,13 +386,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
   // Create staff
   app.post("/api/staff", async (req: Request, res: Response) => {
     try {
-      const inserted = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
         .insert(staff)
         .values(req.body)
         .returning();
@@ -343,9 +416,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * ===============================
    */
   app.get("/api/inventory/:clinicId", async (req: Request, res: Response) => {
+    const { clinicId } = req.params;
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
     try {
-      const { clinicId } = req.params;
-      const items = await db
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const items = await database
         .select()
         .from(inventoryItems)
         .where(eq(inventoryItems.clinicId, clinicId));
@@ -353,12 +433,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
   app.post("/api/inventory", async (req: Request, res: Response) => {
     try {
-      const inserted = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
         .insert(inventoryItems)
         .values(req.body)
         .returning();
@@ -374,7 +459,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put("/api/inventory/:id", async (req: Request, res: Response) => {
     try {
       const id = String(req.params.id);
-      const updated = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const updated = await database
         .update(inventoryItems)
         .set(req.body)
         .where(eq(inventoryItems.id, id))
@@ -391,7 +477,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.delete("/api/inventory/:id", async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await db.delete(inventoryItems).where(eq(inventoryItems.id, id));
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      await database.delete(inventoryItems).where(eq(inventoryItems.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -405,9 +492,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * ===============================
    */
   app.get("/api/prescriptions/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
     try {
-      const clinicId = String(req.params.clinicId);
-      const list = await db
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
         .select()
         .from(prescriptions)
         .where(eq(prescriptions.clinicId, clinicId));
@@ -415,12 +509,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
   app.post("/api/prescriptions", async (req: Request, res: Response) => {
     try {
-      const inserted = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
         .insert(prescriptions)
         .values(req.body)
         .returning();
@@ -439,9 +538,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * ===============================
    */
   app.get("/api/bills/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
     try {
-      const clinicId = String(req.params.clinicId);
-      const list = await db
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
         .select()
         .from(bills)
         .where(eq(bills.clinicId, clinicId));
@@ -449,12 +555,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
   app.post("/api/bills", async (req: Request, res: Response) => {
     try {
-      const inserted = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
         .insert(bills)
         .values(req.body)
         .returning();
@@ -470,7 +581,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put("/api/bills/:id", async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      const updated = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const updated = await database
         .update(bills)
         .set(req.body)
         .where(eq(bills.id, id))
@@ -490,9 +602,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * ===============================
    */
   app.get("/api/vaccinations/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
     try {
-      const clinicId = String(req.params.clinicId);
-      const list = await db
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
         .select()
         .from(vaccinations)
         .where(eq(vaccinations.clinicId, clinicId));
@@ -500,12 +619,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
   app.post("/api/vaccinations", async (req: Request, res: Response) => {
     try {
-      const inserted = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
         .insert(vaccinations)
         .values(req.body)
         .returning();
@@ -521,7 +645,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put("/api/vaccinations/:id", async (req: Request, res: Response) => {
     try {
       const id = String(req.params.id);
-      const updated = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const updated = await database
         .update(vaccinations)
         .set(req.body)
         .where(eq(vaccinations.id, id))
@@ -538,7 +663,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.delete("/api/vaccinations/:id", async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await db.delete(vaccinations).where(eq(vaccinations.id, id));
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      await database.delete(vaccinations).where(eq(vaccinations.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -552,9 +678,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * ===============================
    */
   app.get("/api/dewormings/:clinicId", async (req: Request, res: Response) => {
+    const { clinicId } = req.params;
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
     try {
-      const { clinicId } = req.params;
-      const list = await db
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
         .select()
         .from(dewormings)
         .where(eq(dewormings.clinicId, clinicId));
@@ -562,12 +695,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
   app.post("/api/dewormings", async (req: Request, res: Response) => {
     try {
-      const inserted = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const inserted = await database
         .insert(dewormings)
         .values(req.body)
         .returning();
@@ -583,7 +721,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put("/api/dewormings/:id", async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      const updated = await db
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const updated = await database
         .update(dewormings)
         .set(req.body)
         .where(eq(dewormings.id, id))
@@ -600,7 +739,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.delete("/api/dewormings/:id", async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await db.delete(dewormings).where(eq(dewormings.id, id));
+      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      await database.delete(dewormings).where(eq(dewormings.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);

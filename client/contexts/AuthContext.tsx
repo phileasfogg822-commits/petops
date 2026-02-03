@@ -203,17 +203,34 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const logout = async () => {
     console.log("🔴 Logout initiated");
+    
+    // STEP 1: Force sync any pending changes to server before logout
+    console.log("📤 Syncing pending changes to server...");
+    try {
+      const syncSuccess = await sync.forceSyncAll(token || undefined);
+      if (syncSuccess) {
+        console.log("✅ All changes synced to server");
+      } else {
+        console.warn("⚠️ Some changes may not have synced - check server");
+      }
+    } catch (error) {
+      console.warn("⚠️ Sync failed during logout:", error);
+    }
+    
     stopHealthCheckInterval();
     stopDataSyncInterval();
+    
     // stop background sync processor
     try { sync.stopSyncProcessor(); } catch (_) {}
     
-    // Clear all clinic-specific data before clearing auth
+    // STEP 2: Clear all clinic-specific data from cache
     const logoutClinicId = doctor?.clinicId || doctor?.id;
     if (logoutClinicId) {
+      console.log(`🧹 Clearing cached data for clinic: ${logoutClinicId}`);
       await storage.clearClinicData(logoutClinicId);
     }
     
+    // STEP 3: Clear auth tokens and user state
     setToken(null);
     setDoctor(null);
     setCurrentClinicId(null);
@@ -223,7 +240,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         AsyncStorage.removeItem("authToken"),
         AsyncStorage.removeItem("doctor"),
       ]);
-      console.log("✅ Logout complete - all clinic data cleared");
+      console.log("✅ Logout complete - data synced and cache cleared");
     } catch (error) {
       console.error("❌ Error during logout:", error);
     }

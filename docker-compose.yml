@@ -23,5 +23,13 @@ services:
     depends_on:
       - postgres
 
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: clinic-companion-tunnel
+    restart: unless-stopped
+    command: tunnel --url http://app:5000
+    depends_on:
+      - app
+
 volumes:
   postgres_data:

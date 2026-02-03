@@ -1,6 +1,7 @@
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
+import { closeAllPools } from "./tenantDb";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -251,5 +252,18 @@ function setupErrorHandler(app: express.Application) {
   
   server.listen(listenOptions, () => {
     log(`express server serving on port ${port}`);
+  });
+
+  // Graceful shutdown: close all database pools
+  process.on('SIGTERM', async () => {
+    log('SIGTERM received, closing database pools...');
+    await closeAllPools();
+    process.exit(0);
+  });
+
+  process.on('SIGINT', async () => {
+    log('SIGINT received, closing database pools...');
+    await closeAllPools();
+    process.exit(0);
   });
 })();

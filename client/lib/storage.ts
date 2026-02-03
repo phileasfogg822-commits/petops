@@ -11,6 +11,270 @@ import type {
   Diagnosis,
 } from '@/types';
 
+// Current clinic context - used to determine clinic-scoped API calls
+let currentClinicId: string | null = null;
+
+export function setCurrentClinicId(clinicId: string | null) {
+  currentClinicId = clinicId;
+}
+
+export function getCurrentClinicId(): string | null {
+  return currentClinicId;
+}
+
+async function getToken(): Promise<string | null> {
+  try {
+    return await AsyncStorage.getItem('authToken');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Online-only storage proxy
+ * - All clinic operational data is fetched from and written to the backend via `api`.
+ * - No AsyncStorage writes for clinic data are performed.
+ * - Small compatibility helpers for `doctor` are retained but should not be used as SSoT.
+ */
+export const storage = {
+  // Auth/doctor helpers (compatibility only)
+  async getDoctor(): Promise<Doctor | null> {
+    try {
+      const data = await AsyncStorage.getItem('doctor');
+      return data ? JSON.parse(data) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async setDoctor(doctor: Doctor): Promise<void> {
+    try {
+      await AsyncStorage.setItem('doctor', JSON.stringify(doctor));
+    } catch {
+      // ignore
+    }
+  },
+
+  // Clear clinic-local data - no-op now (no local clinic cache)
+  async clearClinicData(_: string): Promise<void> {
+    return;
+  },
+
+  // Pets
+  async getPets(): Promise<Pet[]> {
+    const token = await getToken();
+    const clinicId = currentClinicId || undefined;
+    return api.getPets(token || '', clinicId).catch(() => []);
+  },
+
+  async getPet(id?: string): Promise<Pet | null> {
+    if (!id) return null;
+    const token = await getToken();
+    return api.getPet(token || '', id).catch(() => null);
+  },
+
+  async setPets(_: Pet[]): Promise<void> {
+    // Intentionally no-op: backend is authoritative
+    return;
+  },
+
+  async addPet(pet: Pet): Promise<void> {
+    const token = await getToken();
+    await api.addPet(token || '', pet);
+  },
+
+  async updatePet(id: string, updates: Partial<Pet>): Promise<void> {
+    const token = await getToken();
+    await api.updatePet(token || '', id, updates);
+  },
+
+  // Appointments
+  async getAppointments(): Promise<Appointment[]> {
+    const token = await getToken();
+    return api.getAppointments(token || '').catch(() => []);
+  },
+
+  async setAppointments(_: Appointment[]): Promise<void> {
+    return;
+  },
+
+  async addAppointment(appointment: Appointment): Promise<void> {
+    const token = await getToken();
+    await api.addAppointment(token || '', appointment);
+  },
+
+  async updateAppointment(id: string, updates: Partial<Appointment>): Promise<void> {
+    const token = await getToken();
+    await api.updateAppointment(token || '', id, updates);
+  },
+
+  // Bills
+  async getBills(petId?: string): Promise<any[]> {
+    const token = await getToken();
+    const clinicId = currentClinicId || undefined;
+    const bills = await api.getBills(token || '', clinicId).catch(() => []);
+    return petId ? bills.filter((b: any) => b.petId === petId) : bills;
+  },
+
+  async setBills(_: string | any[], __?: any[]): Promise<void> {
+    return;
+  },
+
+  async addBill(bill: any): Promise<void> {
+    const token = await getToken();
+    await api.addBill(token || '', bill);
+  },
+
+  async updateBill(_id: string, _updates: any): Promise<void> {
+    throw new Error('updateBill is not implemented on backend.');
+  },
+
+  async deleteBill(_id: string): Promise<void> {
+    throw new Error('deleteBill not implemented on backend.');
+  },
+
+  // Estimates
+  async getEstimates(petId?: string): Promise<any[]> {
+    const all = await this.getBills();
+    return petId ? all.filter((b) => b.petId === petId && b.type === 'estimate') : all.filter((b) => b.type === 'estimate');
+  },
+
+  async addEstimate(estimate: any): Promise<void> {
+    await this.addBill({ ...estimate, type: 'estimate' });
+  },
+
+  // Inventory
+  async getInventory(): Promise<any[]> {
+    const token = await getToken();
+    const clinicId = currentClinicId || undefined;
+    return api.getInventory(token || '', clinicId).catch(() => []);
+  },
+
+  async setInventory(_: any[]): Promise<void> {
+    return;
+  },
+
+  async addInventoryItem(item: any): Promise<void> {
+    const token = await getToken();
+    await api.addInventoryItem(token || '', item);
+  },
+
+  async decrementInventoryStock(itemId: string, quantity: number): Promise<any> {
+    const token = await getToken();
+    return api.decrementInventoryStock(token || '', itemId, quantity);
+  },
+
+  // Vaccinations
+  async getVaccinations(petId?: string): Promise<any[]> {
+    const token = await getToken();
+    return api.getVaccinations(token || '', petId).catch(() => []);
+  },
+
+  async setVaccinations(_: string, __: any[]): Promise<void> {
+    return;
+  },
+
+  async addVaccination(v: any): Promise<void> {
+    const token = await getToken();
+    await api.addVaccination(token || '', v);
+  },
+
+  async updateVaccination(id: string, updates: any): Promise<void> {
+    const token = await getToken();
+    await api.updateVaccination(token || '', id, updates);
+  },
+
+  // Dewormings
+  async getDewormings(petId?: string): Promise<any[]> {
+    const token = await getToken();
+    return api.getDewormings(token || '', petId).catch(() => []);
+  },
+
+  async addDeworming(d: any): Promise<void> {
+    const token = await getToken();
+    await api.addDeworming(token || '', d);
+  },
+
+  async updateDeworming(id: string, updates: any): Promise<void> {
+    const token = await getToken();
+    await api.updateDeworming(token || '', id, updates);
+  },
+
+  // Reminders
+  async getReminders(petId?: string): Promise<Reminder[]> {
+    const token = await getToken();
+    return api.getReminders(token || '', petId).catch(() => []);
+  },
+
+  async addReminder(r: Reminder): Promise<void> {
+    const token = await getToken();
+    await api.addReminder(token || '', r);
+  },
+
+  // Staff
+  async getStaff(): Promise<any[]> {
+    const token = await getToken();
+    return api.getStaff(token || '').catch(() => []);
+  },
+
+  async setStaff(_: any[]): Promise<void> {
+    return;
+  },
+
+  async addStaff(staff: any): Promise<void> {
+    const token = await getToken();
+    await api.addStaff(token || '', staff);
+  },
+
+  async updateStaff(staffId: string, updates: any): Promise<void> {
+    const token = await getToken();
+    await api.updateStaff(token || '', staffId, updates);
+  },
+
+  async deleteStaff(staffId: string): Promise<void> {
+    const token = await getToken();
+    await api.deleteStaff(token || '', staffId);
+  },
+
+  // Prescriptions
+  async getPrescriptions(petId?: string): Promise<any[]> {
+    const token = await getToken();
+    return api.getPrescriptions(token || '', currentClinicId || undefined).catch(() => []);
+  },
+
+  async addPrescription(p: Prescription): Promise<void> {
+    const token = await getToken();
+    await api.addPrescription(token || '', p);
+  },
+
+  async getDiagnoses(_petId?: string): Promise<Diagnosis[]> {
+    return [];
+  },
+
+  // Chat messages — backend required for authoritative messages
+  async getChatMessages(): Promise<ChatMessage[]> {
+    return [];
+  },
+
+  async setChatMessages(_: ChatMessage[]): Promise<void> {
+    return;
+  },
+};
+
+export default storage;
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { api } from './api';
+import type {
+  Doctor,
+  Pet,
+  Appointment,
+  ChatMessage,
+  Reminder,
+  Checkup,
+  Prescription,
+  Diagnosis,
+} from '@/types';
+
 // Current clinic context - used to namespace all storage keys
 let currentClinicId: string | null = null;
 
