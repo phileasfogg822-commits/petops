@@ -43,42 +43,87 @@ CREATE TABLE IF NOT EXISTS vaccinations (
   id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
   clinic_id VARCHAR NOT NULL,
   patient_id VARCHAR NOT NULL,
+  staff_id VARCHAR NOT NULL,
+  vaccine_id VARCHAR,
   vaccine_name TEXT NOT NULL,
-  date_given TIMESTAMP,
-  next_due TIMESTAMP,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  category TEXT DEFAULT 'Core',
+  admin_date TEXT,
+  batch TEXT,
+  expiry_date TEXT,
+  injection_site TEXT,
+  notes TEXT,
+  next_due_date TEXT,
+  reminder_enabled BOOLEAN DEFAULT true,
+  reminder_interval TEXT,
+  billable BOOLEAN DEFAULT true,
+  cost NUMERIC(10,2) DEFAULT 0,
+  admin_fee NUMERIC(10,2) DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS dewormings (
   id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
   clinic_id VARCHAR NOT NULL,
   patient_id VARCHAR NOT NULL,
-  product_name TEXT NOT NULL,
-  date_given TIMESTAMP,
-  next_due TIMESTAMP,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  staff_id VARCHAR NOT NULL,
+  deworming_id VARCHAR,
+  deworming_name TEXT NOT NULL,
+  type TEXT DEFAULT 'Oral',
+  admin_date TEXT,
+  batch TEXT,
+  expiry_date TEXT,
+  notes TEXT,
+  next_due_date TEXT,
+  reminder_enabled BOOLEAN DEFAULT true,
+  reminder_interval TEXT,
+  billable BOOLEAN DEFAULT true,
+  cost NUMERIC(10,2) DEFAULT 0,
+  admin_fee NUMERIC(10,2) DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS bills (
   id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
   clinic_id VARCHAR NOT NULL,
   patient_id VARCHAR NOT NULL,
+  staff_id VARCHAR NOT NULL,
+  subtotal NUMERIC(10,2) NOT NULL,
+  discount NUMERIC(10,2) DEFAULT 0,
+  tax NUMERIC(10,2) DEFAULT 0,
   total NUMERIC(10,2) NOT NULL,
-  paid_amount NUMERIC(10,2) DEFAULT 0,
-  balance_amount NUMERIC(10,2),
-  payment_status TEXT DEFAULT 'issued',
+  pdf_url TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS bill_items (
+  id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+  bill_id VARCHAR NOT NULL,
+  inventory_item_id VARCHAR NOT NULL,
+  description TEXT,
+  qty INTEGER DEFAULT 1,
+  unit_price NUMERIC(10,2) NOT NULL,
+  line_total NUMERIC(10,2) NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS prescriptions (
   id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
   clinic_id VARCHAR NOT NULL,
   patient_id VARCHAR NOT NULL,
-  medicine_name TEXT NOT NULL,
-  dosage TEXT,
-  frequency TEXT,
-  duration TEXT,
+  staff_id VARCHAR NOT NULL,
+  diagnosis TEXT,
+  notes TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS prescription_items (
+  id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+  prescription_id VARCHAR NOT NULL,
+  inventory_item_id VARCHAR NOT NULL,
+  qty INTEGER DEFAULT 1,
+  unit_price NUMERIC(10,2) NOT NULL,
+  line_total NUMERIC(10,2) NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS appointments (
@@ -87,6 +132,47 @@ CREATE TABLE IF NOT EXISTS appointments (
   patient_id VARCHAR NOT NULL,
   scheduled_at TIMESTAMP,
   status TEXT DEFAULT 'pending',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS diagnoses (
+  id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id VARCHAR NOT NULL,
+  patient_id VARCHAR NOT NULL,
+  diagnosis_name TEXT NOT NULL,
+  notes TEXT,
+  diagnosed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS procedures (
+  id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id VARCHAR NOT NULL,
+  patient_id VARCHAR NOT NULL,
+  procedure_name TEXT NOT NULL,
+  notes TEXT,
+  scheduled_at TIMESTAMP,
+  status TEXT DEFAULT 'scheduled',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS reminders (
+  id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id VARCHAR NOT NULL,
+  patient_id VARCHAR NOT NULL,
+  reminder_type TEXT NOT NULL,
+  reminder_date TIMESTAMP NOT NULL,
+  message TEXT,
+  status TEXT DEFAULT 'pending',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS estimates (
+  id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id VARCHAR NOT NULL,
+  patient_id VARCHAR NOT NULL,
+  total NUMERIC(10,2) NOT NULL,
+  status TEXT DEFAULT 'draft',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

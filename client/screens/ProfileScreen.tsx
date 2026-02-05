@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { View, StyleSheet, Image, TextInput, Pressable, Alert, Switch, Platform } from "react-native";
+import { View, StyleSheet, Image, Pressable, Alert, Switch, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
@@ -11,6 +11,7 @@ import { uriToBase64 } from "@/lib/imageUtils";
 import { KeyboardAwareScrollViewCompat } from "@/components/KeyboardAwareScrollViewCompat";
 import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
+import { ThemedTextInput } from "@/components/ThemedTextInput";
 import { useTheme } from "@/hooks/useTheme";
 import { useThemeContext } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -267,7 +268,7 @@ export default function ProfileScreen() {
           {label}
         </ThemedText>
         {isEditing ? (
-          <TextInput
+            <ThemedTextInput
             style={[styles.input, { color: theme.text }]}
             value={editedDoctor[key] as string}
             onChangeText={(text) => setEditedDoctor({ ...editedDoctor, [key]: text })}
@@ -287,7 +288,7 @@ export default function ProfileScreen() {
     <KeyboardAwareScrollViewCompat
       style={{ flex: 1, backgroundColor: theme.backgroundRoot }}
       contentContainerStyle={{
-        paddingTop: headerHeight + Spacing.xl,
+        paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
         paddingBottom: tabBarHeight + Spacing.xl,
         paddingHorizontal: Spacing.lg,
       }}
@@ -420,6 +421,7 @@ export default function ProfileScreen() {
               Edit Profile
             </Button>
             <Button onPress={() => navigation.navigate('Staff' as never)} style={[styles.editButton, { marginBottom: Spacing.md }]}>Manage Staff</Button>
+            <Button onPress={() => navigation.navigate('ArchivedItems' as never)} style={[styles.editButton, { marginBottom: Spacing.md }]}>Archived Items</Button>
             <Button onPress={() => setShowNetworkTest(true)} style={[styles.editButton, { marginBottom: Spacing.md, backgroundColor: '#0066cc' }]}>Network Test</Button>
             <Pressable 
               style={({ pressed }) => [
@@ -438,6 +440,7 @@ export default function ProfileScreen() {
       </View>
 
       <NetworkTestModal visible={showNetworkTest} onClose={() => setShowNetworkTest(false)} />
+    </KeyboardAwareScrollViewCompat>
   );
 }
 

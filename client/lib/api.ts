@@ -83,6 +83,9 @@ async function request<T>(
 }
 
 export const api = {
+  async rawRequest<T>(endpoint: string, options: RequestInit & { token?: string } = {}): Promise<T> {
+    return request<T>(endpoint, options);
+  },
   /**
    * Health check - validates backend is available
    */
@@ -150,10 +153,10 @@ export const api = {
     return request<any[]>(endpoint, { token });
   },
 
-  async decrementInventoryStock(token: string, itemId: string, quantity: number): Promise<any> {
+  async decrementInventoryStock(token: string, itemId: string, quantity: number, clinicId?: string): Promise<any> {
     return request(`/inventory/${itemId}/decrement`, {
       method: 'POST',
-      body: JSON.stringify({ quantity }),
+      body: JSON.stringify({ quantity, clinicId }),
       token,
     });
   },
@@ -161,15 +164,31 @@ export const api = {
   /**
    * Vaccinations
    */
-  async getVaccinations(token: string, petId?: string): Promise<any[]> {
-    const endpoint = petId ? `/vaccinations?petId=${petId}` : '/vaccinations';
-    return request(endpoint, { token });
+  async getVaccinations(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/vaccinations/${clinicId}` : '/vaccinations';
+    return request<any[]>(endpoint, { token });
   },
 
   async addVaccination(token: string, vaccination: any): Promise<any> {
     return request('/vaccinations', {
       method: 'POST',
       body: JSON.stringify(vaccination),
+      token,
+    });
+  },
+
+  async updateVaccination(token: string, vaccinationId: string, updates: any): Promise<any> {
+    return request(`/vaccinations/${vaccinationId}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+      token,
+    });
+  },
+
+  async deleteVaccination(token: string, vaccinationId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/vaccinations/${vaccinationId}?clinicId=${encodeURIComponent(clinicId)}` : `/vaccinations/${vaccinationId}`;
+    return request(endpoint, {
+      method: 'DELETE',
       token,
     });
   },
@@ -188,6 +207,19 @@ export const api = {
     return request<any[]>(endpoint, { token });
   },
 
+  async updatePrescription(token: string, prescriptionId: string, updates: any): Promise<any> {
+    return request(`/prescriptions/${prescriptionId}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+      token,
+    });
+  },
+
+  async deletePrescription(token: string, prescriptionId: string, clinicId?: string): Promise<void> {
+    const endpoint = clinicId ? `/prescriptions/${prescriptionId}?clinicId=${clinicId}` : `/prescriptions/${prescriptionId}`;
+    return request(endpoint, { method: 'DELETE', token });
+  },
+
   async addBill(token: string, bill: any): Promise<any> {
     return request('/bills', { method: 'POST', body: JSON.stringify(bill), token });
   },
@@ -197,20 +229,25 @@ export const api = {
     return request<any[]>(endpoint, { token });
   },
 
-  async updateVaccination(token: string, vaccinationId: string, updates: any): Promise<any> {
-    return request(`/vaccinations/${vaccinationId}`, {
+  async updateBill(token: string, billId: string, updates: any): Promise<any> {
+    return request(`/bills/${billId}`, {
       method: 'PUT',
       body: JSON.stringify(updates),
       token,
     });
   },
 
+  async deleteBill(token: string, billId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/bills/${billId}?clinicId=${clinicId}` : `/bills/${billId}`;
+    return request(endpoint, { method: 'DELETE', token });
+  },
+
   /**
    * Dewormings
    */
-  async getDewormings(token: string, petId?: string): Promise<any[]> {
-    const endpoint = petId ? `/dewormings?petId=${petId}` : '/dewormings';
-    return request(endpoint, { token });
+  async getDewormings(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/dewormings/${clinicId}` : '/dewormings';
+    return request<any[]>(endpoint, { token });
   },
 
   async addDeworming(token: string, deworming: any): Promise<any> {
@@ -229,12 +266,21 @@ export const api = {
     });
   },
 
+  async deleteDeworming(token: string, dewormingId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/dewormings/${dewormingId}?clinicId=${clinicId}` : `/dewormings/${dewormingId}`;
+    return request(endpoint, { method: 'DELETE', token });
+  },
+
   /**
    * Reminders
    */
-  async getReminders(token: string, petId?: string): Promise<any[]> {
-    const endpoint = petId ? `/reminders?petId=${petId}` : '/reminders';
-    return request(endpoint, { token });
+  async getReminders(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/reminders/${clinicId}` : '/reminders';
+    return request<any[]>(endpoint, { token });
+  },
+
+  async getArchivedReminders(token: string, clinicId: string): Promise<any[]> {
+    return request<any[]>(`/archived-reminders/${clinicId}`, { token });
   },
 
   async addReminder(token: string, reminder: any): Promise<any> {
@@ -245,11 +291,53 @@ export const api = {
     });
   },
 
+  async deleteReminder(token: string, reminderId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/reminders/${reminderId}?clinicId=${clinicId}` : `/reminders/${reminderId}`;
+    return request(endpoint, { method: 'DELETE', token });
+  },
+
+  async getArchivedPets(token: string, clinicId: string): Promise<any[]> {
+    return request<any[]>(`/archived-pets/${clinicId}`, { token });
+  },
+
+  async getArchivedBills(token: string, clinicId: string): Promise<any[]> {
+    return request<any[]>(`/archived-bills/${clinicId}`, { token });
+  },
+
+  async archivePet(token: string, petId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/pets/${petId}/archive?clinicId=${clinicId}` : `/pets/${petId}/archive`;
+    return request(endpoint, { method: 'POST', token });
+  },
+
+  async restoreArchivedPet(token: string, petId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/archived-pets/${petId}/restore?clinicId=${clinicId}` : `/archived-pets/${petId}/restore`;
+    return request(endpoint, { method: 'POST', token });
+  },
+
+  async restoreArchivedBill(token: string, billId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/archived-bills/${billId}/restore?clinicId=${clinicId}` : `/archived-bills/${billId}/restore`;
+    return request(endpoint, { method: 'POST', token });
+  },
+
+  async updateReminder(token: string, reminderId: string, updates: any): Promise<any> {
+    return request(`/reminders/${reminderId}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+      token,
+    });
+  },
+
+  async restoreArchivedReminder(token: string, reminderId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/archived-reminders/${reminderId}/restore?clinicId=${clinicId}` : `/archived-reminders/${reminderId}/restore`;
+    return request(endpoint, { method: 'POST', token });
+  },
+
   /**
    * Staff
    */
-  async getStaff(token?: string): Promise<any[]> {
-    return request<any[]>('/staff', { token });
+  async getStaff(token?: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/staff/clinic/${clinicId}` : '/staff';
+    return request<any[]>(endpoint, { token });
   },
 
   async addStaff(token: string, staff: any): Promise<any> {
@@ -268,8 +356,9 @@ export const api = {
     });
   },
 
-  async deleteStaff(token: string, staffId: string): Promise<void> {
-    return request(`/staff/${staffId}`, {
+  async deleteStaff(token: string, staffId: string, clinicId?: string): Promise<void> {
+    const endpoint = clinicId ? `/staff/${staffId}?clinicId=${clinicId}` : `/staff/${staffId}`;
+    return request(endpoint, {
       method: 'DELETE',
       token,
     });
@@ -278,15 +367,22 @@ export const api = {
   /**
    * Appointments
    */
-  async getAppointments(token: string, petId?: string): Promise<any[]> {
-    const endpoint = petId ? `/appointments?petId=${petId}` : '/appointments';
-    return request(endpoint, { token });
+  async getAppointments(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/appointments/${clinicId}` : '/appointments';
+    return request<any[]>(endpoint, { token });
   },
 
   async addAppointment(token: string, appointment: any): Promise<any> {
+    const payload = { ...appointment };
+    if (!payload.patientId && payload.petId) {
+      payload.patientId = payload.petId;
+    }
+    if (!payload.scheduledAt && payload.date && payload.time) {
+      payload.scheduledAt = `${payload.date}T${payload.time}:00`;
+    }
     return request('/appointments', {
       method: 'POST',
-      body: JSON.stringify(appointment),
+      body: JSON.stringify(payload),
       token,
     });
   },
@@ -299,6 +395,101 @@ export const api = {
     });
   },
 
+  async deleteAppointment(token: string, appointmentId: string, clinicId?: string): Promise<void> {
+    const endpoint = clinicId ? `/appointments/${appointmentId}?clinicId=${clinicId}` : `/appointments/${appointmentId}`;
+    return request(endpoint, {
+      method: 'DELETE',
+      token,
+    });
+  },
+
+  /**
+   * Diagnoses
+   */
+  async getDiagnoses(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/diagnoses/${clinicId}` : '/diagnoses';
+    return request<any[]>(endpoint, { token });
+  },
+
+  async addDiagnosis(token: string, diagnosis: any): Promise<any> {
+    return request('/diagnoses', {
+      method: 'POST',
+      body: JSON.stringify(diagnosis),
+      token,
+    });
+  },
+
+  async updateDiagnosis(token: string, diagnosisId: string, updates: any): Promise<any> {
+    return request(`/diagnoses/${diagnosisId}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+      token,
+    });
+  },
+
+  async deleteDiagnosis(token: string, diagnosisId: string, clinicId?: string): Promise<void> {
+    const endpoint = clinicId ? `/diagnoses/${diagnosisId}?clinicId=${clinicId}` : `/diagnoses/${diagnosisId}`;
+    return request(endpoint, { method: 'DELETE', token });
+  },
+
+  /**
+   * Procedures
+   */
+  async getProcedures(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/procedures/${clinicId}` : '/procedures';
+    return request<any[]>(endpoint, { token });
+  },
+
+  async addProcedure(token: string, procedure: any): Promise<any> {
+    return request('/procedures', {
+      method: 'POST',
+      body: JSON.stringify(procedure),
+      token,
+    });
+  },
+
+  async updateProcedure(token: string, procedureId: string, updates: any): Promise<any> {
+    return request(`/procedures/${procedureId}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+      token,
+    });
+  },
+
+  async deleteProcedure(token: string, procedureId: string, clinicId?: string): Promise<void> {
+    const endpoint = clinicId ? `/procedures/${procedureId}?clinicId=${clinicId}` : `/procedures/${procedureId}`;
+    return request(endpoint, { method: 'DELETE', token });
+  },
+
+  /**
+   * Estimates
+   */
+  async getEstimates(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/estimates/${clinicId}` : '/estimates';
+    return request<any[]>(endpoint, { token });
+  },
+
+  async addEstimate(token: string, estimate: any): Promise<any> {
+    return request('/estimates', {
+      method: 'POST',
+      body: JSON.stringify(estimate),
+      token,
+    });
+  },
+
+  async updateEstimate(token: string, estimateId: string, updates: any): Promise<any> {
+    return request(`/estimates/${estimateId}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+      token,
+    });
+  },
+
+  async deleteEstimate(token: string, estimateId: string, clinicId?: string): Promise<void> {
+    const endpoint = clinicId ? `/estimates/${estimateId}?clinicId=${clinicId}` : `/estimates/${estimateId}`;
+    return request(endpoint, { method: 'DELETE', token });
+  },
+
   // (duplicate inventory/prescriptions/bills/vaccination/deworming methods removed)
 
   /**
@@ -306,49 +497,9 @@ export const api = {
    * Fetches pets, staff, inventory, appointments, etc.
    * and caches them locally for instant access
    */
-  async syncClinicDataAfterLogin(token: string): Promise<void> {
-    try {
-      console.log('🔄 Syncing clinic data after login...');
-
-      // Import storage here to avoid circular dependency
-      const { storage, getCurrentClinicId } = await import('./storage');
-
-      // Determine clinicId from storage (set during login) or doctor object
-      const storedDoctor = await storage.getDoctor();
-      const clinicId = storedDoctor?.clinicId || storedDoctor?.id || getCurrentClinicId();
-
-      if (!clinicId) {
-        console.warn('⚠️  No clinicId available for sync; skipping sync');
-        return;
-      }
-
-      // Fetch all clinic data in parallel using clinic-scoped endpoints
-      const [pets, staff, inventory, appointments, bills, vaccinations, dewormings] = await Promise.all([
-        request<any[]>(`/pets/${clinicId}`, { token }).catch(() => []),
-        request<any[]>(`/staff/${clinicId}`, { token }).catch(() => []),
-        request<any[]>(`/inventory/${clinicId}`, { token }).catch(() => []),
-        request<any[]>(`/appointments/${clinicId}`, { token }).catch(() => []),
-        request<any[]>(`/bills/${clinicId}`, { token }).catch(() => []),
-        request<any[]>(`/vaccinations/${clinicId}`, { token }).catch(() => []),
-        request<any[]>(`/dewormings/${clinicId}`, { token }).catch(() => []),
-      ]);
-
-      // Cache all data locally
-      await Promise.all([
-        storage.setPets(pets),
-        storage.setStaff(staff),
-        storage.setInventory(inventory),
-        storage.setAppointments(appointments),
-        storage.setBills(clinicId, bills || []),
-        storage.setVaccinations('all', vaccinations || []),
-        storage.setDewormings('all', dewormings || []),
-      ]);
-
-      console.log('✅ Clinic data synced successfully');
-    } catch (error) {
-      console.error('⚠️  Error syncing clinic data:', error);
-      // Don't fail login, just log the error
-    }
+  async syncClinicDataAfterLogin(_: string): Promise<void> {
+    // Server-only app: no client-side data caching
+    return;
   },
 
 };

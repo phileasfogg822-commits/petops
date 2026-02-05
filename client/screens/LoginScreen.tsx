@@ -1,10 +1,11 @@
 import React, { useState } from "react";
-import { View, TextInput, StyleSheet, Pressable, Image, KeyboardAvoidingView, Platform, Alert } from "react-native";
+import { View, StyleSheet, Pressable, Image, KeyboardAvoidingView, Platform, Alert } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { ThemedText } from "@/components/ThemedText";
+import { ThemedTextInput } from "@/components/ThemedTextInput";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { getApiUrl } from "@/lib/query-client";
@@ -92,7 +93,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
             <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
               Username
             </ThemedText>
-            <TextInput
+            <ThemedTextInput
               style={[
                 styles.input,
                 {
@@ -116,7 +117,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
               Password
             </ThemedText>
             <View style={styles.passwordContainer}>
-              <TextInput
+              <ThemedTextInput
                 style={[
                   styles.input,
                   styles.passwordInput,

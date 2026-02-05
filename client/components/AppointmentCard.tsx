@@ -43,8 +43,10 @@ export function AppointmentCard({ appointment, onPress }: AppointmentCardProps) 
     }
   };
 
+  const typeLabel = appointment.type ? appointment.type : "checkup";
+
   const getTypeColor = () => {
-    switch (appointment.type) {
+    switch (typeLabel) {
       case "emergency":
         return { bg: theme.dangerLight, text: theme.danger };
       case "surgery":
@@ -95,18 +97,18 @@ export function AppointmentCard({ appointment, onPress }: AppointmentCardProps) 
       <View style={styles.content}>
         <View style={styles.header}>
           <ThemedText type="body" style={styles.petName}>
-            {appointment.petName}
+            {appointment.petName || "Patient"}
           </ThemedText>
           <View style={[styles.typeBadge, { backgroundColor: typeColor.bg }]}>
             <ThemedText type="small" style={{ color: typeColor.text, fontSize: 11 }}>
-              {appointment.type.charAt(0).toUpperCase() + appointment.type.slice(1)}
+              {typeLabel.charAt(0).toUpperCase() + typeLabel.slice(1)}
             </ThemedText>
           </View>
         </View>
         <View style={styles.ownerRow}>
-          <Feather name="user" size={12} color={theme.textSecondary} />
+          <Feather name="user-check" size={12} color={theme.textSecondary} />
           <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4 }}>
-            {appointment.ownerName}
+            Staff: {appointment.assignedStaff || "Unassigned"}
           </ThemedText>
         </View>
         {appointment.notes ? (

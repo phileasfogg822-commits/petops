@@ -13,8 +13,6 @@ import { EmptyState } from "@/components/EmptyState";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import { api } from "@/lib/api";
-import { useAuth } from "@/contexts/AuthContext";
 import type { Appointment } from "@/types";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -25,7 +23,6 @@ export default function CalendarScreen() {
   const headerHeight = useHeaderHeight();
   const tabBarHeight = useBottomTabBarHeight();
   const { theme } = useTheme();
-  const { authToken } = useAuth();
   const navigation = useNavigation<any>();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -34,22 +31,10 @@ export default function CalendarScreen() {
 
   const loadAppointments = async () => {
     try {
-      let appointmentData: Appointment[] = [];
-
-      if (authToken) {
-        // Load from postgres via API
-        appointmentData = await api.getAppointments(authToken);
-        // Save to local storage for offline access
-        await storage.setAppointments(appointmentData);
-      } else {
-        // Fallback to local storage if no auth token
-        appointmentData = await storage.getAppointments();
-      }
-
+      const appointmentData = await storage.getAppointments();
       setAppointments(appointmentData);
     } catch (error) {
       console.error('Error loading appointments:', error);
-      // Fallback to local storage on error
       const storedAppointments = await storage.getAppointments();
       setAppointments(storedAppointments);
     }
@@ -57,7 +42,7 @@ export default function CalendarScreen() {
 
   useEffect(() => {
     loadAppointments();
-  }, [authToken]);
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
@@ -241,7 +226,7 @@ export default function CalendarScreen() {
       <FlatList
         style={{ flex: 1 }}
         contentContainerStyle={{
-          paddingTop: headerHeight + Spacing.xl,
+          paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
           paddingBottom: tabBarHeight + Spacing.xl,
           paddingHorizontal: Spacing.lg,
           flexGrow: 1,

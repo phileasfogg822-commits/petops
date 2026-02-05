@@ -5,7 +5,6 @@ import {
   StyleSheet,
   Image,
   Pressable,
-  TextInput,
   Modal,
   Switch,
   ActivityIndicator,
@@ -25,6 +24,7 @@ import { uriToBase64, getFileTypeFromBase64 } from '@/lib/imageUtils';
 
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { useTheme } from '@/hooks/useTheme';
 import PetInfoTab from './PetInfoTab';
 import PetDiagnosisTab from './PetDiagnosisTab';
@@ -87,6 +87,7 @@ export default function PetDetailScreen() {
   const [showReportPreview, setShowReportPreview] = useState(false);
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
   const [diagnosisDate, setDiagnosisDate] = useState<string>('');
+  const [diagnosisTime, setDiagnosisTime] = useState<string>('');
   const [diagnosisText, setDiagnosisText] = useState<string>('');
   const [issueType, setIssueType] = useState<'Acute' | 'Chronic' | 'Follow-up'>('Acute');
   const [diagnosedBy, setDiagnosedBy] = useState<string>('');
@@ -104,6 +105,13 @@ export default function PetDetailScreen() {
   const [objectiveExamNotes, setObjectiveExamNotes] = useState<string>('');
   const [objectiveVitals, setObjectiveVitals] = useState<string>('');
   const [objectiveObservable, setObjectiveObservable] = useState<string>('');
+  const [vitalsHr, setVitalsHr] = useState<string>('');
+  const [vitalsCrt, setVitalsCrt] = useState<string>('');
+  const [vitalsTemp, setVitalsTemp] = useState<string>('');
+  const [vitalsMm, setVitalsMm] = useState<string>('');
+  const [vitalsWeight, setVitalsWeight] = useState<string>('');
+  const [vitalsRr, setVitalsRr] = useState<string>('');
+  const [vitalsRespiration, setVitalsRespiration] = useState<string>('');
   const [differentials, setDifferentials] = useState<string[]>([]);
   const [diagnosticCertainty, setDiagnosticCertainty] = useState<'low' | 'medium' | 'high' | string>('medium');
 
@@ -234,8 +242,17 @@ export default function PetDetailScreen() {
 
   /* ---------------- DIAGNOSIS HELPERS ---------------- */
 
+  const getTodayDate = () => new Date().toISOString().split('T')[0];
+  const getNowTime = () => {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  };
+
   const resetDiagnosisForm = () => {
-    setDiagnosisDate(new Date().toISOString().split('T')[0]);
+    setDiagnosisDate(getTodayDate());
+    setDiagnosisTime(getNowTime());
     setDiagnosisText('');
     setIssueType('Acute');
     setDiagnosedBy(staffList[0] || '');
@@ -252,6 +269,13 @@ export default function PetDetailScreen() {
     setObjectiveExamNotes('');
     setObjectiveVitals('');
     setObjectiveObservable('');
+    setVitalsHr('');
+    setVitalsCrt('');
+    setVitalsTemp('');
+    setVitalsMm('');
+    setVitalsWeight('');
+    setVitalsRr('');
+    setVitalsRespiration('');
     setDifferentials([]);
     setDiagnosticCertainty('medium');
   };
@@ -262,8 +286,19 @@ export default function PetDetailScreen() {
   };
 
   const openEditDiagnosis = (diagnosis: Diagnosis) => {
+    const vitalsText = diagnosis.objective?.vitals || '';
+    const extractVitalValue = (patterns: RegExp[]) => {
+      for (const pattern of patterns) {
+        const match = vitalsText.match(pattern);
+        if (match && match[1]) {
+          return match[1].trim();
+        }
+      }
+      return '';
+    };
     setEditingDiagnosis(diagnosis);
     setDiagnosisDate(diagnosis.date);
+    setDiagnosisTime(diagnosis.time || '');
     setDiagnosisText(diagnosis.diagnosis);
     setIssueType(diagnosis.issueType);
     setDiagnosedBy(diagnosis.diagnosedBy);
@@ -277,8 +312,15 @@ export default function PetDetailScreen() {
     setSubjectiveBehavior(diagnosis.subjective?.behavioralChanges || '');
     setSubjectiveAppetite(diagnosis.subjective?.appetiteActivity || '');
     setObjectiveExamNotes(diagnosis.objective?.examNotes || '');
-    setObjectiveVitals(diagnosis.objective?.vitals || '');
+    setObjectiveVitals(vitalsText);
     setObjectiveObservable(diagnosis.objective?.observableSigns || '');
+    setVitalsHr(extractVitalValue([/\bHR\b\s*[:=]\s*([^,;|\n]+)/i]));
+    setVitalsCrt(extractVitalValue([/\bCRT\b\s*[:=]\s*([^,;|\n]+)/i]));
+    setVitalsTemp(extractVitalValue([/\bTEMP\b\s*[:=]\s*([^,;|\n]+)/i, /\bTemp\b\s*[:=]\s*([^,;|\n]+)/i]));
+    setVitalsMm(extractVitalValue([/\bMM\b\s*[:=]\s*([^,;|\n]+)/i]));
+    setVitalsWeight(extractVitalValue([/\bWEIGHT\b\s*[:=]\s*([^,;|\n]+)/i, /\bBW\b\s*[:=]\s*([^,;|\n]+)/i, /\bWT\b\s*[:=]\s*([^,;|\n]+)/i]));
+    setVitalsRr(extractVitalValue([/\bRR\b\s*[:=]\s*([^,;|\n]+)/i]));
+    setVitalsRespiration(extractVitalValue([/\bRespiration\b\s*[:=]\s*([^,;|\n]+)/i, /\bResp\b\s*[:=]\s*([^,;|\n]+)/i]));
     setDifferentials(diagnosis.differentials || []);
     setDiagnosticCertainty((diagnosis.diagnosticCertainty as any) || 'medium');
     setShowDiagnosisModal(true);
@@ -297,15 +339,34 @@ export default function PetDetailScreen() {
 
     if (!pet) return;
 
+    const vitalsEntries = [
+      ['HR', vitalsHr],
+      ['CRT', vitalsCrt],
+      ['Temp', vitalsTemp],
+      ['MM', vitalsMm],
+      ['Weight', vitalsWeight],
+      ['RR', vitalsRr],
+      ['Respiration', vitalsRespiration],
+    ].filter(([, value]) => String(value || '').trim().length > 0);
+    const vitalsSummary = vitalsEntries.map(([label, value]) => `${label}: ${String(value).trim()}`).join(', ');
+    const vitalsNotes = (objectiveVitals || '').trim();
+    const combinedVitals = [vitalsSummary, vitalsNotes].filter(Boolean).join(' | ');
+
+    const diagnosedAt = diagnosisDate
+      ? new Date(`${diagnosisDate}T${diagnosisTime || '00:00'}:00`).toISOString()
+      : undefined;
+
     const diagnosisData: Diagnosis = {
       id: editingDiagnosis?.id || Date.now().toString(),
       petId: pet.id,
       date: diagnosisDate,
+      time: diagnosisTime || undefined,
       diagnosis: diagnosisText.trim(),
       issueType,
       diagnosedBy,
       notes: diagnosisNotes.trim() || undefined,
       attachments: diagnosisAttachments.length > 0 ? diagnosisAttachments : undefined,
+      diagnosedAt,
       // extended fields
       visitType,
       reasonForVisit: reasonForVisit || undefined,
@@ -317,12 +378,20 @@ export default function PetDetailScreen() {
       },
       objective: {
         examNotes: objectiveExamNotes || undefined,
-        vitals: objectiveVitals || undefined,
+        vitals: combinedVitals || undefined,
         observableSigns: objectiveObservable || undefined,
       },
       differentials: differentials.length ? differentials : undefined,
       diagnosticCertainty: diagnosticCertainty || undefined,
     };
+
+    if (vitalsWeight && pet) {
+      const updatedPet = { ...pet, weight: vitalsWeight };
+      setPet(updatedPet);
+      setEditedPet(updatedPet);
+      await storage.updatePet(pet.id, { weight: vitalsWeight });
+      try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', pet.id, { weight: vitalsWeight }); } catch (e) { console.warn('enqueue pet weight update failed', e); }
+    }
 
     if (editingDiagnosis) {
       await storage.updateDiagnosis(editingDiagnosis.id, diagnosisData);
@@ -697,7 +766,7 @@ export default function PetDetailScreen() {
         </View>
 
         {isEditing ? (
-          <TextInput
+          <ThemedTextInput
             value={value}
             onChangeText={(text) =>
               editedPet && setEditedPet({ ...editedPet, [field]: text })
@@ -742,6 +811,8 @@ export default function PetDetailScreen() {
             editingDiagnosis={editingDiagnosis}
             diagnosisDate={diagnosisDate}
             setDiagnosisDate={setDiagnosisDate}
+            diagnosisTime={diagnosisTime}
+            setDiagnosisTime={setDiagnosisTime}
             diagnosisText={diagnosisText}
             setDiagnosisText={setDiagnosisText}
             issueType={issueType}
@@ -772,6 +843,20 @@ export default function PetDetailScreen() {
             setObjectiveVitals={setObjectiveVitals}
             objectiveObservable={objectiveObservable}
             setObjectiveObservable={setObjectiveObservable}
+            vitalsHr={vitalsHr}
+            setVitalsHr={setVitalsHr}
+            vitalsCrt={vitalsCrt}
+            setVitalsCrt={setVitalsCrt}
+            vitalsTemp={vitalsTemp}
+            setVitalsTemp={setVitalsTemp}
+            vitalsMm={vitalsMm}
+            setVitalsMm={setVitalsMm}
+            vitalsWeight={vitalsWeight}
+            setVitalsWeight={setVitalsWeight}
+            vitalsRr={vitalsRr}
+            setVitalsRr={setVitalsRr}
+            vitalsRespiration={vitalsRespiration}
+            setVitalsRespiration={setVitalsRespiration}
             differentials={differentials}
             setDifferentials={setDifferentials}
             diagnosticCertainty={diagnosticCertainty}
@@ -849,7 +934,7 @@ export default function PetDetailScreen() {
     <ScrollView
       style={{ flex: 1, backgroundColor: theme.backgroundRoot }}
       contentContainerStyle={{
-        paddingTop: headerHeight + Spacing.lg,
+        paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
         paddingBottom: insets.bottom + Spacing.lg,
         paddingHorizontal: Spacing.lg,
       }}

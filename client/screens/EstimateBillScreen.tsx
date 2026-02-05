@@ -1,19 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { View, ActivityIndicator, SafeAreaView } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useHeaderHeight } from '@react-navigation/elements';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
 
 import { EstimateForm } from '@/components/EstimateForm';
 import { useTheme } from '@/hooks/useTheme';
+import { Spacing } from '@/constants/theme';
 import { storage } from '@/lib/storage';
 import { api } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { generateBillReference } from '@/lib/estimateBillUtils';
-import { useAuth } from '@/contexts/AuthContext';
 import type { Bill } from '@/types';
 
 export default function EstimateBillScreen() {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight();
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
   const { doctor, token } = useAuth();
@@ -60,9 +64,8 @@ export default function EstimateBillScreen() {
     }
     try {
       if (isInvoiceMode) {
-        // Server-first: POST to server
-        const savedBill = await api.addBill(token, bill);
-        await storage.addBill(savedBill);
+        // Server insert
+        await storage.addBill(bill);
       } else {
         // For estimates, if you have a separate endpoint, use it; else fallback to local
         // Example: const savedEstimate = await api.addEstimate(token, bill);
@@ -81,7 +84,9 @@ export default function EstimateBillScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.backgroundRoot }}>
-      <SafeAreaView style={{ flex: 1 }}>
+      <SafeAreaView
+        style={{ flex: 1, paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl }}
+      >
         {isLoadingRef ? (
           <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
             <ActivityIndicator size="large" color={theme.primary} />

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { View, StyleSheet, TextInput, Pressable, Alert } from "react-native";
+import { View, StyleSheet, Pressable, Alert } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useNavigation } from "@react-navigation/native";
@@ -9,10 +9,10 @@ import * as Haptics from "expo-haptics";
 import { KeyboardAwareScrollViewCompat } from "@/components/KeyboardAwareScrollViewCompat";
 import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
+import { ThemedTextInput } from "@/components/ThemedTextInput";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Pet } from "@/types";
 
@@ -35,10 +35,32 @@ export default function AddPetScreen() {
   const [ownerEmail, setOwnerEmail] = useState("");
   const [medicalAlerts, setMedicalAlerts] = useState("");
   const { token } = useAuth();
+  const [assignedStaffId, setAssignedStaffId] = useState<string>('');
+  const [staffOptions, setStaffOptions] = useState<Array<{ id: string; name: string }>>([]);
+
+  React.useEffect(() => {
+    (async () => {
+      const staff = await storage.getStaff();
+      const options = Array.isArray(staff)
+        ? staff
+            .map((s: any) => ({ id: s?.id || '', name: s?.name || String(s) }))
+            .filter((s) => s.id && s.name)
+        : [];
+      setStaffOptions(options);
+      if (!assignedStaffId && options.length > 0) {
+        setAssignedStaffId(options[0].id);
+      }
+    })();
+  }, [assignedStaffId]);
 
   const handleSave = async () => {
     if (!name.trim() || !breed.trim() || !ownerName.trim()) {
       Alert.alert("Missing Information", "Please fill in all required fields.");
+      return;
+    }
+
+    if (!assignedStaffId) {
+      Alert.alert("Missing Information", "Please select a staff member.");
       return;
     }
 
@@ -63,12 +85,12 @@ export default function AddPetScreen() {
         ownerEmail: ownerEmail.trim(),
         lastVisit: new Date().toISOString().split("T")[0],
         medicalAlerts: medicalAlerts.trim() ? [medicalAlerts.trim()] : [],
+        assignedVet: { id: assignedStaffId },
+        assignedStaffId,
       };
 
-      // Server-first: POST to server
-      const savedPet = await api.addPet(token, newPet);
-      // Save to local cache
-      await storage.addPet(savedPet);
+      // Server-first: POST to server via storage (adds clinicId)
+      await storage.addPet(newPet as Pet);
       navigation.goBack();
     } catch (error: any) {
       console.error("Error saving pet:", error);
@@ -88,7 +110,7 @@ export default function AddPetScreen() {
       <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
         {label} {required ? "*" : ""}
       </ThemedText>
-      <TextInput
+      <ThemedTextInput
         style={[
           styles.input,
           { backgroundColor: theme.backgroundDefault, color: theme.text },
@@ -139,11 +161,42 @@ export default function AddPetScreen() {
     </View>
   );
 
+  const renderStaffSelector = () => (
+    <View style={styles.inputGroup}>
+      <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
+        Assigned Staff *
+      </ThemedText>
+      <View style={styles.selectorContainer}>
+        {staffOptions.map((option) => (
+          <Pressable
+            key={option.id}
+            style={[
+              styles.selectorOption,
+              { backgroundColor: theme.backgroundDefault },
+              assignedStaffId === option.id && { backgroundColor: theme.primary },
+            ]}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setAssignedStaffId(option.id);
+            }}
+          >
+            <ThemedText
+              type="small"
+              style={{ color: assignedStaffId === option.id ? "#FFFFFF" : theme.text }}
+            >
+              {option.name}
+            </ThemedText>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+
   return (
     <KeyboardAwareScrollViewCompat
       style={{ flex: 1, backgroundColor: theme.backgroundRoot }}
       contentContainerStyle={{
-        paddingTop: headerHeight + Spacing.xl,
+        paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
         paddingBottom: insets.bottom + Spacing.xl,
         paddingHorizontal: Spacing.lg,
       }}
@@ -166,6 +219,7 @@ export default function AddPetScreen() {
         {renderInput("Owner Name", ownerName, setOwnerName, "Enter owner name", true)}
         {renderInput("Phone", ownerPhone, setOwnerPhone, "Enter phone number", false, "phone-pad")}
         {renderInput("Email", ownerEmail, setOwnerEmail, "Enter email", false, "email-address")}
+        {renderStaffSelector()}
       </View>
 
       <View style={styles.section}>

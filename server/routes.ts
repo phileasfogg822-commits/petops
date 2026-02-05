@@ -7,15 +7,19 @@ import {
   patients,
   inventoryItems,
   prescriptions,
+  appointments,
   bills,
+  archivedBills,
   vaccinations,
   dewormings,
   diagnoses,
   procedures,
   reminders,
+  archivedReminders,
   estimates,
+  archivedPatients,
 } from "../shared/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import authRoutes from "./auth/auth.routes";
 import { getTenantDb, releaseTenantDb } from "./tenantDb";
 
@@ -296,6 +300,70 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.post("/api/pets/:id/archive", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (req.body?.clinicId as string);
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb || db;
+
+      if (!database && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const [patient] = await database.select().from(patients).where(eq(patients.id, id));
+      if (!patient) return res.status(404).json({ error: "Patient not found" });
+
+      await database.insert(archivedPatients).values({ ...patient, status: "archived" });
+      await database.delete(patients).where(eq(patients.id, id));
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/api/archived-pets/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+    try {
+      if (!database) database = await getTenantDb(clinicId);
+      const list = await database.select().from(archivedPatients).where(eq(archivedPatients.clinicId, clinicId));
+      res.json(list);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) releaseTenantDb(clinicId);
+    }
+  });
+
+  app.post("/api/archived-pets/:id/restore", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (req.body?.clinicId as string);
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb || db;
+
+      if (!database && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const [archived] = await database.select().from(archivedPatients).where(eq(archivedPatients.id, id));
+      if (!archived) return res.status(404).json({ error: "Archived patient not found" });
+
+      await database.insert(patients).values({ ...archived, status: "active" });
+      await database.delete(archivedPatients).where(eq(archivedPatients.id, id));
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
   /**
    * ===============================
    * APPOINTMENTS
@@ -305,7 +373,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/appointments/:clinicId", async (req: Request, res: Response) => {
     const clinicId = String(req.params.clinicId);
     const existingTenantDb = (req as any).tenantDb;
-    let database = existingTenantDb;
+    let database = existingTenantDb || db;
 
     try {
       if (!database) {
@@ -331,9 +399,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/appointments", async (req: Request, res: Response) => {
     try {
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const clinicId = body.clinicId || (req as any).clinicId;
+      const patientId = body.patientId || body.petId;
+      if (!clinicId || !patientId) {
+        return res.status(400).json({ error: "Missing clinicId or patientId" });
+      }
+      let scheduledAt: Date | null = null;
+      if (body.scheduledAt) {
+        const parsed = new Date(body.scheduledAt);
+        scheduledAt = isNaN(parsed.getTime()) ? null : parsed;
+      }
       const inserted = await database
         .insert(appointments)
-        .values(req.body)
+        .values({
+          clinicId,
+          patientId,
+          scheduledAt,
+          type: body.type,
+          assignedStaff: body.assignedStaff,
+          notes: body.notes,
+          status: body.status || "scheduled",
+        })
         .returning();
 
       const appointment = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -341,6 +428,75 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.delete("/api/appointments/:id", async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (req.body?.clinicId as string);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
+    try {
+      if (!database && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      if (clinicId) {
+        await database.delete(appointments).where(and(eq(appointments.id, id), eq(appointments.clinicId, clinicId)));
+      } else {
+        await database.delete(appointments).where(eq(appointments.id, id));
+      }
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database && clinicId) {
+        releaseTenantDb(clinicId);
+      }
+    }
+  });
+
+  app.put("/api/appointments/:id", async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const body = req.body || {};
+    const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (body.clinicId as string);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
+    try {
+      if (!database && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const updates: any = {};
+      if (body.patientId || body.petId) updates.patientId = body.patientId || body.petId;
+      if (body.status) updates.status = body.status;
+      if (body.type) updates.type = body.type;
+      if (body.assignedStaff !== undefined) updates.assignedStaff = body.assignedStaff;
+      if (body.notes !== undefined) updates.notes = body.notes;
+      if (body.scheduledAt || (body.date && body.time)) {
+        const raw = body.scheduledAt || `${body.date}T${body.time}:00`;
+        const parsed = new Date(raw);
+        updates.scheduledAt = isNaN(parsed.getTime()) ? null : parsed;
+      }
+
+      if (clinicId) {
+        await database.update(appointments).set(updates).where(and(eq(appointments.id, id), eq(appointments.clinicId, clinicId)));
+      } else {
+        await database.update(appointments).set(updates).where(eq(appointments.id, id));
+      }
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database && clinicId) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
@@ -492,6 +648,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.post("/api/inventory/:id/decrement", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const body = req.body || {};
+      const clinicId = body.clinicId || (req as any).clinicId;
+      const quantity = Number(body.quantity || 0);
+
+      if (!clinicId) {
+        return res.status(400).json({ error: "Missing clinicId" });
+      }
+
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb;
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const updated = await database
+        .update(inventoryItems)
+        .set({
+          stockQty: sql`GREATEST(${inventoryItems.stockQty} - ${quantity}, 0)`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(inventoryItems.id, id), eq(inventoryItems.clinicId, clinicId)))
+        .returning();
+
+      const item = Array.isArray(updated) ? updated[0] : (updated as any)[0];
+      if (!item) {
+        return res.status(404).json({ error: "Inventory item not found" });
+      }
+      res.json(item);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
   /**
    * ===============================
    * PRESCRIPTIONS
@@ -525,9 +718,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/prescriptions", async (req: Request, res: Response) => {
     try {
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const clinicId = body.clinicId || (req as any).clinicId;
+      const patientId = body.patientId || body.petId;
+      const staffId = body.staffId || body.prescribedBy;
+      const meds = Array.isArray(body.medications) ? body.medications : [];
+      const firstMed = meds[0] || {};
+      const medicineName = body.medicineName || body.medicine || firstMed.name || "Prescription";
+      const dosage = body.dosage || firstMed.dosage || firstMed.strength || null;
+      const frequency = body.frequency || firstMed.frequency || null;
+      const duration = body.duration || (firstMed.durationDays ? `${firstMed.durationDays} days` : null);
+      if (!clinicId || !patientId || !staffId) {
+        return res.status(400).json({ error: "Missing clinicId, patientId, or staffId" });
+      }
+
       const inserted = await database
         .insert(prescriptions)
-        .values(req.body)
+        .values({
+          clinicId,
+          patientId,
+          medicineName,
+          dosage,
+          frequency,
+          duration,
+          staffId,
+          diagnosis: body.diagnosis || body.linkedDiagnosisId || null,
+          notes: body.notes || body.instructions || null,
+        })
         .returning();
 
       const prescription = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -535,6 +752,95 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.put("/api/prescriptions/:id", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const body = req.body || {};
+      const clinicId = body.clinicId || (req as any).clinicId;
+      const patientId = body.patientId || body.petId;
+      const staffId = body.staffId || body.prescribedBy;
+      const meds = Array.isArray(body.medications) ? body.medications : [];
+      const firstMed = meds[0] || {};
+      const medicineName = body.medicineName || body.medicine || firstMed.name || "Prescription";
+      const dosage = body.dosage || firstMed.dosage || firstMed.strength || null;
+      const frequency = body.frequency || firstMed.frequency || null;
+      const duration = body.duration || (firstMed.durationDays ? `${firstMed.durationDays} days` : null);
+
+      if (!clinicId) {
+        return res.status(400).json({ error: "Missing clinicId" });
+      }
+
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb;
+
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const updates: any = {
+        clinicId,
+        medicineName,
+        dosage,
+        frequency,
+        duration,
+        diagnosis: body.diagnosis || body.linkedDiagnosisId || null,
+        notes: body.notes || body.instructions || null,
+      };
+
+      if (patientId) updates.patientId = patientId;
+      if (staffId) updates.staffId = staffId;
+
+      const updated = await database
+        .update(prescriptions)
+        .set(updates)
+        .where(eq(prescriptions.id, id))
+        .returning();
+
+      const prescription = Array.isArray(updated) ? updated[0] : (updated as any)[0];
+      res.json(prescription || { success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      const clinicId = String(req.body?.clinicId || (req as any).clinicId || "");
+      const existingTenantDb = (req as any).tenantDb;
+      if (clinicId && !existingTenantDb) {
+        releaseTenantDb(clinicId);
+      }
+    }
+  });
+
+  app.delete("/api/prescriptions/:id", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const clinicId = String(req.query.clinicId || (req as any).clinicId || "");
+      if (!clinicId) {
+        return res.status(400).json({ error: "Missing clinicId" });
+      }
+
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb;
+
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      await database
+        .delete(prescriptions)
+        .where(eq(prescriptions.id, id));
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      const clinicId = String(req.query.clinicId || (req as any).clinicId || "");
+      const existingTenantDb = (req as any).tenantDb;
+      if (clinicId && !existingTenantDb) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
@@ -571,9 +877,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/bills", async (req: Request, res: Response) => {
     try {
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+
+      const body = req.body || {};
+      const resolvedClinicId = body.clinicId || (req as any).clinicId;
+      const resolvedPatientId =
+        body.patientId ||
+        body.petId ||
+        body.patient?.id ||
+        body.pet?.id ||
+        body.patient_id ||
+        body.pet_id ||
+        "unknown";
+      const toNumber = (value: any, fallback = 0) => {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : fallback;
+      };
+
+      const subtotal = toNumber(body.subtotal, toNumber(body.total, 0));
+      const discount = toNumber(body.discount, toNumber(body.discountAmount, 0));
+      const taxPercent = toNumber(body.taxPercent, 0);
+      const tax = toNumber(body.tax, Math.max(0, (subtotal - discount) * (taxPercent / 100)));
+      const total = toNumber(body.total, Math.max(0, subtotal - discount + tax));
+
+      const normalizedBill = {
+        clinicId: resolvedClinicId,
+        patientId: resolvedPatientId,
+        staffId: body.staffId || body.responsibleStaffId || body.responsible || body.staff,
+        subtotal,
+        discount,
+        tax,
+        total,
+        billable: body.billable ?? true,
+        pdfUrl: body.pdfUrl,
+        status: body.status,
+        paidAmount: body.paidAmount,
+        balanceAmount: body.balanceAmount,
+        ref: body.ref,
+        date: body.date,
+        notes: body.notes,
+        paymentMode: body.paymentMode,
+      };
+
       const inserted = await database
         .insert(bills)
-        .values(req.body)
+        .values(normalizedBill)
         .returning();
 
       const bill = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -588,14 +935,157 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+
+      const body = req.body || {};
+      const resolvedClinicId = body.clinicId || (req as any).clinicId;
+      const resolvedPatientId =
+        body.patientId ||
+        body.petId ||
+        body.patient?.id ||
+        body.pet?.id ||
+        body.patient_id ||
+        body.pet_id;
+      const toNumber = (value: any, fallback = 0) => {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : fallback;
+      };
+
+      const subtotal = toNumber(body.subtotal, undefined as any);
+      const discount = toNumber(body.discount, toNumber(body.discountAmount, undefined as any));
+      const taxPercent = toNumber(body.taxPercent, 0);
+      const tax = body.tax !== undefined
+        ? toNumber(body.tax, 0)
+        : (subtotal !== undefined && discount !== undefined
+          ? Math.max(0, (subtotal - discount) * (taxPercent / 100))
+          : undefined);
+      const total = toNumber(body.total, undefined as any);
+
+      const updates: any = {
+        clinicId: resolvedClinicId,
+        patientId: resolvedPatientId,
+        staffId: body.staffId || body.responsibleStaffId || body.responsible || body.staff,
+        subtotal,
+        discount,
+        tax,
+        total,
+        billable: body.billable,
+        pdfUrl: body.pdfUrl,
+        status: body.status,
+        paidAmount: body.paidAmount,
+        balanceAmount: body.balanceAmount,
+        ref: body.ref,
+        date: body.date,
+        notes: body.notes,
+        paymentMode: body.paymentMode,
+      };
+
+      Object.keys(updates).forEach((key) => updates[key] === undefined && delete updates[key]);
+
       const updated = await database
         .update(bills)
-        .set(req.body)
+        .set(updates)
         .where(eq(bills.id, id))
         .returning();
 
       const bill = Array.isArray(updated) ? updated[0] : (updated as any)[0];
       res.json(bill);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.post("/api/bills/:id/archive", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (req.body?.clinicId as string);
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb || db;
+
+      if (!database && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const [bill] = await database.select().from(bills).where(eq(bills.id, id));
+      if (!bill) return res.status(404).json({ error: "Bill not found" });
+
+      await database.insert(archivedBills).values({ ...bill, archivedAt: new Date() });
+      await database.delete(bills).where(eq(bills.id, id));
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.delete("/api/bills/:id", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (req.body?.clinicId as string);
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb;
+
+      if (!database && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const [bill] = await database.select().from(bills).where(eq(bills.id, id));
+      if (!bill) return res.status(404).json({ error: "Bill not found" });
+
+      await database.insert(archivedBills).values({ ...bill, archivedAt: new Date() });
+      await database.delete(bills).where(eq(bills.id, id));
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/api/archived-bills/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb;
+
+    try {
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
+        .select()
+        .from(archivedBills)
+        .where(eq(archivedBills.clinicId, clinicId));
+      res.json(list);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
+    }
+  });
+
+  app.post("/api/archived-bills/:id/restore", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (req.body?.clinicId as string);
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb;
+
+      if (!database && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const [archived] = await database.select().from(archivedBills).where(eq(archivedBills.id, id));
+      if (!archived) return res.status(404).json({ error: "Archived bill not found" });
+
+      await database.insert(bills).values({ ...archived });
+      await database.delete(archivedBills).where(eq(archivedBills.id, id));
+
+      res.json({ success: true });
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -635,9 +1125,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/vaccinations", async (req: Request, res: Response) => {
     try {
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const resolvedClinicId = body.clinicId || (req as any).clinicId;
+      const resolvedPatientId =
+        body.patientId ||
+        body.petId ||
+        body.patient?.id ||
+        body.pet?.id ||
+        body.patient_id ||
+        body.pet_id ||
+        "unknown";
+
+      const firstItem = Array.isArray(body.items) ? body.items[0] : undefined;
+      const vaccineName =
+        body.vaccineName ||
+        body.vaccine?.name ||
+        firstItem?.vaccineName ||
+        firstItem?.name ||
+        "Vaccine";
+
+      const toNumber = (value: any, fallback = 0) => {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : fallback;
+      };
+
+      const normalizedVaccination = {
+        clinicId: resolvedClinicId,
+        patientId: resolvedPatientId,
+        staffId: body.staffId || body.adminBy || body.administeredBy || body.staff,
+        vaccineId: body.vaccineId || firstItem?.vaccineId || firstItem?.id,
+        vaccineName,
+        category: body.category,
+        adminDate: body.adminDate || body.administeredDate || body.date,
+        batch: body.batch || body.batchNumber,
+        expiryDate: body.expiryDate,
+        injectionSite: body.injectionSite,
+        notes: body.notes,
+        nextDueDate: body.nextDueDate,
+        reminderEnabled: body.reminderEnabled,
+        reminderInterval: body.reminderInterval || body.interval,
+        billable: body.billable,
+        cost: toNumber(body.cost, toNumber(firstItem?.cost, 0)),
+        adminFee: toNumber(body.adminFee, 0),
+        items: Array.isArray(body.items) ? body.items : undefined,
+      };
+
       const inserted = await database
         .insert(vaccinations)
-        .values(req.body)
+        .values(normalizedVaccination)
         .returning();
 
       const vax = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -652,9 +1187,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const id = String(req.params.id);
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const resolvedClinicId = body.clinicId || (req as any).clinicId;
+      const resolvedPatientId =
+        body.patientId ||
+        body.petId ||
+        body.patient?.id ||
+        body.pet?.id ||
+        body.patient_id ||
+        body.pet_id;
+
+      const firstItem = Array.isArray(body.items) ? body.items[0] : undefined;
+      const vaccineName =
+        body.vaccineName ||
+        body.vaccine?.name ||
+        firstItem?.vaccineName ||
+        firstItem?.name;
+
+      const toNumber = (value: any, fallback = 0) => {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : fallback;
+      };
+
+      const updates: any = {
+        clinicId: resolvedClinicId,
+        patientId: resolvedPatientId,
+        staffId: body.staffId || body.adminBy || body.administeredBy || body.staff,
+        vaccineId: body.vaccineId || firstItem?.vaccineId || firstItem?.id,
+        vaccineName,
+        category: body.category,
+        adminDate: body.adminDate || body.administeredDate || body.date,
+        batch: body.batch || body.batchNumber,
+        expiryDate: body.expiryDate,
+        injectionSite: body.injectionSite,
+        notes: body.notes,
+        nextDueDate: body.nextDueDate,
+        reminderEnabled: body.reminderEnabled,
+        reminderInterval: body.reminderInterval || body.interval,
+        billable: body.billable,
+        cost: body.cost !== undefined ? toNumber(body.cost, 0) : undefined,
+        adminFee: body.adminFee !== undefined ? toNumber(body.adminFee, 0) : undefined,
+        items: Array.isArray(body.items) ? body.items : undefined,
+      };
+
+      Object.keys(updates).forEach((key) => updates[key] === undefined && delete updates[key]);
+
       const updated = await database
         .update(vaccinations)
-        .set(req.body)
+        .set(updates)
         .where(eq(vaccinations.id, id))
         .returning();
 
@@ -711,9 +1291,68 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/dewormings", async (req: Request, res: Response) => {
     try {
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const resolvedClinicId = body.clinicId || (req as any).clinicId;
+      const resolvedPatientId =
+        body.patientId ||
+        body.petId ||
+        body.patient?.id ||
+        body.pet?.id ||
+        body.patient_id ||
+        body.pet_id;
+
+      const firstItem = Array.isArray(body.items) ? body.items[0] : undefined;
+      const dewormingName =
+        body.dewormingName ||
+        body.deworming?.name ||
+        body.productName ||
+        firstItem?.productName ||
+        firstItem?.dewormingName ||
+        "Deworming";
+      const productName =
+        body.productName ||
+        body.dewormingName ||
+        body.deworming?.name ||
+        firstItem?.productName ||
+        firstItem?.dewormingName ||
+        dewormingName;
+
+      const toNumber = (value: any, fallback = 0) => {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : fallback;
+      };
+
+      const totalCost = Array.isArray(body.items)
+        ? body.items.reduce((sum: number, item: any) => {
+            const qty = Math.max(1, Number(item?.quantity || 1));
+            return sum + (toNumber(item?.cost, 0) * qty);
+          }, 0)
+        : undefined;
+
+      const normalizedDeworming = {
+        clinicId: resolvedClinicId,
+        patientId: resolvedPatientId,
+        staffId: body.staffId || body.adminBy || body.administeredBy || body.staff,
+        dewormingId: body.dewormingId || body.productId || firstItem?.productId || firstItem?.id,
+        productName,
+        dewormingName,
+        type: body.type,
+        adminDate: body.adminDate || body.administeredDate || body.date,
+        batch: body.batch || body.batchNumber,
+        expiryDate: body.expiryDate,
+        notes: body.notes,
+        nextDueDate: body.nextDueDate,
+        reminderEnabled: body.reminderEnabled,
+        reminderInterval: body.reminderInterval || body.interval,
+        billable: body.billable,
+        cost: toNumber(body.cost, toNumber(totalCost, toNumber(firstItem?.cost, 0))),
+        adminFee: toNumber(body.adminFee, 0),
+        items: Array.isArray(body.items) ? body.items : undefined,
+      };
+
       const inserted = await database
         .insert(dewormings)
-        .values(req.body)
+        .values(normalizedDeworming)
         .returning();
 
       const deworming = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -728,9 +1367,69 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const resolvedClinicId = body.clinicId || (req as any).clinicId;
+      const resolvedPatientId =
+        body.patientId ||
+        body.petId ||
+        body.patient?.id ||
+        body.pet?.id ||
+        body.patient_id ||
+        body.pet_id;
+
+      const firstItem = Array.isArray(body.items) ? body.items[0] : undefined;
+      const dewormingName =
+        body.dewormingName ||
+        body.deworming?.name ||
+        body.productName ||
+        firstItem?.productName ||
+        firstItem?.dewormingName;
+      const productName =
+        body.productName ||
+        body.dewormingName ||
+        body.deworming?.name ||
+        firstItem?.productName ||
+        firstItem?.dewormingName ||
+        dewormingName;
+
+      const toNumber = (value: any, fallback = 0) => {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : fallback;
+      };
+
+      const totalCost = Array.isArray(body.items)
+        ? body.items.reduce((sum: number, item: any) => {
+            const qty = Math.max(1, Number(item?.quantity || 1));
+            return sum + (toNumber(item?.cost, 0) * qty);
+          }, 0)
+        : undefined;
+
+      const updates: any = {
+        clinicId: resolvedClinicId,
+        patientId: resolvedPatientId,
+        staffId: body.staffId || body.adminBy || body.administeredBy || body.staff,
+        dewormingId: body.dewormingId || body.productId || firstItem?.productId || firstItem?.id,
+        productName,
+        dewormingName,
+        type: body.type,
+        adminDate: body.adminDate || body.administeredDate || body.date,
+        batch: body.batch || body.batchNumber,
+        expiryDate: body.expiryDate,
+        notes: body.notes,
+        nextDueDate: body.nextDueDate,
+        reminderEnabled: body.reminderEnabled,
+        reminderInterval: body.reminderInterval || body.interval,
+        billable: body.billable,
+        cost: body.cost !== undefined ? toNumber(body.cost, 0) : (totalCost !== undefined ? toNumber(totalCost, 0) : undefined),
+        adminFee: body.adminFee !== undefined ? toNumber(body.adminFee, 0) : undefined,
+        items: Array.isArray(body.items) ? body.items : undefined,
+      };
+
+      Object.keys(updates).forEach((key) => updates[key] === undefined && delete updates[key]);
+
       const updated = await database
         .update(dewormings)
-        .set(req.body)
+        .set(updates)
         .where(eq(dewormings.id, id))
         .returning();
 
@@ -773,7 +1472,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .select()
         .from(diagnoses)
         .where(eq(diagnoses.clinicId, clinicId));
-      res.json(list);
+
+      const normalized = list.map((d: any) => {
+        const date = d.date || (d.diagnosedAt ? new Date(d.diagnosedAt).toISOString().split('T')[0] : undefined);
+        const time = d.time || (d.diagnosedAt ? new Date(d.diagnosedAt).toISOString().split('T')[1]?.slice(0, 5) : undefined);
+        return {
+          ...d,
+          diagnosis: d.diagnosis || d.diagnosisName,
+          date,
+          time,
+        };
+      });
+
+      res.json(normalized);
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -787,9 +1498,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/diagnoses", async (req: Request, res: Response) => {
     try {
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const clinicId = body.clinicId || (req as any).clinicId;
+      const patientId = body.patientId || body.petId;
+      const diagnosisName = body.diagnosisName || body.diagnosis;
+      const diagnosisText = body.diagnosis || body.diagnosisName;
+      const dateText = body.date || body.diagnosisDate;
+      const timeText = body.time || body.diagnosisTime;
+      let diagnosedAt = body.diagnosedAt ? new Date(body.diagnosedAt) : undefined;
+      if (!diagnosedAt && dateText) {
+        const timePart = timeText ? `${timeText}:00` : '00:00:00';
+        diagnosedAt = new Date(`${dateText}T${timePart}`);
+      }
+      if (!clinicId || !patientId || !diagnosisName) {
+        return res.status(400).json({ error: "Missing clinicId, patientId, or diagnosisName" });
+      }
+
       const inserted = await database
         .insert(diagnoses)
-        .values(req.body)
+        .values({
+          clinicId,
+          patientId,
+          diagnosisName,
+          diagnosis: diagnosisText || null,
+          date: dateText || null,
+          time: timeText || null,
+          issueType: body.issueType || null,
+          diagnosedBy: body.diagnosedBy || null,
+          visitType: body.visitType || null,
+          reasonForVisit: body.reasonForVisit || null,
+          subjective: body.subjective || null,
+          objective: body.objective || null,
+          differentials: body.differentials || null,
+          diagnosticCertainty: body.diagnosticCertainty || null,
+          attachments: body.attachments || null,
+          notes: body.notes || null,
+          diagnosedAt,
+        })
         .returning();
 
       const diagnosis = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -804,9 +1549,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const id = String(req.params.id);
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const dateText = body.date || body.diagnosisDate;
+      const timeText = body.time || body.diagnosisTime;
+      let diagnosedAt = body.diagnosedAt ? new Date(body.diagnosedAt) : undefined;
+      if (!diagnosedAt && dateText) {
+        const timePart = timeText ? `${timeText}:00` : '00:00:00';
+        diagnosedAt = new Date(`${dateText}T${timePart}`);
+      }
+
+      const updates: any = {
+        clinicId: body.clinicId,
+        patientId: body.patientId || body.petId,
+        diagnosis: body.diagnosis || body.diagnosisName,
+        diagnosisName: body.diagnosisName || body.diagnosis,
+        date: dateText,
+        time: timeText,
+        issueType: body.issueType,
+        diagnosedBy: body.diagnosedBy,
+        visitType: body.visitType,
+        reasonForVisit: body.reasonForVisit,
+        subjective: body.subjective,
+        objective: body.objective,
+        differentials: body.differentials,
+        diagnosticCertainty: body.diagnosticCertainty,
+        attachments: body.attachments,
+        notes: body.notes,
+        diagnosedAt,
+      };
+
+      Object.keys(updates).forEach((key) => updates[key] === undefined && delete updates[key]);
+
       const updated = await database
         .update(diagnoses)
-        .set(req.body)
+        .set(updates)
         .where(eq(diagnoses.id, id))
         .returning();
 
@@ -862,10 +1638,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/procedures", async (req: Request, res: Response) => {
     try {
-      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const clinicId = body.clinicId || (req as any).clinicId;
+      const patientId = body.patientId || body.petId;
+      const procedureName = body.procedureName || body.name || body.procedure || "";
+      const notes = body.notes || body.description || body.clinicalNotes || body.followUpNotes || null;
+      const scheduledAt = body.scheduledAt || body.date || null;
+      const status = body.status || "scheduled";
+
+      if (!clinicId || !patientId || !procedureName) {
+        return res.status(400).json({ error: "Missing clinicId, patientId, or procedureName" });
+      }
+
+      const database = (req as any).tenantDb ? (req as any).tenantDb : await getTenantDb(clinicId);
       const inserted = await database
         .insert(procedures)
-        .values(req.body)
+        .values({
+          clinicId,
+          patientId,
+          procedureName,
+          notes,
+          scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+          status,
+        })
         .returning();
 
       const procedure = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -873,6 +1668,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
+    } finally {
+      const clinicId = String(req.body?.clinicId || (req as any).clinicId || "");
+      const existingTenantDb = (req as any).tenantDb;
+      if (clinicId && !existingTenantDb) {
+        releaseTenantDb(clinicId);
+      }
     }
   });
 
@@ -939,9 +1740,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/reminders", async (req: Request, res: Response) => {
     try {
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const normalized = {
+        ...body,
+        reminderDate: body.reminderDate ? new Date(body.reminderDate) : body.reminderDate,
+      };
       const inserted = await database
         .insert(reminders)
-        .values(req.body)
+        .values(normalized)
         .returning();
 
       const reminder = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -956,9 +1762,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const id = String(req.params.id);
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const body = req.body || {};
+      const normalized = {
+        ...body,
+        reminderDate: body.reminderDate ? new Date(body.reminderDate) : body.reminderDate,
+      };
       const updated = await database
         .update(reminders)
-        .set(req.body)
+        .set(normalized)
         .where(eq(reminders.id, id))
         .returning();
 
@@ -973,8 +1784,69 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.delete("/api/reminders/:id", async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      const database = (req as any).tenantDb ? (req as any).tenantDb : db;
+      const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (req.body?.clinicId as string);
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb || db;
+
+      if (!existingTenantDb && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const [reminder] = await database.select().from(reminders).where(eq(reminders.id, id));
+      if (!reminder) return res.status(404).json({ error: "Reminder not found" });
+
+      await database.insert(archivedReminders).values({ ...reminder, archivedAt: new Date() });
       await database.delete(reminders).where(eq(reminders.id, id));
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/api/archived-reminders/:clinicId", async (req: Request, res: Response) => {
+    const clinicId = String(req.params.clinicId);
+    const existingTenantDb = (req as any).tenantDb;
+    let database = existingTenantDb || db;
+
+    try {
+      if (!database) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const list = await database
+        .select()
+        .from(archivedReminders)
+        .where(eq(archivedReminders.clinicId, clinicId));
+      res.json(list);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    } finally {
+      if (!existingTenantDb && database) {
+        releaseTenantDb(clinicId);
+      }
+    }
+  });
+
+  app.post("/api/archived-reminders/:id/restore", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const clinicId = (req.query.clinicId as string) || (req as any).clinicId || (req.body?.clinicId as string);
+      const existingTenantDb = (req as any).tenantDb;
+      let database = existingTenantDb || db;
+
+      if (!existingTenantDb && clinicId) {
+        database = await getTenantDb(clinicId);
+      }
+
+      const [archived] = await database.select().from(archivedReminders).where(eq(archivedReminders.id, id));
+      if (!archived) return res.status(404).json({ error: "Archived reminder not found" });
+
+      await database.insert(reminders).values({ ...archived });
+      await database.delete(archivedReminders).where(eq(archivedReminders.id, id));
+
       res.json({ success: true });
     } catch (error) {
       console.error(error);

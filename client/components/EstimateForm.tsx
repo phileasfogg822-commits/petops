@@ -1,10 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { View, ScrollView, TextInput, Pressable, Alert, Modal, FlatList } from 'react-native';
+import { View, ScrollView, Pressable, Alert, Modal, FlatList } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { storage } from '@/lib/storage';
@@ -51,6 +52,7 @@ export function EstimateForm({
   const [notes, setNotes] = useState(initialData?.notes || '');
   const [payments, setPayments] = useState<PaymentEntry[]>(initialData?.payments || []);
   const [paidAmount, setPaidAmount] = useState(initialData?.paidAmount || 0);
+  const [paymentMode, setPaymentMode] = useState<Bill['paymentMode']>(initialData?.paymentMode || 'Cash');
 
   // Category-based item selection
   const [showAddItemModal, setShowAddItemModal] = useState(false);
@@ -233,6 +235,7 @@ export function EstimateForm({
       ref: ref || `${isEstimateMode ? 'EST' : 'INV'}-${Date.now()}`,
       date,
       status: isEstimateMode ? 'draft' : (status as any),
+      type: isEstimateMode ? 'estimate' : 'invoice',
       responsible,
       items,
       discountPercent,
@@ -249,6 +252,7 @@ export function EstimateForm({
       payload.paymentStatus = status as 'paid' | 'partially_paid' | 'due';
       payload.paidAmount = status === 'partially_paid' ? paidAmount : 0;
       payload.balanceAmount = computeTotals.balance;
+      payload.paymentMode = paymentMode || 'Cash';
       console.log('💾 Saving invoice with payment data:', {
         paymentStatus: payload.paymentStatus,
         paidAmount: payload.paidAmount,
@@ -308,7 +312,7 @@ export function EstimateForm({
             <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
               Date
             </ThemedText>
-            <TextInput
+            <ThemedTextInput
               value={date}
               onChangeText={setDate}
               placeholder="YYYY-MM-DD"
@@ -380,7 +384,7 @@ export function EstimateForm({
             </ThemedText>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <View style={{ flex: 1 }}>
-                <TextInput
+                <ThemedTextInput
                   value={it.description}
                   onChangeText={(t) => updateLine(it.id, { description: t })}
                   placeholder="Description"
@@ -409,7 +413,7 @@ export function EstimateForm({
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs, fontWeight: '600' }}>
                   Qty
                 </ThemedText>
-                <TextInput
+                <ThemedTextInput
                   value={String(it.quantity)}
                   onChangeText={(t) => updateLine(it.id, { quantity: Number(t) || 0 })}
                   placeholder="Qty"
@@ -429,7 +433,7 @@ export function EstimateForm({
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs, fontWeight: '600' }}>
                   Unit Price
                 </ThemedText>
-                <TextInput
+                <ThemedTextInput
                   value={String(it.unitPrice)}
                   onChangeText={(t) => updateLine(it.id, { unitPrice: Number(t) || 0 })}
                   placeholder="Unit price"
@@ -458,7 +462,7 @@ export function EstimateForm({
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
                   Discount %
                 </ThemedText>
-                <TextInput
+                <ThemedTextInput
                   value={String(it.discountPercent || 0)}
                   onChangeText={(t) => updateLine(it.id, { discountPercent: Number(t) || 0 })}
                   placeholder="0"
@@ -480,7 +484,7 @@ export function EstimateForm({
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
                   Discount Amount (Rs)
                 </ThemedText>
-                <TextInput
+                <ThemedTextInput
                   value={String(it.discountAmount || 0)}
                   onChangeText={(t) => updateLine(it.id, { discountAmount: Number(t) || 0 })}
                   placeholder="0"
@@ -594,7 +598,7 @@ export function EstimateForm({
           <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
             Discount %
           </ThemedText>
-          <TextInput
+          <ThemedTextInput
             value={String(discountPercent)}
             onChangeText={(t) => setDiscountPercent(Number(t) || 0)}
             keyboardType="numeric"
@@ -612,7 +616,7 @@ export function EstimateForm({
           <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs, marginTop: Spacing.lg }}>
             Tax %
           </ThemedText>
-          <TextInput
+          <ThemedTextInput
             value={String(taxPercent)}
             onChangeText={(t) => setTaxPercent(Number(t) || 0)}
             keyboardType="numeric"
@@ -633,7 +637,7 @@ export function EstimateForm({
           <ThemedText type="h4" style={{ marginBottom: Spacing.md }}>
             Notes
           </ThemedText>
-          <TextInput
+          <ThemedTextInput
             value={notes}
             onChangeText={setNotes}
             placeholder="Add any additional notes"
@@ -698,13 +702,46 @@ export function EstimateForm({
             </View>
           )}
 
+          {!isEstimateMode && (
+            <View style={{ marginTop: Spacing.md }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm, fontWeight: '600' }}>
+                Mode of Payment
+              </ThemedText>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
+                {(['Cash', 'Easypaisa', 'JazzCash', 'Bank Transfer', 'Card', 'Other'] as const).map((mode) => (
+                  <Pressable
+                    key={mode}
+                    onPress={() => setPaymentMode(mode)}
+                    style={{
+                      paddingVertical: Spacing.sm,
+                      paddingHorizontal: Spacing.md,
+                      borderRadius: BorderRadius.md,
+                      backgroundColor: paymentMode === mode ? theme.primary : theme.backgroundDefault,
+                    }}
+                  >
+                    <ThemedText
+                      type="small"
+                      style={{
+                        color: paymentMode === mode ? theme.buttonText : theme.text,
+                        fontWeight: '600',
+                        fontSize: 12,
+                      }}
+                    >
+                      {mode}
+                    </ThemedText>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          )}
+
           {/* Paid Amount - Only for Invoices when Partially Paid */}
           {!isEstimateMode && status === 'partially_paid' && (
             <View style={{ marginTop: Spacing.md }}>
               <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
                 Paid Amount (Rs)
               </ThemedText>
-              <TextInput
+              <ThemedTextInput
                 value={String(paidAmount)}
                 onChangeText={(t) => setPaidAmount(Number(t) || 0)}
                 placeholder="0"
@@ -757,6 +794,7 @@ export function EstimateForm({
               paymentStatus: !isEstimateMode ? (status as 'paid' | 'partially_paid' | 'issued') : undefined,
               paidAmount: !isEstimateMode && status === 'partially_paid' ? paidAmount : 0,
               balanceAmount: !isEstimateMode ? totals.balance : undefined,
+              paymentMode: !isEstimateMode ? paymentMode : undefined,
             } as any;
             console.log('💾 Save & Print - billData for HTML:', {
               paymentStatus: billData.paymentStatus,
@@ -822,7 +860,7 @@ export function EstimateForm({
               <ThemedText type="h4" style={{ marginBottom: Spacing.md }}>
                 Select {selectedCategory?.charAt(0).toUpperCase()}{selectedCategory?.slice(1)}
               </ThemedText>
-              <TextInput
+              <ThemedTextInput
                 value={searchQuery}
                 onChangeText={setSearchQuery}
                 placeholder={`Search ${selectedCategory}...`}

@@ -66,10 +66,8 @@ function prepareDirectories(timestamp) {
   }
 
   const dirs = [
-    path.join("static-build", timestamp, "_expo", "static", "js", "ios"),
-    path.join("static-build", timestamp, "_expo", "static", "js", "android"),
-    path.join("static-build", "ios"),
-    path.join("static-build", "android"),
+    path.join("static-build", timestamp, "_expo", "static", "js", "web"),
+    path.join("static-build", "web"),
   ];
 
   for (const dir of dirs) {
@@ -82,10 +80,9 @@ function prepareDirectories(timestamp) {
 function clearMetroCache() {
   console.log("Clearing Metro cache...");
 
-  const cacheDirs = [
-    ...fs.globSync(".metro-cache"),
-    ...fs.globSync("node_modules/.cache/metro"),
-  ];
+  const cacheDirs = [".metro-cache", "node_modules/.cache/metro"].filter((dir) =>
+    fs.existsSync(dir),
+  );
 
   for (const dir of cacheDirs) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -118,7 +115,12 @@ async function startMetro(expoPublicDomain) {
     ...process.env,
     EXPO_PUBLIC_DOMAIN: expoPublicDomain,
   };
-  metroProcess = spawn("npm", ["run", "expo:start:static:build"], {
+  const isWindows = process.platform === "win32";
+  const npmCommand = isWindows ? "cmd.exe" : "npm";
+  const npmArgs = isWindows
+    ? ["/c", "npm", "run", "expo:start:static:build"]
+    : ["run", "expo:start:static:build"];
+  metroProcess = spawn(npmCommand, npmArgs, {
     stdio: ["ignore", "pipe", "pipe"],
     detached: false,
     env,
@@ -246,10 +248,7 @@ async function downloadBundlesAndManifests(timestamp) {
 
   try {
     const results = await Promise.allSettled([
-      downloadBundle("ios", timestamp),
-      downloadBundle("android", timestamp),
-      downloadManifest("ios"),
-      downloadManifest("android"),
+      downloadBundle("web", timestamp),
     ]);
 
     const failures = results
@@ -258,25 +257,15 @@ async function downloadBundlesAndManifests(timestamp) {
 
     if (failures.length > 0) {
       const errorMessages = failures.map(({ result, index }) => {
-        const names = [
-          "iOS bundle",
-          "Android bundle",
-          "iOS manifest",
-          "Android manifest",
-        ];
+        const names = ["Web bundle"];
         return `  - ${names[index]}: ${result.reason?.message || result.reason}`;
       });
 
       exitWithError(`Download failed:\n${errorMessages.join("\n")}`);
     }
 
-    const iosManifest =
-      results[2].status === "fulfilled" ? results[2].value : null;
-    const androidManifest =
-      results[3].status === "fulfilled" ? results[3].value : null;
-
     console.log("All downloads completed successfully");
-    return { ios: iosManifest, android: androidManifest };
+    return { web: null };
   } catch (error) {
     exitWithError(`Unexpected download error: ${error.message}`);
   }
@@ -284,26 +273,14 @@ async function downloadBundlesAndManifests(timestamp) {
 
 function extractAssets(timestamp) {
   const bundles = {
-    ios: fs.readFileSync(
+    web: fs.readFileSync(
       path.join(
         "static-build",
         timestamp,
         "_expo",
         "static",
         "js",
-        "ios",
-        "bundle.js",
-      ),
-      "utf-8",
-    ),
-    android: fs.readFileSync(
-      path.join(
-        "static-build",
-        timestamp,
-        "_expo",
-        "static",
-        "js",
-        "android",
+        "web",
         "bundle.js",
       ),
       "utf-8",
@@ -345,8 +322,7 @@ function extractAssets(timestamp) {
     }
   };
 
-  extractFromBundle(bundles.ios, "ios");
-  extractFromBundle(bundles.android, "android");
+  extractFromBundle(bundles.web, "web");
 
   return Array.from(assetsMap.values());
 }
@@ -448,8 +424,7 @@ function updateBundleUrls(timestamp, baseUrl) {
     fs.writeFileSync(bundlePath, bundle);
   };
 
-  updateForPlatform("ios");
-  updateForPlatform("android");
+  updateForPlatform("web");
   console.log("Updated bundle URLs");
 }
 
@@ -490,8 +465,7 @@ function updateManifests(manifests, timestamp, baseUrl, assetsByHash) {
     );
   };
 
-  updateForPlatform("ios", manifests.ios);
-  updateForPlatform("android", manifests.android);
+  updateForPlatform("web", manifests.web);
   console.log("Manifests updated");
 }
 
@@ -542,8 +516,10 @@ async function main() {
     updateBundleUrls(timestamp, baseUrl);
   }
 
-  console.log("Updating manifests and creating landing page...");
-  updateManifests(manifests, timestamp, baseUrl, assetsByHash);
+  if (manifests && manifests.web) {
+    console.log("Updating manifests and creating landing page...");
+    updateManifests(manifests, timestamp, baseUrl, assetsByHash);
+  }
 
   console.log("Build complete! Deploy to:", baseUrl);
 

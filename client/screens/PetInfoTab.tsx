@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { View, TextInput, Pressable, Image, Alert, Platform, ScrollView } from 'react-native';
+import { View, Pressable, Image, Alert, Platform, ScrollView } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { useTheme } from '@/hooks/useTheme';
 import type { Pet } from '@/types';
@@ -126,7 +127,7 @@ export default function PetInfoTab({
         </View>
 
         {isEditing ? (
-          <TextInput
+          <ThemedTextInput
             value={value}
             onChangeText={(text) => setEditedPet && setEditedPet({ ...editedPet, [field]: text } as Pet)}
             keyboardType={keyboardType}
@@ -186,8 +187,8 @@ export default function PetInfoTab({
 
             {isEditing ? (
               <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
-                <TextInput value={editedPet.species} onChangeText={(t) => setEditedPet({ ...editedPet, species: t as any } as Pet)} placeholder="Species" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
-                <TextInput value={editedPet.breed} onChangeText={(t) => setEditedPet({ ...editedPet, breed: t } as Pet)} placeholder="Breed" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
+                <ThemedTextInput value={editedPet.species} onChangeText={(t) => setEditedPet({ ...editedPet, species: t as any } as Pet)} placeholder="Species" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
+                <ThemedTextInput value={editedPet.breed} onChangeText={(t) => setEditedPet({ ...editedPet, breed: t } as Pet)} placeholder="Breed" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
               </View>
             ) : (
               <ThemedText type="small" style={{ color: theme.textSecondary }}>{editedPet.species} • {editedPet.breed}</ThemedText>
@@ -196,7 +197,7 @@ export default function PetInfoTab({
             <View style={{ marginTop: Spacing.sm }}>
               <ThemedText type="small" style={{ color: theme.textSecondary }}>Date of Birth</ThemedText>
               {isEditing ? (
-                <TextInput value={editedPet.dob || ''} onChangeText={(t) => setEditedPet({ ...editedPet, dob: t } as Pet)} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
+                <ThemedTextInput value={editedPet.dob || ''} onChangeText={(t) => setEditedPet({ ...editedPet, dob: t } as Pet)} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
               ) : (
                 <ThemedText type="small" style={{ color: theme.textSecondary }}>{editedPet.dob || '—'}</ThemedText>
               )}
@@ -221,7 +222,7 @@ export default function PetInfoTab({
             </View>
             <View style={{ width: 110 }}>
               {isEditing ? (
-                <TextInput value={editedPet.weightUnit || 'kg'} onChangeText={(t) => setEditedPet({ ...editedPet, weightUnit: t as any } as Pet)} placeholder="kg" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
+                <ThemedTextInput value={editedPet.weightUnit || 'kg'} onChangeText={(t) => setEditedPet({ ...editedPet, weightUnit: t as any } as Pet)} placeholder="kg" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
               ) : (
                 <ThemedText type="small" style={{ color: theme.textSecondary }}>{editedPet.weight ? `${editedPet.weight} ${editedPet.weightUnit || 'kg'}` : '—'}</ThemedText>
               )}
@@ -243,14 +244,14 @@ export default function PetInfoTab({
         {/* Structured address - keep backward-compatible ownerAddress string, but prefer structured object */}
         {isEditing ? (
           <>
-            <TextInput value={editedPet.ownerAddressStructured?.street || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), street: t } } as Pet)} placeholder="Street" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.sm }} />
+            <ThemedTextInput value={editedPet.ownerAddressStructured?.street || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), street: t } } as Pet)} placeholder="Street" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.sm }} />
             <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
-              <TextInput value={editedPet.ownerAddressStructured?.city || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), city: t } } as Pet)} placeholder="City" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
-              <TextInput value={editedPet.ownerAddressStructured?.state || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), state: t } } as Pet)} placeholder="State" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, width: 120 }} />
+              <ThemedTextInput value={editedPet.ownerAddressStructured?.city || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), city: t } } as Pet)} placeholder="City" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
+              <ThemedTextInput value={editedPet.ownerAddressStructured?.state || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), state: t } } as Pet)} placeholder="State" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, width: 120 }} />
             </View>
             <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm }}>
-              <TextInput value={editedPet.ownerAddressStructured?.postalCode || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), postalCode: t } } as Pet)} placeholder="Postal code" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, width: 140 }} />
-              <TextInput value={editedPet.ownerAddressStructured?.country || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), country: t } } as Pet)} placeholder="Country" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
+              <ThemedTextInput value={editedPet.ownerAddressStructured?.postalCode || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), postalCode: t } } as Pet)} placeholder="Postal code" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, width: 140 }} />
+              <ThemedTextInput value={editedPet.ownerAddressStructured?.country || ''} onChangeText={(t) => setEditedPet({ ...editedPet, ownerAddressStructured: { ...(editedPet.ownerAddressStructured || {}), country: t } } as Pet)} placeholder="Country" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
             </View>
           </>
         ) : (
@@ -261,13 +262,52 @@ export default function PetInfoTab({
           <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Emergency Contact</ThemedText>
           {isEditing ? (
             <>
-              <TextInput value={editedPet.emergencyContact?.name || ''} onChangeText={(t) => setEditedPet({ ...editedPet, emergencyContact: { ...(editedPet.emergencyContact || {}), name: t } } as Pet)} placeholder="Name" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.sm }} />
-              <TextInput value={editedPet.emergencyContact?.phone || ''} onChangeText={(t) => setEditedPet({ ...editedPet, emergencyContact: { ...(editedPet.emergencyContact || {}), phone: t } } as Pet)} placeholder="Phone" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
+              <ThemedTextInput value={editedPet.emergencyContact?.name || ''} onChangeText={(t) => setEditedPet({ ...editedPet, emergencyContact: { ...(editedPet.emergencyContact || {}), name: t } } as Pet)} placeholder="Name" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.sm }} />
+              <ThemedTextInput value={editedPet.emergencyContact?.phone || ''} onChangeText={(t) => setEditedPet({ ...editedPet, emergencyContact: { ...(editedPet.emergencyContact || {}), phone: t } } as Pet)} placeholder="Phone" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
             </>
           ) : (
             <ThemedText type="small" style={{ color: theme.textSecondary }}>{editedPet.emergencyContact?.name || '—'} • {editedPet.emergencyContact?.phone || '—'}</ThemedText>
           )}
         </View>
+      </View>
+
+      <View style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
+        <ThemedText type="body" style={{ fontWeight: '600', marginBottom: Spacing.md }}>Archive</ThemedText>
+        <Pressable
+          onPress={async () => {
+            const isArchived = editedPet.status === 'archived';
+            Alert.alert(
+              isArchived ? 'Restore Patient' : 'Archive Patient',
+              isArchived ? 'Restore this patient to active status?' : 'Archive this patient? They will be hidden from active lists.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: isArchived ? 'Restore' : 'Archive',
+                  style: isArchived ? 'default' : 'destructive',
+                  onPress: async () => {
+                    try {
+                      if (isArchived) {
+                        await storage.restoreArchivedPet(editedPet.id);
+                        setEditedPet({ ...editedPet, status: 'active' } as Pet);
+                      } else {
+                        await storage.archivePet(editedPet.id);
+                        setEditedPet({ ...editedPet, status: 'archived' } as Pet);
+                      }
+                    } catch (error) {
+                      console.error('Archive/restore failed', error);
+                      Alert.alert('Error', 'Unable to update archive status. Please try again.');
+                    }
+                  },
+                },
+              ],
+            );
+          }}
+          style={{ padding: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: editedPet.status === 'archived' ? theme.backgroundSecondary : theme.dangerLight, alignItems: 'center' }}
+        >
+          <ThemedText type="body" style={{ color: editedPet.status === 'archived' ? theme.text : theme.danger, fontWeight: '600' }}>
+            {editedPet.status === 'archived' ? 'Restore Patient' : 'Archive Patient'}
+          </ThemedText>
+        </Pressable>
       </View>
 
       {/* ADMINISTRATIVE METADATA */}
@@ -279,14 +319,14 @@ export default function PetInfoTab({
 
           <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Registration Date</ThemedText>
           {isEditing ? (
-            <TextInput value={editedPet.registrationDate || ''} onChangeText={(t) => setEditedPet({ ...editedPet, registrationDate: t } as Pet)} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
+            <ThemedTextInput value={editedPet.registrationDate || ''} onChangeText={(t) => setEditedPet({ ...editedPet, registrationDate: t } as Pet)} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
           ) : (
             <ThemedText type="small" style={{ color: theme.textSecondary }}>{editedPet.registrationDate || '—'}</ThemedText>
           )}
 
           <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Assigned Clinic / Branch</ThemedText>
           {isEditing ? (
-            <TextInput value={editedPet.clinic || ''} onChangeText={(t) => setEditedPet({ ...editedPet, clinic: t } as Pet)} placeholder="Clinic / Branch" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
+            <ThemedTextInput value={editedPet.clinic || ''} onChangeText={(t) => setEditedPet({ ...editedPet, clinic: t } as Pet)} placeholder="Clinic / Branch" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
           ) : (
             <ThemedText type="small" style={{ color: theme.textSecondary }}>{editedPet.clinic || '—'}</ThemedText>
           )}
@@ -329,9 +369,9 @@ export default function PetInfoTab({
         {/* Allergies, Chronic Conditions, Behavioral Warnings */}
         {isEditing ? (
           <>
-            <TextInput value={(editedPet.allergies || []).join(', ')} onChangeText={(t) => setEditedPet({ ...editedPet, allergies: t.split(',').map(s => s.trim()).filter(Boolean) } as Pet)} placeholder="Allergies (comma separated)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.sm }} />
-            <TextInput value={(editedPet.chronicConditions || []).join(', ')} onChangeText={(t) => setEditedPet({ ...editedPet, chronicConditions: t.split(',').map(s => s.trim()).filter(Boolean) } as Pet)} placeholder="Chronic conditions" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.sm }} />
-            <TextInput value={(editedPet.behavioralWarnings || []).join(', ')} onChangeText={(t) => setEditedPet({ ...editedPet, behavioralWarnings: t.split(',').map(s => s.trim()).filter(Boolean) } as Pet)} placeholder="Behavioral warnings" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.md }} />
+            <ThemedTextInput value={(editedPet.allergies || []).join(', ')} onChangeText={(t) => setEditedPet({ ...editedPet, allergies: t.split(',').map(s => s.trim()).filter(Boolean) } as Pet)} placeholder="Allergies (comma separated)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.sm }} />
+            <ThemedTextInput value={(editedPet.chronicConditions || []).join(', ')} onChangeText={(t) => setEditedPet({ ...editedPet, chronicConditions: t.split(',').map(s => s.trim()).filter(Boolean) } as Pet)} placeholder="Chronic conditions" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.sm }} />
+            <ThemedTextInput value={(editedPet.behavioralWarnings || []).join(', ')} onChangeText={(t) => setEditedPet({ ...editedPet, behavioralWarnings: t.split(',').map(s => s.trim()).filter(Boolean) } as Pet)} placeholder="Behavioral warnings" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.md }} />
           </>
         ) : (
           <>

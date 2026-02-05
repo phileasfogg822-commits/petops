@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { View, TextInput, Modal, Alert, Pressable } from 'react-native';
+import { View, Modal, Alert, Pressable, ScrollView } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useHeaderHeight } from '@react-navigation/elements';
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { api } from '@/lib/api';
@@ -13,7 +16,10 @@ import { Feather } from '@expo/vector-icons';
 
 export default function StaffScreen() {
   const { theme } = useTheme();
-  const { authToken } = useAuth();
+  const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight();
+  const { authToken, doctor } = useAuth();
+  const clinicId = doctor?.clinicId || doctor?.id;
   const [staff, setStaff] = useState<Staff[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
@@ -32,7 +38,7 @@ export default function StaffScreen() {
     try {
       if (authToken) {
         // Load from postgres via API
-        const staffData = await api.getStaff(authToken);
+        const staffData = await api.getStaff(authToken, clinicId);
         setStaff(staffData as Staff[]);
         // Also save to local storage for offline access
         await storage.setStaff(staffData);
@@ -103,7 +109,18 @@ export default function StaffScreen() {
 
   return (
     <View style={{ flex:1, backgroundColor: theme.backgroundRoot }}>
-      <View style={{ padding: Spacing.lg, paddingTop: Spacing.xl * 8, paddingBottom: Spacing.lg, flexDirection:'row', justifyContent:'space-between', alignItems:'center', borderBottomWidth: 1, borderBottomColor: theme.border }}>
+      <View
+        style={{
+          padding: Spacing.lg,
+          paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
+          paddingBottom: Spacing.lg,
+          flexDirection:'row',
+          justifyContent:'space-between',
+          alignItems:'center',
+          borderBottomWidth: 1,
+          borderBottomColor: theme.border,
+        }}
+      >
         <ThemedText type="h2">Staff</ThemedText>
         <Button onPress={openNew}>Add Staff</Button>
       </View>
@@ -116,7 +133,13 @@ export default function StaffScreen() {
           <Button onPress={openNew} style={{ marginTop: Spacing.lg }}>Add Staff</Button>
         </View>
       ) : (
-        <View style={{ flex: 1, padding: Spacing.lg }}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{
+            padding: Spacing.lg,
+            paddingBottom: insets.bottom + Spacing.xl,
+          }}
+        >
           {staff.map(s=> (
             <View key={s.id} style={{ backgroundColor: theme.backgroundSecondary, padding: Spacing.md, borderRadius: BorderRadius.md, marginBottom: Spacing.sm, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <View>
@@ -129,17 +152,17 @@ export default function StaffScreen() {
               </View>
             </View>
           ))}
-        </View>
+        </ScrollView>
       )}
 
       <Modal visible={modalVisible} transparent animationType="slide" onRequestClose={()=>setModalVisible(false)}>
         <View style={{ flex:1, backgroundColor:'rgba(0,0,0,0.5)', justifyContent:'center', padding: Spacing.lg }}>
           <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.md }}>
             <ThemedText type="h3">{editing ? 'Edit Staff' : 'New Staff'}</ThemedText>
-            <TextInput placeholder="Full name" value={name} onChangeText={setName} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
-            <TextInput placeholder="Role (doctor, nurse, admin...)" value={role as string} onChangeText={(t)=>setRole(t as any)} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
-            <TextInput placeholder="Email" value={email} onChangeText={setEmail} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
-            <TextInput placeholder="Phone" value={phone} onChangeText={setPhone} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
+            <ThemedTextInput placeholder="Full name" value={name} onChangeText={setName} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+            <ThemedTextInput placeholder="Role (doctor, nurse, admin...)" value={role as string} onChangeText={(t)=>setRole(t as any)} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+            <ThemedTextInput placeholder="Email" value={email} onChangeText={setEmail} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+            <ThemedTextInput placeholder="Phone" value={phone} onChangeText={setPhone} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
 
             <View style={{ flexDirection:'row', marginTop: Spacing.md }}>
               <Button onPress={save} style={{ marginRight: Spacing.sm }}>{editing ? 'Save' : 'Add'}</Button>

@@ -204,6 +204,9 @@ export function formatPrescriptionForPrint(prescription: any, petName?: string, 
 
 // Helper function for diagnosis
 export function formatDiagnosisForPrint(diagnosis: any, petName?: string, petAge?: string, petType?: string, petOwner?: string): PrintData {
+  const reportDate = diagnosis.date
+    ? `${diagnosis.date}${diagnosis.time ? ` ${diagnosis.time}` : ''}`
+    : new Date().toISOString().split('T')[0];
   const subjectiveItems: { key: string; value: any }[] = [];
   if (diagnosis.subjective?.ownerReported) subjectiveItems.push({ key: 'Owner Report', value: diagnosis.subjective.ownerReported });
   if (diagnosis.subjective?.duration) subjectiveItems.push({ key: 'Duration', value: diagnosis.subjective.duration });
@@ -221,11 +224,13 @@ export function formatDiagnosisForPrint(diagnosis: any, petName?: string, petAge
     petAge,
     petType,
     petOwner,
-    date: diagnosis.date || new Date().toISOString().split('T')[0],
+    date: reportDate,
     sections: [
       {
         label: 'Primary Diagnosis',
         items: [
+          { key: 'Date', value: diagnosis.date || 'N/A' },
+          { key: 'Time', value: diagnosis.time || 'N/A' },
           { key: 'Condition', value: diagnosis.diagnosis || 'N/A' },
           { key: 'Issue Type', value: diagnosis.issueType || 'N/A' },
           { key: 'Diagnosed By', value: diagnosis.diagnosedBy || 'N/A' }

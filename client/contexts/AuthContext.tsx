@@ -1,8 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { api, APIError } from "@/lib/api";
-import { setCurrentClinicId, storage } from "@/lib/storage";
-import sync from "@/lib/sync";
+import { api } from "@/lib/api";
+import {
+  setCurrentClinicId,
+  setAuthToken,
+  setDoctorContext,
+  flushMissingClinicQueue,
+  storage,
+} from "@/lib/storage";
 
 interface Doctor {
   id: string;
@@ -41,7 +45,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [isBackendAvailable, setIsBackendAvailable] = useState(true);
   const [backendError, setBackendError] = useState<string | null>(null);
   const healthCheckIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
-  const dataSyncIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
+  const clinicIdRetryRef = React.useRef<NodeJS.Timeout | null>(null);
+  const clinicIdRetryAttemptsRef = React.useRef(0);
 
   // Health check - verify backend is available
   const checkBackendHealth = async () => {
@@ -53,7 +58,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       console.error("🔴 Backend health check failed:", error);
       setIsBackendAvailable(false);
       setBackendError(error instanceof Error ? error.message : "Backend unavailable");
-      
+
       // Force logout if backend becomes unavailable
       if (token && doctor) {
         await forceLogout();
@@ -65,7 +70,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const startHealthCheckInterval = () => {
     // Check immediately
     checkBackendHealth();
-    
+
     // Then check every 30 seconds
     healthCheckIntervalRef.current = setInterval(() => {
       checkBackendHealth();
@@ -80,28 +85,45 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
   };
 
-  // Sync clinic data from API every 30 minutes
-  const startDataSyncInterval = () => {
-    if (dataSyncIntervalRef.current) return; // Already running
-    
-    dataSyncIntervalRef.current = setInterval(async () => {
-      if (token && isBackendAvailable) {
-        try {
-          console.log('🔄 Auto-syncing clinic data (30-minute interval)...');
-          await api.syncClinicDataAfterLogin(token);
-        } catch (error) {
-          console.error('Error auto-syncing clinic data:', error);
-        }
-      }
-    }, 30 * 60 * 1000); // 30 minutes
+  const stopClinicIdRetry = () => {
+    if (clinicIdRetryRef.current) {
+      clearInterval(clinicIdRetryRef.current);
+      clinicIdRetryRef.current = null;
+    }
+    clinicIdRetryAttemptsRef.current = 0;
   };
 
-  // Stop data sync interval
-  const stopDataSyncInterval = () => {
-    if (dataSyncIntervalRef.current) {
-      clearInterval(dataSyncIntervalRef.current);
-      dataSyncIntervalRef.current = null;
-    }
+  const startClinicIdRetry = (authToken: string, doctorId: string) => {
+    if (clinicIdRetryRef.current) return;
+    clinicIdRetryAttemptsRef.current = 0;
+
+    clinicIdRetryRef.current = setInterval(async () => {
+      clinicIdRetryAttemptsRef.current += 1;
+      try {
+        const refreshed = await api.getDoctor(authToken, doctorId);
+        const clinicId = refreshed?.clinicId;
+        if (clinicId) {
+          setDoctor(refreshed);
+          setDoctorContext(refreshed);
+          setCurrentClinicId(clinicId);
+          await storage.setDoctor(refreshed);
+          await flushMissingClinicQueue();
+          console.info('✅ clinicId resolved after retry; queued writes sent.');
+          stopClinicIdRetry();
+        } else {
+          console.warn('⚠️ clinicId still missing; retrying...', {
+            attempts: clinicIdRetryAttemptsRef.current,
+          });
+        }
+      } catch (error) {
+        console.warn('⚠️ clinicId retry failed:', error);
+      }
+
+      if (clinicIdRetryAttemptsRef.current >= 10) {
+        console.warn('⚠️ clinicId retry limit reached; queued writes remain pending.');
+        stopClinicIdRetry();
+      }
+    }, 10000);
   };
 
   // Force logout when backend is unavailable
@@ -110,22 +132,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setToken(null);
     setDoctor(null);
     setIsBackendAvailable(false);
-    
-    try {
-      await Promise.all([
-        AsyncStorage.removeItem("authToken"),
-        AsyncStorage.removeItem("doctor"),
-      ]);
-    } catch (error) {
-      console.error("Error clearing storage:", error);
-    }
+    setAuthToken(null);
+    setDoctorContext(null);
+    setCurrentClinicId(null);
+    stopClinicIdRetry();
   };
 
   useEffect(() => {
     checkAuth();
     return () => {
       stopHealthCheckInterval();
-      stopDataSyncInterval();
+      stopClinicIdRetry();
     };
   }, []);
 
@@ -135,16 +152,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
       await api.healthCheck();
       setIsBackendAvailable(true);
       setBackendError(null);
-
-      // Then check local auth
-      const storedToken = await AsyncStorage.getItem("authToken");
-      const storedDoctor = await AsyncStorage.getItem("doctor");
-      
-      if (storedToken && storedDoctor) {
-        setToken(storedToken);
-        setDoctor(JSON.parse(storedDoctor));
-        startHealthCheckInterval();
-      }
     } catch (error) {
       console.error("❌ Backend unavailable or auth check failed:", error);
       setIsBackendAvailable(false);
@@ -164,34 +171,24 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setBackendError(null);
 
       // Set clinic context for storage isolation
-      // Clinic ID can be provided as doctor.clinicId or doctor.id (backend uses `id`)
-      const resolvedClinicId = doctorData.clinicId || doctorData.id;
+      const resolvedClinicId = doctorData.clinicId || null;
+      setCurrentClinicId(resolvedClinicId);
       if (resolvedClinicId) {
-        setCurrentClinicId(resolvedClinicId);
         console.log(`🏥 Switched to clinic: ${resolvedClinicId}`);
       } else {
-        console.warn('⚠️  Doctor object missing clinicId/id');
+        console.warn('⚠️  Doctor missing clinicId; writes will be queued and retried.');
+        startClinicIdRetry(authToken, doctorData.id);
       }
 
       setDoctor(doctorData);
       setToken(authToken);
-      await AsyncStorage.setItem("authToken", authToken);
-      await AsyncStorage.setItem("doctor", JSON.stringify(doctorData));
+      setAuthToken(authToken);
+      setDoctorContext(doctorData);
+      await storage.setDoctor(doctorData);
 
-      // Start background sync processor (queue + retries)
-      try {
-        sync.startSyncProcessor(authToken);
-      } catch (e) {
-        console.warn('Could not start sync processor:', e);
-      }
-
-      // 🔄 IMPORTANT: Fetch clinic data from API and cache it locally
-      // This ensures consistent data across all devices
-      await api.syncClinicDataAfterLogin(authToken);
-
-      // Start health checks and periodic data sync after successful login
+      // Start health checks after successful login
       startHealthCheckInterval();
-      startDataSyncInterval();
+      await flushMissingClinicQueue();
 
     } catch (error) {
       console.error("❌ Login failed - backend unavailable:", error);
@@ -203,54 +200,21 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const logout = async () => {
     console.log("🔴 Logout initiated");
-    
-    // STEP 1: Force sync any pending changes to server before logout
-    console.log("📤 Syncing pending changes to server...");
-    try {
-      const syncSuccess = await sync.forceSyncAll(token || undefined);
-      if (syncSuccess) {
-        console.log("✅ All changes synced to server");
-      } else {
-        console.warn("⚠️ Some changes may not have synced - check server");
-      }
-    } catch (error) {
-      console.warn("⚠️ Sync failed during logout:", error);
-    }
-    
     stopHealthCheckInterval();
-    stopDataSyncInterval();
-    
-    // stop background sync processor
-    try { sync.stopSyncProcessor(); } catch (_) {}
-    
-    // STEP 2: Clear all clinic-specific data from cache
-    const logoutClinicId = doctor?.clinicId || doctor?.id;
-    if (logoutClinicId) {
-      console.log(`🧹 Clearing cached data for clinic: ${logoutClinicId}`);
-      await storage.clearClinicData(logoutClinicId);
-    }
-    
-    // STEP 3: Clear auth tokens and user state
+    stopClinicIdRetry();
     setToken(null);
     setDoctor(null);
+    setAuthToken(null);
+    setDoctorContext(null);
     setCurrentClinicId(null);
-    
-    try {
-      await Promise.all([
-        AsyncStorage.removeItem("authToken"),
-        AsyncStorage.removeItem("doctor"),
-      ]);
-      console.log("✅ Logout complete - data synced and cache cleared");
-    } catch (error) {
-      console.error("❌ Error during logout:", error);
-    }
   };
 
   const updateDoctor = async (updates: Partial<Doctor>) => {
     if (doctor) {
       const updatedDoctor = { ...doctor, ...updates };
       setDoctor(updatedDoctor);
-      await AsyncStorage.setItem("doctor", JSON.stringify(updatedDoctor));
+      setDoctorContext(updatedDoctor);
+      await storage.setDoctor(updatedDoctor);
     }
   };
 

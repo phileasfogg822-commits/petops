@@ -1,8 +1,9 @@
 import React from 'react';
-import { View, ScrollView, Modal, Pressable, TextInput, Platform, Alert } from 'react-native';
+import { View, ScrollView, Modal, Pressable, Platform, Alert } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { useTheme } from '@/hooks/useTheme';
 import { ViewRecordModal } from '@/components/ViewRecordModal';
@@ -22,6 +23,8 @@ type Props = {
   editingDiagnosis: Diagnosis | null;
   diagnosisDate: string;
   setDiagnosisDate: (s: string) => void;
+  diagnosisTime: string;
+  setDiagnosisTime: (s: string) => void;
   diagnosisText: string;
   setDiagnosisText: (s: string) => void;
   issueType: 'Acute' | 'Chronic' | 'Follow-up';
@@ -52,6 +55,20 @@ type Props = {
   setObjectiveVitals: (s: string) => void;
   objectiveObservable: string;
   setObjectiveObservable: (s: string) => void;
+  vitalsHr: string;
+  setVitalsHr: (s: string) => void;
+  vitalsCrt: string;
+  setVitalsCrt: (s: string) => void;
+  vitalsTemp: string;
+  setVitalsTemp: (s: string) => void;
+  vitalsMm: string;
+  setVitalsMm: (s: string) => void;
+  vitalsWeight: string;
+  setVitalsWeight: (s: string) => void;
+  vitalsRr: string;
+  setVitalsRr: (s: string) => void;
+  vitalsRespiration: string;
+  setVitalsRespiration: (s: string) => void;
   differentials: string[];
   setDifferentials: (d: string[]) => void;
   diagnosticCertainty: 'low' | 'medium' | 'high' | string;
@@ -76,6 +93,8 @@ export default function PetDiagnosisTab(props: Props) {
     editingDiagnosis,
     diagnosisDate,
     setDiagnosisDate,
+    diagnosisTime,
+    setDiagnosisTime,
     diagnosisText,
     setDiagnosisText,
     issueType,
@@ -106,6 +125,20 @@ export default function PetDiagnosisTab(props: Props) {
     setObjectiveVitals,
     objectiveObservable,
     setObjectiveObservable,
+    vitalsHr,
+    setVitalsHr,
+    vitalsCrt,
+    setVitalsCrt,
+    vitalsTemp,
+    setVitalsTemp,
+    vitalsMm,
+    setVitalsMm,
+    vitalsWeight,
+    setVitalsWeight,
+    vitalsRr,
+    setVitalsRr,
+    vitalsRespiration,
+    setVitalsRespiration,
     differentials,
     setDifferentials,
     diagnosticCertainty,
@@ -150,7 +183,7 @@ export default function PetDiagnosisTab(props: Props) {
                   </View>
                 </View>
                 <ThemedText type="small" style={{ color: theme.textSecondary }}>
-                  {new Date(diagnosis.date).toLocaleDateString()} • Diagnosed by: {diagnosis.diagnosedBy}
+                  {diagnosis.date ? new Date(diagnosis.date).toLocaleDateString() : '—'}{diagnosis.time ? ` • ${diagnosis.time}` : ''} • Diagnosed by: {diagnosis.diagnosedBy}
                 </ThemedText>
               </View>
             </View>
@@ -203,7 +236,10 @@ export default function PetDiagnosisTab(props: Props) {
 
               <View style={{ marginBottom: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Diagnosis Date *</ThemedText>
-                <TextInput value={diagnosisDate} onChangeText={setDiagnosisDate} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ borderWidth: 1, borderColor: theme.border, backgroundColor: theme.backgroundDefault, color: theme.text, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
+                <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
+                  <ThemedTextInput value={diagnosisDate} onChangeText={setDiagnosisDate} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
+                  <ThemedTextInput value={diagnosisTime} onChangeText={setDiagnosisTime} placeholder="HH:MM" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'time' })} style={{ width: 110, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
+                </View>
               </View>
 
               {/* Visit Context */}
@@ -216,7 +252,7 @@ export default function PetDiagnosisTab(props: Props) {
                     </Pressable>
                   ))}
                 </View>
-                <TextInput value={reasonForVisit} onChangeText={setReasonForVisit} placeholder="Reason for visit / chief complaint" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginTop: Spacing.sm }} />
+                <ThemedTextInput value={reasonForVisit} onChangeText={setReasonForVisit} placeholder="Reason for visit / chief complaint" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, marginTop: Spacing.sm }} />
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
@@ -244,31 +280,64 @@ export default function PetDiagnosisTab(props: Props) {
 
               {/* Subjective Findings */}
               <View style={{ marginBottom: Spacing.md }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Subjective (Owner-reported)</ThemedText>
-                <TextInput value={subjectiveOwnerReported} onChangeText={setSubjectiveOwnerReported} placeholder="Owner reported symptoms" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, minHeight: 60 }} />
+                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>History</ThemedText>
+                <ThemedTextInput value={subjectiveOwnerReported} onChangeText={setSubjectiveOwnerReported} placeholder="Owner reported symptoms" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, minHeight: 60 }} />
                 <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm }}>
-                  <TextInput value={subjectiveDuration} onChangeText={setSubjectiveDuration} placeholder="Duration" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
-                  <TextInput value={subjectiveBehavior} onChangeText={setSubjectiveBehavior} placeholder="Behavioral changes" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} />
+                  <ThemedTextInput value={subjectiveDuration} onChangeText={setSubjectiveDuration} placeholder="Duration" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, flex: 1 }} />
+                  <ThemedTextInput value={subjectiveBehavior} onChangeText={setSubjectiveBehavior} placeholder="Behavioral changes" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, flex: 1 }} />
                 </View>
-                <TextInput value={subjectiveAppetite} onChangeText={setSubjectiveAppetite} placeholder="Appetite / activity notes" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginTop: Spacing.sm }} />
+                <ThemedTextInput value={subjectiveAppetite} onChangeText={setSubjectiveAppetite} placeholder="Appetite / activity notes" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, marginTop: Spacing.sm }} />
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Diagnosis *</ThemedText>
-                <TextInput value={diagnosisText} onChangeText={setDiagnosisText} placeholder="Enter diagnosis" placeholderTextColor={theme.textSecondary} multiline style={{ height: 100, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.backgroundDefault, color: theme.text, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
+                <ThemedTextInput value={diagnosisText} onChangeText={setDiagnosisText} placeholder="Enter diagnosis" placeholderTextColor={theme.textSecondary} multiline style={{ height: 100, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Notes (optional)</ThemedText>
-                <TextInput value={diagnosisNotes} onChangeText={setDiagnosisNotes} placeholder="Additional notes" placeholderTextColor={theme.textSecondary} multiline style={{ height: 80, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.backgroundDefault, color: theme.text, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
+                <ThemedTextInput value={diagnosisNotes} onChangeText={setDiagnosisNotes} placeholder="Additional notes" placeholderTextColor={theme.textSecondary} multiline style={{ height: 80, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
               </View>
 
               {/* Objective Findings */}
               <View style={{ marginBottom: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Objective (Exam & Vitals)</ThemedText>
-                <TextInput value={objectiveExamNotes} onChangeText={setObjectiveExamNotes} placeholder="Physical exam notes" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, minHeight: 60 }} />
-                <TextInput value={objectiveVitals} onChangeText={setObjectiveVitals} placeholder="Vitals / observations" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginTop: Spacing.sm }} />
-                <TextInput value={objectiveObservable} onChangeText={setObjectiveObservable} placeholder="Observable clinical signs" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginTop: Spacing.sm }} />
+                <ThemedTextInput value={objectiveExamNotes} onChangeText={setObjectiveExamNotes} placeholder="Physical exam notes" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, minHeight: 60 }} />
+                <View style={{ marginTop: Spacing.sm, padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm }}>Vitals / Observations</ThemedText>
+                  <View style={{ gap: Spacing.sm }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>HR</ThemedText>
+                      <ThemedTextInput value={vitalsHr} onChangeText={setVitalsHr} placeholder="HR" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>CRT</ThemedText>
+                      <ThemedTextInput value={vitalsCrt} onChangeText={setVitalsCrt} placeholder="CRT" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>Temp</ThemedText>
+                      <ThemedTextInput value={vitalsTemp} onChangeText={setVitalsTemp} placeholder="Temp" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>MM</ThemedText>
+                      <ThemedTextInput value={vitalsMm} onChangeText={setVitalsMm} placeholder="MM" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>Weight</ThemedText>
+                      <ThemedTextInput value={vitalsWeight} onChangeText={setVitalsWeight} placeholder="Weight" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>RR</ThemedText>
+                      <ThemedTextInput value={vitalsRr} onChangeText={setVitalsRr} placeholder="RR" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>Respiration</ThemedText>
+                      <ThemedTextInput value={vitalsRespiration} onChangeText={setVitalsRespiration} placeholder="Respiration" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
+                    </View>
+                  </View>
+                </View>
+                <ThemedTextInput value={objectiveVitals} onChangeText={setObjectiveVitals} placeholder="Additional vitals notes (optional)" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, marginTop: Spacing.sm, minHeight: 60 }} />
+                <ThemedTextInput value={objectiveObservable} onChangeText={setObjectiveObservable} placeholder="Observable clinical signs" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, marginTop: Spacing.sm }} />
               </View>
 
               {/* Differential diagnoses */}
@@ -283,7 +352,7 @@ export default function PetDiagnosisTab(props: Props) {
                   </View>
                 ))}
                 <View style={{ flexDirection: 'row', marginTop: Spacing.sm }}>
-                  <TextInput placeholder="Add differential" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, flex: 1 }} onSubmitEditing={(e) => { const text = (e.nativeEvent.text || '').trim(); if (text) setDifferentials([...differentials, text]); }} />
+                  <ThemedTextInput placeholder="Add differential" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, flex: 1 }} onSubmitEditing={(e) => { const text = (e.nativeEvent.text || '').trim(); if (text) setDifferentials([...differentials, text]); }} />
                 </View>
               </View>
 
@@ -337,6 +406,7 @@ export default function PetDiagnosisTab(props: Props) {
         doctorName={viewDiagnosis?.diagnosedBy || diagnosedBy || staffList[0] || 'Veterinarian'}
         editableFields={[
           { label: 'Diagnosis Date', key: 'date', type: 'date' },
+          { label: 'Diagnosis Time', key: 'time', type: 'time' },
           { label: 'Diagnosis', key: 'diagnosis', type: 'textarea' },
           { label: 'Issue Type', key: 'issueType' },
           { label: 'Diagnosed By', key: 'diagnosedBy' },

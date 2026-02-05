@@ -423,6 +423,8 @@ export function createDiagnosisContent(diagnosis: any): string {
     <div class="content-section">
       <div class="content-section-title">Diagnosis Information</div>
       <div class="content-section-body">
+        <strong>Date:</strong> ${diagnosis.date || '—'}<br/>
+        <strong>Time:</strong> ${diagnosis.time || '—'}<br/>
         <strong>Diagnosis:</strong> ${diagnosis.diagnosis || '—'}<br/>
         <strong>Issue Type:</strong> ${diagnosis.issueType || '—'}<br/>
         <strong>Diagnosed By:</strong> ${diagnosis.diagnosedBy || '—'}<br/>

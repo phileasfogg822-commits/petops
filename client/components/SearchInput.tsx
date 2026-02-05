@@ -1,9 +1,10 @@
 import React from "react";
-import { View, TextInput, StyleSheet } from "react-native";
+import { View, StyleSheet } from "react-native";
 import { Feather } from "@expo/vector-icons";
 
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
+import { ThemedTextInput } from "@/components/ThemedTextInput";
 
 interface SearchInputProps {
   value: string;
@@ -21,7 +22,7 @@ export function SearchInput({
   return (
     <View style={[styles.container, { backgroundColor: theme.backgroundDefault }]}>
       <Feather name="search" size={18} color={theme.textSecondary} />
-      <TextInput
+      <ThemedTextInput
         style={[styles.input, { color: theme.text }]}
         value={value}
         onChangeText={onChangeText}

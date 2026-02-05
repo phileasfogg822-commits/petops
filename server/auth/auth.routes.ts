@@ -63,10 +63,11 @@ router.post("/login", async (req: Request, res: Response) => {
         }
 
         const { password: _, ...clinicData } = clinic;
+        const doctorPayload = { ...clinicData, clinicId: clinic.id };
 
             res.json({
               success: true,
-              doctor: clinicData,
+              doctor: doctorPayload,
               token: `session_${clinic.id}_${Date.now()}`,
             });
             return;

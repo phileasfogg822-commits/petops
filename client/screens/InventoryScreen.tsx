@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { View, ScrollView, TextInput, Pressable, Modal, Alert, Platform } from 'react-native';
+import { View, ScrollView, Pressable, Modal, Alert, Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useHeaderHeight } from '@react-navigation/elements';
 import { ThemedText } from '@/components/ThemedText';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { Button } from '@/components/Button';
@@ -10,6 +13,8 @@ import sync from '@/lib/sync';
 import type { InventoryItem } from '@/types';
 
 export default function InventoryScreen() {
+  const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight();
   const { theme } = useTheme();
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [showModal, setShowModal] = useState(false);
@@ -194,7 +199,13 @@ export default function InventoryScreen() {
   };
 
   return (
-    <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
+    <ScrollView
+      contentContainerStyle={{
+        padding: Spacing.lg,
+        paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
+        paddingBottom: insets.bottom + Spacing.xl,
+      }}
+    >
       <ThemedText type="h2">Inventory</ThemedText>
       <View style={{ marginTop: Spacing.md }}>
         {/* Medicines Section - Table Row */}
@@ -338,10 +349,10 @@ export default function InventoryScreen() {
         <View style={{ flex:1, backgroundColor:'rgba(0,0,0,0.5)', justifyContent:'center', padding: Spacing.lg }}>
           <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.md }}>
             <ThemedText type="h3">{editing ? 'Edit Item' : 'New Inventory Item'}</ThemedText>
-            <TextInput placeholder="Name" value={name} onChangeText={setName} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
-            <TextInput placeholder="Type (medicine|supply|service)" value={type} onChangeText={setType} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
-            <TextInput placeholder="Stock" value={stock} onChangeText={setStock} keyboardType='numeric' placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
-            <TextInput placeholder="Price" value={price} onChangeText={setPrice} keyboardType='numeric' placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+            <ThemedTextInput placeholder="Name" value={name} onChangeText={setName} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+            <ThemedTextInput placeholder="Type (medicine|supply|service)" value={type} onChangeText={setType} placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+            <ThemedTextInput placeholder="Stock" value={stock} onChangeText={setStock} keyboardType='numeric' placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+            <ThemedTextInput placeholder="Price" value={price} onChangeText={setPrice} keyboardType='numeric' placeholderTextColor={theme.textSecondary} style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
 
             <View style={{ flexDirection:'row', marginTop: Spacing.md }}>
               <Button onPress={save} style={{ marginRight: Spacing.sm }}>{editing ? 'Save' : 'Add'}</Button>
@@ -355,7 +366,7 @@ export default function InventoryScreen() {
           <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.md, maxHeight: '80%' }}>
             <ThemedText type="h3">Bulk upload — {bulkMode === 'medicine' ? 'Medicines' : bulkMode === 'vaccine' ? 'Vaccines' : bulkMode === 'procedure' ? 'Procedures' : bulkMode === 'deworming' ? 'Deworming Items' : 'Items'}</ThemedText>
             <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Paste CSV here. First row should be headers (name, price, stock, expiry, manufacturer, category, id optional).</ThemedText>
-            <TextInput value={csvText} onChangeText={setCsvText} placeholder="name,price,stock,expiry,manufacturer" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth:1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, minHeight: 140, color: theme.text }} />
+            <ThemedTextInput value={csvText} onChangeText={setCsvText} placeholder="name,price,stock,expiry,manufacturer" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth:1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, minHeight: 140 }} />
 
             <View style={{ flexDirection:'row', marginTop: Spacing.md }}>
               <Button onPress={handleParseCsv} style={{ marginRight: Spacing.sm }}>Preview</Button>

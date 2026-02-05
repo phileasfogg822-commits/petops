@@ -24,7 +24,8 @@ export default function PatientsScreen() {
   const headerHeight = useHeaderHeight();
   const tabBarHeight = useBottomTabBarHeight();
   const { theme } = useTheme();
-  const { authToken } = useAuth();
+  const { authToken, doctor } = useAuth();
+  const clinicId = doctor?.clinicId || doctor?.id;
   const navigation = useNavigation<any>();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -39,10 +40,8 @@ export default function PatientsScreen() {
       let petData: Pet[] = [];
 
       if (authToken) {
-        // Load from postgres via API
-        petData = await api.getPets(authToken);
-        // Save to local storage for offline access
-        await storage.setPets(petData);
+        // Load normalized pets via storage (API-backed)
+        petData = await storage.getPets();
       } else {
         // Fallback to local storage if no auth token
         petData = await storage.getPets();
@@ -217,7 +216,7 @@ export default function PatientsScreen() {
       <FlatList
         style={{ flex: 1 }}
         contentContainerStyle={{
-          paddingTop: headerHeight + Spacing.xl,
+          paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
           paddingBottom: tabBarHeight + Spacing.xl,
           paddingHorizontal: Spacing.lg,
           flexGrow: 1,

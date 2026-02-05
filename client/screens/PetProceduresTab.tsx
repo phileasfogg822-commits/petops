@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { View, ScrollView, Modal, Pressable, TextInput, Platform, Alert } from 'react-native';
+import { View, ScrollView, Modal, Pressable, Platform, Alert } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { useTheme } from '@/hooks/useTheme';
 import { storage } from '@/lib/storage';
@@ -17,6 +18,12 @@ type Props = {
 
 export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Props) {
   const { theme } = useTheme();
+
+  const formatProcedureDate = (value?: string) => {
+    if (!value) return '—';
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? '—' : parsed.toLocaleDateString();
+  };
 
   const [procedures, setProcedures] = useState<Procedure[]>([]);
   const [staffList, setStaffList] = useState<string[]>([]);
@@ -191,7 +198,7 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
                   ) : null}
                 </View>
                 <ThemedText type="small" style={{ color: theme.textSecondary }}>
-                  {new Date(p.date).toLocaleDateString()} • Performed by: {p.performedBy || '—'}
+                  {formatProcedureDate(p.date)} • Performed by: {p.performedBy || '—'}
                 </ThemedText>
               </View>
             </View>
@@ -232,7 +239,7 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
 
               <View style={{ marginBottom: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Procedure Date *</ThemedText>
-                <TextInput value={date} onChangeText={setDate} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ borderWidth: 1, borderColor: theme.border, backgroundColor: theme.backgroundDefault, color: theme.text, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
+                <ThemedTextInput value={date} onChangeText={setDate} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ borderWidth: 1, borderColor: theme.border, backgroundColor: theme.backgroundDefault, color: theme.text, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
@@ -249,7 +256,7 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
 
               <View style={{ marginBottom: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Category</ThemedText>
-                <TextInput value={category} onChangeText={setCategory} placeholder="Procedure category (e.g., exam, surgery)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
+                <ThemedTextInput value={category} onChangeText={setCategory} placeholder="Procedure category (e.g., exam, surgery)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }} />
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
@@ -322,17 +329,17 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
 
               <View style={{ marginBottom: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Description / Notes</ThemedText>
-                <TextInput value={description} onChangeText={setDescription} placeholder="Short description" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, minHeight: 80 }} />
+                <ThemedTextInput value={description} onChangeText={setDescription} placeholder="Short description" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, minHeight: 80 }} />
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Follow-up Notes</ThemedText>
-                <TextInput value={followUpNotes} onChangeText={setFollowUpNotes} placeholder="Follow-up / aftercare" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, minHeight: 60 }} />
+                <ThemedTextInput value={followUpNotes} onChangeText={setFollowUpNotes} placeholder="Follow-up / aftercare" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, minHeight: 60 }} />
               </View>
 
               <View style={{ marginBottom: Spacing.lg }}>
                 <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Clinical Notes</ThemedText>
-                <TextInput value={clinicalNotes} onChangeText={setClinicalNotes} placeholder="Observations, complications, special considerations" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, minHeight: 80 }} />
+                <ThemedTextInput value={clinicalNotes} onChangeText={setClinicalNotes} placeholder="Observations, complications, special considerations" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, minHeight: 80 }} />
               </View>
 
               <View style={{ flexDirection: 'row', gap: Spacing.md }}>
@@ -397,7 +404,7 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
                   >
                     <ThemedText type="body">{inv.name}</ThemedText>
                     <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>
-                      Stock: {inv.stock || 0} • ${inv.price?.toFixed(2) || '0.00'}
+                      Stock: {inv.stock ?? inv.stockQty ?? 0} • ${Number(inv.price || 0).toFixed(2)}
                     </ThemedText>
                   </Pressable>
                 ))}

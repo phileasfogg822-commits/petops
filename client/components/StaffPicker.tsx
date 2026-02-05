@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { View, Modal, Pressable, FlatList, TextInput } from 'react-native';
+import { View, Modal, Pressable, FlatList } from 'react-native';
 import { ThemedText } from '@/components/ThemedText';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { getApiUrl } from '@/lib/query-client';
 import type { Staff } from '@/types';
 import { Feather } from '@expo/vector-icons';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 
 type Props = {
   value?: string;
@@ -103,12 +104,12 @@ export default function StaffPicker({ value, onChange, placeholder }: Props) {
             {useManualInput ? (
               <View style={{ marginTop: Spacing.md }}>
                 <ThemedText type="small" style={{ marginBottom: Spacing.sm, color: theme.textSecondary }}>Enter staff name manually:</ThemedText>
-                <TextInput 
+                <ThemedTextInput 
                   placeholder="e.g., Dr. Name or Nurse Name" 
                   value={manualValue} 
                   onChangeText={setManualValue} 
                   placeholderTextColor={theme.textSecondary} 
-                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, marginBottom: Spacing.md }}
+                  style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, marginBottom: Spacing.md }}
                   autoFocus
                 />
                 <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
@@ -122,12 +123,12 @@ export default function StaffPicker({ value, onChange, placeholder }: Props) {
               </View>
             ) : (
               <>
-                <TextInput 
+                <ThemedTextInput 
                   placeholder="Search" 
                   value={query} 
                   onChangeText={setQuery} 
                   placeholderTextColor={theme.textSecondary} 
-                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm, color: theme.text }}
+                  style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
                   editable={!loading}
                 />
 

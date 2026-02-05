@@ -5,7 +5,6 @@ import {
   Modal,
   ScrollView,
   Alert,
-  TextInput,
   Platform,
 } from 'react-native';
 import { ThemedText } from '@/components/ThemedText';
@@ -13,6 +12,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { Feather } from '@expo/vector-icons';
 import { Button } from '@/components/Button';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { formatPrescriptionForPrint, generateProfessionalPrint } from '@/lib/printUtils';
@@ -337,7 +337,7 @@ export default function PetRxTab({ petId }: Props) {
               </View>
 
               <ThemedText type="small" style={{ color: theme.textSecondary }}>Date</ThemedText>
-              <TextInput value={prescriptionDate} onChangeText={setPrescriptionDate} placeholder="YYYY-MM-DD" style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
+              <ThemedTextInput value={prescriptionDate} onChangeText={setPrescriptionDate} placeholder="YYYY-MM-DD" style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
 
               <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Prescribed by</ThemedText>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
@@ -350,7 +350,7 @@ export default function PetRxTab({ petId }: Props) {
                   </Pressable>
                 ))}
               </ScrollView>
-              <TextInput value={prescribedBy} onChangeText={setPrescribedBy} placeholder="Or type name" style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text }} />
+              <ThemedTextInput value={prescribedBy} onChangeText={setPrescribedBy} placeholder="Or type name" style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md }} />
               {prescribedBy ? <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 4 }}>Selected: {prescribedBy}</ThemedText> : null}
 
               <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Linked diagnosis (optional)</ThemedText>
@@ -368,34 +368,36 @@ export default function PetRxTab({ petId }: Props) {
               <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Medications</ThemedText>
               {medications.map((m) => (
                 <View key={m.id} style={{ backgroundColor: theme.backgroundDefault, padding: Spacing.sm, borderRadius: BorderRadius.md, marginTop: Spacing.xs }}>
-                  <TextInput value={m.name} onChangeText={(t) => updateMedication(m.id!, { name: t })} placeholder="Medicine name" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text }} />
+                  <ThemedTextInput value={m.name} onChangeText={(t) => updateMedication(m.id!, { name: t })} placeholder="Medicine name" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md }} />
                   <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm }}>
-                    <TextInput value={m.form || ''} onChangeText={(t) => updateMedication(m.id!, { form: t as any as import('@/types').Medication['form'] })} placeholder="Form (tablet, syrup)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, flex: 1 }} />
-                    <TextInput value={m.strength || ''} onChangeText={(t) => updateMedication(m.id!, { strength: t })} placeholder="Strength" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, width: 120 }} />
+                    <ThemedTextInput value={m.form || ''} onChangeText={(t) => updateMedication(m.id!, { form: t as any as import('@/types').Medication['form'] })} placeholder="Form (tablet, syrup)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, flex: 1 }} />
+                    <ThemedTextInput value={m.strength || ''} onChangeText={(t) => updateMedication(m.id!, { strength: t })} placeholder="Strength" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, width: 120 }} />
                   </View>
                   <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm }}>
-                    <TextInput value={m.dosage || ''} onChangeText={(t) => updateMedication(m.id!, { dosage: t })} placeholder="Dosage" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, flex: 1 }} />
-                    <TextInput value={m.frequency || ''} onChangeText={(t) => updateMedication(m.id!, { frequency: t })} placeholder="Frequency" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, width: 140 }} />
+                    <ThemedTextInput value={m.dosage || ''} onChangeText={(t) => updateMedication(m.id!, { dosage: t })} placeholder="Dosage" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, flex: 1 }} />
+                    <ThemedTextInput value={m.frequency || ''} onChangeText={(t) => updateMedication(m.id!, { frequency: t })} placeholder="Frequency" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, width: 140 }} />
                   </View>
                   <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm, alignItems: 'center' }}>
-                    <TextInput value={m.durationDays ? String(m.durationDays) : ''} onChangeText={(t) => updateMedication(m.id!, { durationDays: Number(t) || undefined })} placeholder="Duration (days)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, width: 140 }} />
-                    <TextInput value={m.route || ''} onChangeText={(t) => updateMedication(m.id!, { route: t })} placeholder="Route" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, flex: 1 }} />
+                    <ThemedTextInput value={m.durationDays ? String(m.durationDays) : ''} onChangeText={(t) => updateMedication(m.id!, { durationDays: Number(t) || undefined })} placeholder="Duration (days)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, width: 140 }} />
+                    <ThemedTextInput value={m.route || ''} onChangeText={(t) => updateMedication(m.id!, { route: t })} placeholder="Route" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, flex: 1 }} />
                   </View>
-                  <TextInput value={m.instructions || ''} onChangeText={(t) => updateMedication(m.id!, { instructions: t })} placeholder="Special instructions" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, marginTop: Spacing.sm }} />
+                  <ThemedTextInput value={m.instructions || ''} onChangeText={(t) => updateMedication(m.id!, { instructions: t })} placeholder="Special instructions" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: Spacing.sm }}>
                         <View>
                           <ThemedText type="small" style={{ color: theme.textSecondary }}>Linked inventory: {(m as any).inventoryId ? ((inventory.find(i=>i.id=== (m as any).inventoryId)?.name) || (m as any).inventoryId) : 'None'}</ThemedText>
                         </View>
                         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                          <Pressable onPress={() => { setPickerMedId(m.id!); setShowEditModal(false); setTimeout(() => setShowInventoryPicker(true), 100); }} style={{ marginRight: Spacing.sm }}><ThemedText type="small" style={{ color: theme.primary }}>Link</ThemedText></Pressable>
+                          <Pressable onPress={() => { setPickerMedId(m.id!); setShowEditModal(false); setTimeout(() => setShowInventoryPicker(true), 100); }} style={{ marginRight: Spacing.sm }}>
+                            <ThemedText type="small" style={{ color: theme.link, fontWeight: '600' }}>Link</ThemedText>
+                          </Pressable>
                         </View>
                       </View>
                 </View>
               ))}
-              <Button onPress={addMedicationRow} style={{ marginTop: Spacing.sm }}>Add Medication</Button>
+              <Button onPress={addMedicationRow} variant="secondary" style={{ marginTop: Spacing.sm }}>Add Medication</Button>
 
               <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Clinical Notes / Rationale</ThemedText>
-              <TextInput value={clinicalNotes} onChangeText={setClinicalNotes} placeholder="Rationale, monitoring instructions, cautions" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text, minHeight: 80, marginTop: Spacing.sm }} />
+              <ThemedTextInput value={clinicalNotes} onChangeText={setClinicalNotes} placeholder="Rationale, monitoring instructions, cautions" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, minHeight: 80, marginTop: Spacing.sm }} />
 
               <View style={{ flexDirection: 'row', marginTop: Spacing.md }}>
                 <Button onPress={savePrescription} style={{ marginRight: Spacing.sm }}>{editingRx ? 'Update' : 'Save'}</Button>

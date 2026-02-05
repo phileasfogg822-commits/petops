@@ -244,7 +244,7 @@ class DataSyncService {
       api.getBills(token, clinicId).catch(() => []),
       api.getPets(token, clinicId).catch(() => []),
       api.getAppointments(token, clinicId).catch(() => []),
-      api.getStaff().catch(() => []),
+      api.getStaff(token, clinicId).catch(() => []),
       api.getVaccinations(token, clinicId).catch(() => []),
       api.getDewormings(token, clinicId).catch(() => []),
     ]);

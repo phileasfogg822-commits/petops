@@ -1,5 +1,5 @@
-import React from "react";
-import { View, StyleSheet, Pressable } from "react-native";
+import React, { useEffect, useRef } from "react";
+import { View, StyleSheet, Pressable, Animated } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 
@@ -13,10 +13,30 @@ interface StatCardProps {
   icon: keyof typeof Feather.glyphMap;
   color: "primary" | "success" | "warning" | "danger";
   onPress?: () => void;
+  blinkIcon?: boolean;
 }
 
-export function StatCard({ title, value, icon, color, onPress }: StatCardProps) {
+export function StatCard({ title, value, icon, color, onPress, blinkIcon }: StatCardProps) {
   const { theme } = useTheme();
+  const opacity = useRef(new Animated.Value(1)).current;
+  const animation = useRef<Animated.CompositeAnimation | null>(null);
+  useEffect(() => {
+    if (blinkIcon) {
+      animation.current = Animated.loop(
+        Animated.sequence([
+          Animated.timing(opacity, { toValue: 0.3, duration: 600, useNativeDriver: true }),
+          Animated.timing(opacity, { toValue: 1, duration: 600, useNativeDriver: true }),
+        ]),
+      );
+      animation.current.start();
+    } else {
+      animation.current?.stop();
+      opacity.setValue(1);
+    }
+    return () => {
+      animation.current?.stop();
+    };
+  }, [blinkIcon, opacity]);
 
   const colorMap = {
     primary: { bg: theme.primaryLight, icon: theme.primary },
@@ -48,9 +68,9 @@ export function StatCard({ title, value, icon, color, onPress }: StatCardProps) 
           {value}
         </ThemedText>
       </View>
-      <View style={[styles.iconContainer, { backgroundColor: colors.bg }]}>
+      <Animated.View style={[styles.iconContainer, { backgroundColor: colors.bg, opacity }]}> 
         <Feather name={icon} size={24} color={colors.icon} />
-      </View>
+      </Animated.View>
     </Pressable>
   );
 }

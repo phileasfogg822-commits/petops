@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { View, Pressable, Modal, ScrollView, TextInput, Alert } from "react-native";
+import { View, Pressable, Modal, ScrollView, Alert } from "react-native";
 import { ThemedText } from "@/components/ThemedText";
+import { ThemedTextInput } from "@/components/ThemedTextInput";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { Feather } from "@expo/vector-icons";
@@ -33,8 +34,12 @@ export default function AppointmentsTab({ petId }: Props) {
   const load = async () => {
     const all = await storage.getAppointments();
     const list = (all as Appointment[]).filter((a) => (petId ? a.petId === petId : true));
-    // sort by date/time desc
-    list.sort((a, b) => (new Date(b.date + 'T' + b.time).getTime() - new Date(a.date + 'T' + a.time).getTime()));
+    // sort by date/time desc (fallback to 0 if missing)
+    list.sort((a, b) => {
+      const aTime = a.date && a.time ? new Date(a.date + 'T' + a.time).getTime() : 0;
+      const bTime = b.date && b.time ? new Date(b.date + 'T' + b.time).getTime() : 0;
+      return aTime - bTime;
+    });
     setAppointments(list);
     const s = await storage.getStaff();
     const names = Array.isArray(s) ? s.map((x:any) => typeof x === 'string' ? x : x.name) : [];
@@ -78,12 +83,12 @@ export default function AppointmentsTab({ petId }: Props) {
       time,
       type,
       status,
+      assignedStaff,
       notes,
     };
 
-    await storage.addAppointment(newAppt as any);
-    try { await sync.enqueueCreate('appointments', newAppt); } catch (e) { console.warn('enqueue appointment failed', e); }
-    setAppointments((p) => [newAppt, ...p]);
+    const saved = await storage.addAppointment(newAppt as any);
+    setAppointments((p) => [saved, ...p]);
     setShowModal(false);
   };
 
@@ -93,7 +98,7 @@ export default function AppointmentsTab({ petId }: Props) {
     setTime(a.time);
     setType(a.type);
     setStatus(a.status);
-    setAssignedStaff(a.ownerName || staff[0] || '');
+    setAssignedStaff(a.assignedStaff || staff[0] || '');
     setNotes(a.notes || '');
     setShowModal(true);
   };
@@ -152,9 +157,9 @@ export default function AppointmentsTab({ petId }: Props) {
   const performDeleteAppointment = async () => {
     if (!deleteTargetId) return;
     try {
+      await storage.deleteAppointment(deleteTargetId);
       const updated = appointments.filter(a => a.id !== deleteTargetId);
       setAppointments(updated);
-      try { await sync.enqueueDelete('appointments', deleteTargetId); } catch (e) { console.warn('enqueue appointment delete failed', e); }
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     } catch (error) {
@@ -212,8 +217,8 @@ export default function AppointmentsTab({ petId }: Props) {
           <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight: '90%', paddingBottom: Spacing.lg }}>
             <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
               <ThemedText type="h3">{editing ? 'Edit Appointment' : 'Add Appointment'}</ThemedText>
-              <TextInput value={date} onChangeText={setDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
-              <TextInput value={time} onChangeText={setTime} placeholder="Time (HH:MM)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+              <ThemedTextInput value={date} onChangeText={setDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
+              <ThemedTextInput value={time} onChangeText={setTime} placeholder="Time (HH:MM)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
 
               <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Appointment type</ThemedText>
               <ScrollView horizontal style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
@@ -242,7 +247,7 @@ export default function AppointmentsTab({ petId }: Props) {
                 ))}
               </ScrollView>
 
-              <TextInput value={notes} onChangeText={setNotes} placeholder="Notes / instructions" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, height: 100 }} />
+              <ThemedTextInput value={notes} onChangeText={setNotes} placeholder="Notes / instructions" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, height: 100, color: theme.text }} />
 
               <View style={{ flexDirection: 'row', marginTop: Spacing.md, gap: Spacing.md }}>
                 <Button onPress={handleSave} style={{ flex: 1 }}>Save</Button>

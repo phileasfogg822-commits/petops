@@ -98,6 +98,7 @@ export interface Bill {
   ref?: string;
   date: string; // invoice/billing date
   status: 'draft' | 'issued' | 'paid' | 'partially_paid' | 'cancelled' | string;
+  type?: 'invoice' | 'estimate' | string;
   responsible?: string; // staff
   items: BillLineItem[];
   subtotal?: number;
@@ -111,6 +112,7 @@ export interface Bill {
   paymentStatus?: 'paid' | 'partially_paid' | 'due'; // payment status
   paidAmount?: number; // total amount paid
   balanceAmount?: number; // remaining balance (total - paidAmount)
+  paymentMode?: 'Cash' | 'Easypaisa' | 'JazzCash' | 'Bank Transfer' | 'Card' | 'Other' | string;
   
   notes?: string;
 }
@@ -192,7 +194,16 @@ export interface Vaccination {
   vaccineId?: string;
   vaccineName?: string;
   // Multi-item support
-  items?: { vaccineId: string; vaccineName: string; quantity?: number; cost?: number }[];
+  items?: {
+    vaccineId: string;
+    vaccineName: string;
+    quantity?: number;
+    cost?: number;
+    description?: string;
+    dosage?: string;
+    process?: string;
+    passage?: string;
+  }[];
   category: 'Core' | 'Non-Core' | 'Optional';
   species: string;
   manufacturer?: string;
@@ -216,7 +227,16 @@ export interface Vaccination {
 export interface DewormingRecord {
   id: string;
   petId: string;
-  items?: { productId: string; productName: string; quantity?: number; cost?: number }[];
+  items?: {
+    productId: string;
+    productName: string;
+    quantity?: number;
+    cost?: number;
+    description?: string;
+    dosage?: string;
+    process?: string;
+    passage?: string;
+  }[];
   // Backwards-compatible single-item fields
   productId?: string;
   productName?: string;
@@ -231,11 +251,15 @@ export interface DewormingRecord {
 export interface Reminder {
   id: string;
   petId: string;
-  type: 'vaccination' | 'followup' | 'medicine' | 'checkup';
+  type: 'vaccination' | 'followup' | 'medicine' | 'checkup' | 'inventory' | 'billing' | 'task' | 'custom';
   title: string;
   dueDate: string;
   completed: boolean;
   notificationsEnabled: boolean;
+  responsibleStaff?: string;
+  time?: string;
+  details?: string;
+  tasks?: string[];
 }
 
 export interface ChatMessage {
@@ -286,6 +310,8 @@ export interface Diagnosis {
   id: string;
   petId: string;
   date: string;
+  time?: string;
+  diagnosedAt?: string;
   diagnosis: string;
   issueType: 'Acute' | 'Chronic' | 'Follow-up';
   diagnosedBy: string;

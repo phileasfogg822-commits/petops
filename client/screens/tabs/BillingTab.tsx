@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { View, Pressable, Modal, ScrollView, Alert, TextInput } from 'react-native';
+import { View, Pressable, Modal, ScrollView, Alert } from 'react-native';
 import { ThemedText } from '@/components/ThemedText';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { Feather } from '@expo/vector-icons';
@@ -102,15 +103,17 @@ export default function BillingTab({ petId }: Props) {
       });
     } else {
       const savedBill = { ...bill } as any;
+      let serverBill: any = null;
       if (editing) {
         // Update existing bill
-        await storage.updateBill(editing.id, savedBill);
+        serverBill = await storage.updateBill(editing.id, savedBill);
         try { await sync.enqueueUpdate('bills', editing.id, savedBill); } catch (e) { console.warn('enqueue bill update failed', e); }
       } else {
         // Add new bill
-        await storage.addBill(savedBill);
+        serverBill = await storage.addBill(savedBill);
         try { await sync.enqueueCreate('bills', savedBill); } catch (e) { console.warn('enqueue bill failed', e); }
       }
+      const normalizedBill = serverBill || savedBill;
       console.log('📝 After addBill/updateBill, savedBill:', {
         id: savedBill.id,
         paymentStatus: savedBill.paymentStatus,
@@ -120,8 +123,8 @@ export default function BillingTab({ petId }: Props) {
       
       setInvoices(i => {
         // If editing, remove old version, then add new
-        if (editing) return [...i.filter(x => x.id !== editing.id), savedBill].sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime());
-        return [savedBill, ...i].sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime());
+        if (editing) return [...i.filter(x => x.id !== editing.id), normalizedBill].sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime());
+        return [normalizedBill, ...i].sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime());
       });
     }
     setShowModal(false);
@@ -274,7 +277,7 @@ Notes: ${bill.notes || 'None'}
         <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
           Search by Reference
         </ThemedText>
-        <TextInput
+        <ThemedTextInput
           placeholder={`Search ${activeView}... (e.g., PETP-JAN or PETP-JAN-EST-001)`}
           placeholderTextColor={theme.textSecondary}
           value={searchQuery}
@@ -314,7 +317,10 @@ Notes: ${bill.notes || 'None'}
               <View style={{ flexDirection:'row', marginTop: Spacing.md, alignItems: 'center' }}>
                 <Pressable onPress={()=>handleViewBill(b)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="eye" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText></Pressable>
                 <Pressable onPress={()=>openEdit(b, activeView==='estimates')} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="edit-2" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText></Pressable>
-                <Pressable onPress={() => handleDeleteBill(b.id)} style={{ flexDirection: 'row', alignItems: 'center' }}><Feather name="trash-2" size={14} color={theme.danger} /><ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>Delete</ThemedText></Pressable>
+                <Pressable onPress={() => handleDeleteBill(b.id)} style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <Feather name={activeView === 'invoices' ? 'archive' : 'trash-2'} size={14} color={theme.danger} />
+                  <ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>{activeView === 'invoices' ? 'Archive' : 'Delete'}</ThemedText>
+                </Pressable>
               </View>
             </View>
           ))
@@ -345,17 +351,23 @@ Notes: ${bill.notes || 'None'}
           <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400 }}>
             <View style={{ marginBottom: Spacing.lg }}>
               <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.dangerLight, justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.md }}>
-                <Feather name="trash-2" size={24} color={theme.danger} />
+                <Feather name={activeView === 'invoices' ? 'archive' : 'trash-2'} size={24} color={theme.danger} />
               </View>
-              <ThemedText type="h3" style={{ marginBottom: Spacing.sm }}>Delete {activeView === 'invoices' ? 'Invoice' : 'Estimate'}?</ThemedText>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>This action cannot be undone. This record will be permanently removed.</ThemedText>
+              <ThemedText type="h3" style={{ marginBottom: Spacing.sm }}>
+                {activeView === 'invoices' ? 'Archive' : 'Delete'} {activeView === 'invoices' ? 'Invoice' : 'Estimate'}?
+              </ThemedText>
+              <ThemedText type="body" style={{ color: theme.textSecondary }}>
+                {activeView === 'invoices'
+                  ? 'This invoice will be moved to archived items and removed from active lists.'
+                  : 'This action cannot be undone. This record will be permanently removed.'}
+              </ThemedText>
             </View>
             <View style={{ flexDirection: 'row', gap: Spacing.md }}>
               <Pressable onPress={() => setShowDeleteConfirm(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
                 <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
               </Pressable>
               <Pressable onPress={performDeleteBill} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
+                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>{activeView === 'invoices' ? 'Archive' : 'Delete'}</ThemedText>
               </Pressable>
             </View>
           </View>

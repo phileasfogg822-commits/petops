@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useHeaderHeight } from "@react-navigation/elements";
 import { storage } from "@/lib/storage";
 import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
+import { Spacing } from "@/constants/theme";
 
 import ReportHeader from "./components/ReportHeader";
 import KpiSection from "./components/KpiSection";
@@ -21,8 +23,10 @@ import type { Appointment, Pet, Bill, Staff } from "@/types";
 
 const ReportsScreen = () => {
   const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight();
   const { theme } = useTheme();
-  const { authToken } = useAuth();
+  const { authToken, doctor } = useAuth();
+  const clinicId = doctor?.clinicId || doctor?.id;
   const [loading, setLoading] = useState(true);
   const [reportData, setReportData] = useState<any>(null);
 
@@ -39,34 +43,48 @@ const ReportsScreen = () => {
       let staff: Staff[] = [];
 
       if (authToken) {
-        // Load from postgres via API
+        // Load from postgres via API (tolerate partial failures)
         [appointments, pets, bills, staff] = await Promise.all([
-          api.getAppointments(authToken),
-          api.getPets(authToken),
-          api.getBills(authToken),
-          api.getStaff(authToken),
-        ]);
-        // Save to local storage for offline access
-        await Promise.all([
-          storage.setAppointments(appointments),
-          storage.setPets(pets),
-          storage.setBills(bills),
-          storage.setStaff(staff),
+          api.getAppointments(authToken, clinicId).catch(() => []),
+          api.getPets(authToken, clinicId).catch(() => []),
+          api.getBills(authToken, clinicId).catch(() => []),
+          api.getStaff(authToken, clinicId).catch(() => []),
         ]);
       } else {
-        // Fallback to local storage if no auth token
-        [appointments, pets, bills, staff] = await Promise.all([
-          storage.getAppointments(),
-          storage.getPets(),
-          storage.getBills(),
-          storage.getStaff(),
-        ]);
+        // Online-only: no local fallback
+        [appointments, pets, bills, staff] = [[], [], [], []];
       }
 
       // Calculate KPIs
       const totalPatients = pets.length;
       const totalAppointments = appointments.length;
-      const totalRevenue = (bills as Bill[]).reduce((sum, bill) => sum + (bill.total || 0), 0);
+      const toNumber = (value: any) => {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : 0;
+      };
+      const nonEstimateBills = (bills as Bill[]).filter((bill) => bill.type !== 'estimate');
+      const isPaidBill = (bill: Bill) =>
+        bill.paymentStatus === 'paid' || bill.status === 'paid' || bill.status === 'completed';
+      const isPartiallyPaid = (bill: Bill) =>
+        bill.paymentStatus === 'partially_paid' || bill.status === 'partially_paid';
+      const isUnpaid = (bill: Bill) =>
+        bill.paymentStatus === 'due' || bill.status === 'issued' || bill.status === 'draft';
+
+      const totalRevenue = nonEstimateBills
+        .filter(isPaidBill)
+        .reduce((sum, bill) => sum + toNumber(bill.total), 0);
+
+      const totalReceivable = nonEstimateBills.reduce((sum, bill) => {
+        if (isPaidBill(bill)) return sum;
+        if (isPartiallyPaid(bill)) {
+          const balance = bill.balanceAmount ?? Math.max(0, toNumber(bill.total) - toNumber(bill.paidAmount));
+          return sum + balance;
+        }
+        if (isUnpaid(bill)) {
+          return sum + toNumber(bill.total);
+        }
+        return sum;
+      }, 0);
       const completedAppointments = appointments.filter((a: any) => a.status === 'completed').length;
       const completionRate = totalAppointments > 0 ? Math.round((completedAppointments / totalAppointments) * 100) : 0;
 
@@ -139,6 +157,7 @@ const ReportsScreen = () => {
           patients: totalPatients,
           appointments: totalAppointments,
           revenue: totalRevenue,
+          receivable: totalReceivable,
           completionRate,
         },
         appointmentsTrend,
@@ -164,7 +183,10 @@ const ReportsScreen = () => {
     <ScrollView
       contentContainerStyle={[
         styles.container,
-        { paddingBottom: insets.bottom + 24 },
+        {
+          paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
+          paddingBottom: insets.bottom + 24,
+        },
       ]}
       showsVerticalScrollIndicator={false}
     >

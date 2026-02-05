@@ -8,6 +8,8 @@ import AddAppointmentScreen from "@/screens/AddAppointmentScreen";
 import ReportsScreen from "@/screens/ReportsScreen";
 import InventoryScreen from "@/screens/InventoryScreen";
 import EstimateBillScreen from "@/screens/EstimateBillScreen";
+import RemindersScreen from "@/screens/RemindersScreen";
+import ArchivedItemsScreen from "@/screens/ArchivedItemsScreen";
 import { useScreenOptions } from "@/hooks/useScreenOptions";
 
 export type RootStackParamList = {
@@ -18,6 +20,8 @@ export type RootStackParamList = {
   Reports: undefined;
   Inventory: undefined;
   EstimateBill: undefined;
+  Reminders: undefined;
+  ArchivedItems: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -75,6 +79,20 @@ export default function RootStackNavigator() {
         options={{
           headerTitle: "New Estimate",
           presentation: "modal",
+        }}
+      />
+      <Stack.Screen
+        name="Reminders"
+        component={RemindersScreen}
+        options={{
+          headerTitle: "Reminders",
+        }}
+      />
+      <Stack.Screen
+        name="ArchivedItems"
+        component={ArchivedItemsScreen}
+        options={{
+          headerTitle: "Archived Items",
         }}
       />
     </Stack.Navigator>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { View, StyleSheet, TextInput, Pressable, Alert } from "react-native";
+import { View, StyleSheet, Pressable, Alert, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useNavigation, useRoute } from "@react-navigation/native";
@@ -9,10 +9,10 @@ import * as Haptics from "expo-haptics";
 import { KeyboardAwareScrollViewCompat } from "@/components/KeyboardAwareScrollViewCompat";
 import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
+import { ThemedTextInput } from "@/components/ThemedTextInput";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Appointment, Pet } from "@/types";
 
@@ -27,16 +27,21 @@ export default function AddAppointmentScreen() {
   const route = useRoute<any>();
 
   const initialDate = route.params?.date || new Date().toISOString().split("T")[0];
+  const [appointmentDate, setAppointmentDate] = useState<string>(initialDate);
 
   const [pets, setPets] = useState<Pet[]>([]);
   const [selectedPetId, setSelectedPetId] = useState<string>("");
   const [selectedType, setSelectedType] = useState<Appointment["type"]>("checkup");
   const [selectedTime, setSelectedTime] = useState<string>("");
   const [notes, setNotes] = useState("");
+  const [patientSearch, setPatientSearch] = useState("");
+  const [staff, setStaff] = useState<string[]>([]);
+  const [assignedStaff, setAssignedStaff] = useState<string>("");
   const { token } = useAuth();
 
   useEffect(() => {
     loadPets();
+    loadStaff();
   }, []);
 
   const loadPets = async () => {
@@ -45,6 +50,14 @@ export default function AddAppointmentScreen() {
     if (storedPets.length > 0) {
       setSelectedPetId(storedPets[0].id);
     }
+  };
+
+  const loadStaff = async () => {
+    const s = await storage.getStaff();
+    const names = Array.isArray(s) ? s.map((x: any) => typeof x === "string" ? x : x.name) : [];
+    const list = names.length ? names : ["Dr. Sarah Johnson", "Dr. Michael Chen"];
+    setStaff(list);
+    setAssignedStaff(list[0] || "");
   };
 
   const handleSave = async () => {
@@ -70,17 +83,15 @@ export default function AddAppointmentScreen() {
         petName: pet.name,
         petSpecies: pet.species,
         ownerName: pet.owner,
-        date: initialDate,
+        date: appointmentDate,
         time: selectedTime,
         type: selectedType,
         status: "scheduled",
+        assignedStaff,
         notes: notes.trim(),
       };
 
-      // Server-first: POST to server
-      const savedAppointment = await api.addAppointment(token, newAppointment);
-      // Save to local cache
-      await storage.addAppointment(savedAppointment);
+      await storage.addAppointment(newAppointment as Appointment);
       navigation.goBack();
     } catch (error: any) {
       console.error("Error saving appointment:", error);
@@ -124,28 +135,41 @@ export default function AddAppointmentScreen() {
     </View>
   );
 
+  const filteredPets = pets
+    .filter((p) => p.name.toLowerCase().includes(patientSearch.trim().toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
   return (
     <KeyboardAwareScrollViewCompat
       style={{ flex: 1, backgroundColor: theme.backgroundRoot }}
       contentContainerStyle={{
-        paddingTop: headerHeight + Spacing.xl,
+        paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
         paddingBottom: insets.bottom + Spacing.xl,
         paddingHorizontal: Spacing.lg,
       }}
     >
-      <View style={[styles.dateCard, { backgroundColor: theme.backgroundDefault }]}>
-        <Feather name="calendar" size={20} color={theme.primary} />
-        <ThemedText type="body" style={{ marginLeft: Spacing.md, fontWeight: "600" }}>
-          {initialDate}
-        </ThemedText>
-      </View>
+      <ThemedTextInput
+        value={appointmentDate}
+        onChangeText={setAppointmentDate}
+        placeholder="Appointment date"
+        placeholderTextColor={theme.textSecondary}
+        {...(Platform.OS === 'web' ? { type: 'date' as any } : {})}
+        style={[styles.dateInput, { backgroundColor: theme.backgroundDefault, color: theme.text, borderColor: appointmentDate ? theme.primary : theme.border }]}
+      />
 
       <View style={styles.section}>
         <ThemedText type="h4" style={styles.sectionTitle}>
           Select Patient
         </ThemedText>
+        <ThemedTextInput
+          style={[styles.searchInput, { backgroundColor: theme.backgroundDefault, color: theme.text, borderColor: theme.border }]}
+          value={patientSearch}
+          onChangeText={setPatientSearch}
+          placeholder="Search patient by name"
+          placeholderTextColor={theme.textSecondary}
+        />
         <View style={styles.petsContainer}>
-          {pets.map((pet) => (
+          {filteredPets.map((pet) => (
             <Pressable
               key={pet.id}
               style={[
@@ -166,6 +190,14 @@ export default function AddAppointmentScreen() {
               </ThemedText>
             </Pressable>
           ))}
+          {filteredPets.length === 0 && (
+            <View style={[styles.emptyCard, { backgroundColor: theme.backgroundDefault }]}
+            >
+              <ThemedText type="body" style={{ color: theme.textSecondary }}>
+                No patients found
+              </ThemedText>
+            </View>
+          )}
         </View>
       </View>
 
@@ -207,9 +239,38 @@ export default function AddAppointmentScreen() {
 
       <View style={styles.section}>
         <ThemedText type="h4" style={styles.sectionTitle}>
+          Assigned Doctor
+        </ThemedText>
+        <View style={styles.selectorContainer}>
+          {staff.map((s) => (
+            <Pressable
+              key={s}
+              style={[
+                styles.selectorOption,
+                { backgroundColor: theme.backgroundDefault },
+                assignedStaff === s && { backgroundColor: theme.primary },
+              ]}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setAssignedStaff(s);
+              }}
+            >
+              <ThemedText
+                type="small"
+                style={{ color: assignedStaff === s ? "#FFFFFF" : theme.text }}
+              >
+                {s}
+              </ThemedText>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+
+      <View style={styles.section}>
+        <ThemedText type="h4" style={styles.sectionTitle}>
           Notes
         </ThemedText>
-        <TextInput
+        <ThemedTextInput
           style={[
             styles.notesInput,
             { backgroundColor: theme.backgroundDefault, color: theme.text },
@@ -238,6 +299,23 @@ const styles = StyleSheet.create({
     padding: Spacing.lg,
     borderRadius: BorderRadius.lg,
     marginBottom: Spacing["2xl"],
+  },
+  dateInput: {
+    borderWidth: 1,
+    borderRadius: BorderRadius.md,
+    padding: Spacing.md,
+    marginBottom: Spacing["2xl"],
+  },
+  searchInput: {
+    borderWidth: 1,
+    borderRadius: BorderRadius.md,
+    padding: Spacing.md,
+    marginBottom: Spacing.md,
+  },
+  emptyCard: {
+    padding: Spacing.lg,
+    borderRadius: BorderRadius.md,
+    alignItems: "center",
   },
   section: {
     marginBottom: Spacing["2xl"],

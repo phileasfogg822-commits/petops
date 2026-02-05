@@ -71,13 +71,14 @@ function setupHealthCheck(app: express.Application) {
 function setupBodyParsing(app: express.Application) {
   app.use(
     express.json({
+      limit: "10mb",
       verify: (req, _res, buf) => {
         req.rawBody = buf;
       },
     }),
   );
 
-  app.use(express.urlencoded({ extended: false }));
+  app.use(express.urlencoded({ extended: false, limit: "10mb" }));
 }
 
 function setupRequestLogging(app: express.Application) {
@@ -189,12 +190,35 @@ function configureExpoAndLanding(app: express.Application) {
 
 function setupStaticFiles(app: express.Application) {
   // Serve built web app from server/public
-  const publicPath = path.join(__dirname, "../server/public");
-  app.use(express.static(publicPath));
+  const candidatePublicPaths = [
+    path.join(__dirname, "../server/public"),
+    path.join(__dirname, "../public"),
+    path.join(process.cwd(), "server/public"),
+    path.join(process.cwd(), "public"),
+  ];
+  const publicPath = candidatePublicPaths.find((p) => fs.existsSync(p));
+  const faviconCandidates = [
+    publicPath ? path.join(publicPath, "favicon.ico") : null,
+    path.join(__dirname, "../assets/images/favicon.png"),
+    path.join(process.cwd(), "assets/images/favicon.png"),
+  ].filter(Boolean) as string[];
+
+  app.get("/favicon.ico", (req: Request, res: Response) => {
+    const faviconPath = faviconCandidates.find((p) => fs.existsSync(p));
+    if (faviconPath) {
+      const isPng = faviconPath.endsWith(".png");
+      return res.sendFile(faviconPath, { headers: { "Content-Type": isPng ? "image/png" : "image/x-icon" } });
+    }
+    return res.status(404).end();
+  });
+
+  if (publicPath) {
+    app.use(express.static(publicPath));
+  }
   
   // Fallback to index.html for SPA routing (catch-all at the end)
   app.get(/.*/, (req: Request, res: Response) => {
-    if (!req.path.startsWith("/api")) {
+    if (!req.path.startsWith("/api") && publicPath) {
       const indexPath = path.join(publicPath, "index.html");
       if (fs.existsSync(indexPath)) {
         return res.sendFile(indexPath);

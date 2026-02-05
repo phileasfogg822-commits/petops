@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { View, Modal, Pressable, ScrollView, TextInput, Alert } from 'react-native';
+import { View, Modal, Pressable, ScrollView, Alert } from 'react-native';
 import { ThemedText } from '@/components/ThemedText';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { Feather } from '@expo/vector-icons';
 import * as Print from 'expo-print';
 import { generateProfessionalPrintHTML, ClinicInfo } from '@/lib/professionalPrintTemplate';
+import { ThemedTextInput } from '@/components/ThemedTextInput';
 
 // Simple date formatter
 function formatDate(date: Date, pattern: string = 'yyyy-MM-dd HH:mm:ss'): string {
@@ -237,14 +238,10 @@ export function ViewRecordModal({
                 </ThemedText>
                 {isEditing ? (
                   field.type === 'textarea' ? (
-                    <TextInput
+                    <ThemedTextInput
                       style={{
-                        borderWidth: 1,
-                        borderColor: theme.border,
                         borderRadius: BorderRadius.md,
                         padding: Spacing.md,
-                        color: theme.text,
-                        backgroundColor: theme.backgroundDefault,
                         minHeight: 100,
                         textAlignVertical: 'top',
                         fontFamily: 'System',
@@ -257,14 +254,10 @@ export function ViewRecordModal({
                       onChangeText={(value) => handleFieldChange(field.key, value)}
                     />
                   ) : (
-                    <TextInput
+                    <ThemedTextInput
                       style={{
-                        borderWidth: 1,
-                        borderColor: theme.border,
                         borderRadius: BorderRadius.md,
                         padding: Spacing.md,
-                        color: theme.text,
-                        backgroundColor: theme.backgroundDefault,
                       }}
                       placeholder={field.label}
                       placeholderTextColor={theme.textSecondary}

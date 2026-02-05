@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { View, FlatList, TextInput, Pressable, StyleSheet, Platform } from "react-native";
+import { View, FlatList, Pressable, StyleSheet, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { Feather } from "@expo/vector-icons";
@@ -7,6 +7,7 @@ import * as Haptics from "expo-haptics";
 
 import { ChatBubble } from "@/components/ChatBubble";
 import { ThemedText } from "@/components/ThemedText";
+import { ThemedTextInput } from "@/components/ThemedTextInput";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
@@ -117,7 +118,7 @@ export default function ChatScreen() {
         ref={flatListRef}
         style={{ flex: 1 }}
         contentContainerStyle={{
-          paddingTop: headerHeight + Spacing.xl,
+          paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
           paddingBottom: Spacing.xl,
           paddingHorizontal: Spacing.lg,
           flexGrow: 1,
@@ -154,7 +155,7 @@ export default function ChatScreen() {
         ]}
       >
         <View style={[styles.inputWrapper, { backgroundColor: theme.backgroundDefault }]}>
-          <TextInput
+          <ThemedTextInput
             style={[styles.input, { color: theme.text }]}
             value={inputText}
             onChangeText={setInputText}

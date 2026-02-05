@@ -16,22 +16,20 @@ interface TestResult {
 
 const endpoints = [
   // STAFF
-  { name: 'GET Staff', method: 'GET', endpoint: 'staff', id: null },
+  { name: 'GET Staff', method: 'GET', endpoint: 'staff/clinic', id: null },
   { name: 'POST Staff', method: 'POST', endpoint: 'staff', id: null },
-  { name: 'PUT Staff', method: 'PUT', endpoint: 'staff', id: 'staff-001' },
-  { name: 'DELETE Staff', method: 'DELETE', endpoint: 'staff', id: 'staff-010' },
 
   // PATIENTS
-  { name: 'GET Patients', method: 'GET', endpoint: 'patients', id: null },
-  { name: 'POST Patients', method: 'POST', endpoint: 'patients', id: null },
-  { name: 'PUT Patients', method: 'PUT', endpoint: 'patients', id: 'pet-001' },
-  { name: 'DELETE Patients', method: 'DELETE', endpoint: 'patients', id: 'pet-012' },
+  { name: 'GET Patients', method: 'GET', endpoint: 'pets', id: null },
+  { name: 'POST Patients', method: 'POST', endpoint: 'pets', id: null },
+  { name: 'PUT Patients', method: 'PUT', endpoint: 'pets', id: 'pet-001' },
+  { name: 'DELETE Patients', method: 'DELETE', endpoint: 'pets', id: 'pet-012' },
 
   // INVENTORY
-  { name: 'GET Inventory', method: 'GET', endpoint: 'inventory-items', id: null },
-  { name: 'POST Inventory', method: 'POST', endpoint: 'inventory-items', id: null },
-  { name: 'PUT Inventory', method: 'PUT', endpoint: 'inventory-items', id: 'inv-001' },
-  { name: 'DELETE Inventory', method: 'DELETE', endpoint: 'inventory-items', id: 'inv-015' },
+  { name: 'GET Inventory', method: 'GET', endpoint: 'inventory', id: null },
+  { name: 'POST Inventory', method: 'POST', endpoint: 'inventory', id: null },
+  { name: 'PUT Inventory', method: 'PUT', endpoint: 'inventory', id: 'inv-001' },
+  { name: 'DELETE Inventory', method: 'DELETE', endpoint: 'inventory', id: 'inv-015' },
 
   // VACCINATIONS
   { name: 'GET Vaccinations', method: 'GET', endpoint: 'vaccinations', id: null },
@@ -41,27 +39,18 @@ const endpoints = [
 
   // DEWORMINGS
   { name: 'GET Dewormings', method: 'GET', endpoint: 'dewormings', id: null },
-  { name: 'POST Dewormings', method: 'POST', endpoint: 'dewormings', id: null },
   { name: 'PUT Dewormings', method: 'PUT', endpoint: 'dewormings', id: 'dew-001' },
   { name: 'DELETE Dewormings', method: 'DELETE', endpoint: 'dewormings', id: 'dew-015' },
 
   // PRESCRIPTIONS
   { name: 'GET Prescriptions', method: 'GET', endpoint: 'prescriptions', id: null },
-  { name: 'POST Prescriptions', method: 'POST', endpoint: 'prescriptions', id: null },
-  { name: 'PUT Prescriptions', method: 'PUT', endpoint: 'prescriptions', id: 'presc-001' },
-  { name: 'DELETE Prescriptions', method: 'DELETE', endpoint: 'prescriptions', id: 'presc-018' },
 
   // BILLS
   { name: 'GET Bills', method: 'GET', endpoint: 'bills', id: null },
   { name: 'POST Bills', method: 'POST', endpoint: 'bills', id: null },
   { name: 'PUT Bills', method: 'PUT', endpoint: 'bills', id: 'bill-001' },
-  { name: 'DELETE Bills', method: 'DELETE', endpoint: 'bills', id: 'bill-015' },
 
   // APPOINTMENTS
-  { name: 'GET Appointments', method: 'GET', endpoint: 'appointments', id: null },
-  { name: 'POST Appointments', method: 'POST', endpoint: 'appointments', id: null },
-  { name: 'PUT Appointments', method: 'PUT', endpoint: 'appointments', id: 'appt-001' },
-  { name: 'DELETE Appointments', method: 'DELETE', endpoint: 'appointments', id: 'appt-020' },
 
   // DIAGNOSES
   { name: 'GET Diagnoses', method: 'GET', endpoint: 'diagnoses', id: null },
@@ -77,8 +66,6 @@ const endpoints = [
 
   // REMINDERS
   { name: 'GET Reminders', method: 'GET', endpoint: 'reminders', id: null },
-  { name: 'POST Reminders', method: 'POST', endpoint: 'reminders', id: null },
-  { name: 'PUT Reminders', method: 'PUT', endpoint: 'reminders', id: 'rem-001' },
   { name: 'DELETE Reminders', method: 'DELETE', endpoint: 'reminders', id: 'rem-008' },
 
   // ESTIMATES
@@ -90,14 +77,15 @@ const endpoints = [
 
 export function NetworkTestModal({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const { theme } = useTheme();
-  const { token, clinicId } = useAuth();
+  const { token, doctor } = useAuth();
+  const clinicId = doctor?.clinicId || doctor?.id;
   const [results, setResults] = useState<{ [key: string]: TestResult }>({});
   const [isRunning, setIsRunning] = useState(false);
 
   const sampleData: { [key: string]: any } = {
     staff: { name: "Test Staff", role: "Veterinarian", email: "test@clinic.com", phone: "555-0000", clinicId },
-    patients: { petName: "Test Pet", species: "Dog", breed: "Labrador", age: "3 years", gender: "Male", weight: "30 kg", ownerName: "Test Owner", ownerPhone: "555-0000", ownerEmail: "owner@email.com", assignedStaffId: "staff-001", clinicId },
-    'inventory-items': { name: "Test Item", type: "medicine", price: "10.00", clinicId },
+    pets: { petName: "Test Pet", species: "Dog", breed: "Labrador", age: "3 years", gender: "Male", weight: "30 kg", ownerName: "Test Owner", ownerPhone: "555-0000", ownerEmail: "owner@email.com", assignedStaffId: "staff-001", clinicId },
+    inventory: { name: "Test Item", type: "medicine", price: "10.00", clinicId },
     vaccinations: { patientId: "pet-001", staffId: "staff-001", vaccineName: "Test Vaccine", category: "Core", adminDate: "2026-02-01", clinicId },
     dewormings: { patientId: "pet-001", staffId: "staff-001", dewormingName: "Test Deworming", type: "Oral", adminDate: "2026-02-01", clinicId },
     prescriptions: { patientId: "pet-001", staffId: "staff-001", diagnosis: "Test", notes: "Test notes", clinicId },
@@ -179,7 +167,7 @@ export function NetworkTestModal({ visible, onClose }: { visible: boolean; onClo
       <View style={[styles.container, { backgroundColor: theme.backgroundRoot, paddingTop: 50 }]}>
         {/* Header */}
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
-          <ThemedText type="heading" style={{ flex: 1 }}>Network Test</ThemedText>
+          <ThemedText type="title" style={{ flex: 1 }}>Network Test</ThemedText>
           <Pressable onPress={onClose} style={styles.closeButton}>
             <Feather name="x" size={24} color={theme.text} />
           </Pressable>

@@ -12,9 +12,14 @@ interface ReminderCardProps {
   reminder: Reminder;
   onToggle?: () => void;
   onPress?: () => void;
+  onComplete?: () => void;
+  onPostpone?: () => void;
+  onEdit?: () => void;
+  onArchive?: () => void;
+  onView?: () => void;
 }
 
-export function ReminderCard({ reminder, onToggle, onPress }: ReminderCardProps) {
+export function ReminderCard({ reminder, onToggle, onPress, onComplete, onPostpone, onEdit, onArchive, onView }: ReminderCardProps) {
   const { theme } = useTheme();
 
   const getTypeIcon = (): keyof typeof Feather.glyphMap => {
@@ -25,6 +30,12 @@ export function ReminderCard({ reminder, onToggle, onPress }: ReminderCardProps)
         return "package";
       case "followup":
         return "calendar";
+      case "inventory":
+        return "box";
+      case "billing":
+        return "credit-card";
+      case "task":
+        return "check-square";
       default:
         return "clipboard";
     }
@@ -37,6 +48,12 @@ export function ReminderCard({ reminder, onToggle, onPress }: ReminderCardProps)
       case "medicine":
         return { bg: theme.warningLight, icon: theme.warning };
       case "followup":
+        return { bg: theme.primaryLight, icon: theme.primary };
+      case "inventory":
+        return { bg: theme.warningLight, icon: theme.warning };
+      case "billing":
+        return { bg: theme.dangerLight, icon: theme.danger };
+      case "task":
         return { bg: theme.primaryLight, icon: theme.primary };
       default:
         return { bg: theme.primaryLight, icon: theme.primary };
@@ -91,6 +108,23 @@ export function ReminderCard({ reminder, onToggle, onPress }: ReminderCardProps)
             Due: {formatDate(reminder.dueDate)}
           </ThemedText>
         </View>
+        <View style={styles.actionsRow}>
+          <Pressable onPress={onComplete} style={styles.actionIcon}>
+            <Feather name="check-circle" size={16} color={theme.success} />
+          </Pressable>
+          <Pressable onPress={onView} style={styles.actionIcon}>
+            <Feather name="eye" size={16} color={theme.primary} />
+          </Pressable>
+          <Pressable onPress={onPostpone} style={styles.actionIcon}>
+            <Feather name="clock" size={16} color={theme.warning} />
+          </Pressable>
+          <Pressable onPress={onEdit} style={styles.actionIcon}>
+            <Feather name="edit-2" size={16} color={theme.primary} />
+          </Pressable>
+          <Pressable onPress={onArchive} style={styles.actionIcon}>
+            <Feather name="archive" size={16} color={theme.textSecondary} />
+          </Pressable>
+        </View>
       </View>
       <Pressable
         onPress={handleToggle}
@@ -134,6 +168,16 @@ const styles = StyleSheet.create({
   dateRow: {
     flexDirection: "row",
     alignItems: "center",
+  },
+  actionsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: Spacing.sm,
+    gap: Spacing.sm,
+  },
+  actionIcon: {
+    padding: 4,
+    borderRadius: 6,
   },
   checkbox: {
     width: 24,

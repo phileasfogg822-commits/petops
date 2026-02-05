@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { StyleSheet, useColorScheme } from 'react-native';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Animated, StyleSheet, useColorScheme, View } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -21,6 +21,48 @@ import { ThemeProvider, useThemeContext } from '@/contexts/ThemeContext';
 import { storage } from '@/lib/storage';
 
 SplashScreen.preventAutoHideAsync();
+
+function AppSplash() {
+  const scale = useRef(new Animated.Value(0.92)).current;
+  const opacity = useRef(new Animated.Value(0.7)).current;
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(scale, { toValue: 1, duration: 700, useNativeDriver: true }),
+        Animated.timing(scale, { toValue: 0.92, duration: 700, useNativeDriver: true }),
+      ]),
+    );
+    const fade = Animated.loop(
+      Animated.sequence([
+        Animated.timing(opacity, { toValue: 1, duration: 700, useNativeDriver: true }),
+        Animated.timing(opacity, { toValue: 0.7, duration: 700, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    fade.start();
+
+    return () => {
+      loop.stop();
+      fade.stop();
+    };
+  }, [opacity, scale]);
+
+  return (
+    <View style={styles.splashRoot}>
+      <Animated.View style={[styles.pawContainer, { transform: [{ scale }], opacity }]}>
+        <View style={styles.pawToes}>
+          <View style={styles.pawToe} />
+          <View style={styles.pawToe} />
+          <View style={styles.pawToe} />
+          <View style={styles.pawToe} />
+        </View>
+        <View style={styles.pawPad} />
+      </Animated.View>
+      <View style={styles.splashLabelBar} />
+    </View>
+  );
+}
 
 function AppContent() {
   const { isAuthenticated, isLoading, isBackendAvailable, backendError, login } = useAuth();
@@ -55,14 +97,21 @@ function AppContent() {
     prepare();
   }, []);
 
+  const hasHiddenSplash = useRef(false);
   const onLayoutRootView = useCallback(async () => {
-    if (appIsReady && !isLoading) {
+    if (!hasHiddenSplash.current) {
+      hasHiddenSplash.current = true;
       await SplashScreen.hideAsync();
     }
-  }, [appIsReady, isLoading]);
+  }, []);
 
   if (!appIsReady || isLoading) {
-    return null;
+    return (
+      <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
+        <AppSplash />
+        <StatusBar style={isDarkMode ? 'light' : 'dark'} />
+      </GestureHandlerRootView>
+    );
   }
 
   // Show backend error if user is logged in but backend is unavailable
@@ -119,5 +168,39 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  splashRoot: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#0F172A',
+  },
+  pawContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pawToes: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 6,
+  },
+  pawToe: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#94A3B8',
+  },
+  pawPad: {
+    width: 34,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#CBD5F5',
+  },
+  splashLabelBar: {
+    marginTop: 18,
+    width: 72,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#1E293B',
   },
 });

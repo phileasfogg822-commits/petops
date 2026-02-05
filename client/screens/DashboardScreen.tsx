@@ -14,9 +14,8 @@ import { ReminderCard } from "@/components/ReminderCard";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
-import type { Appointment, Reminder, Pet } from "@/types";
+import type { Appointment, Reminder, Pet, Bill } from "@/types";
 
 export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
@@ -30,31 +29,23 @@ export default function DashboardScreen() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [pets, setPets] = useState<Pet[]>([]);
+  const [inventory, setInventory] = useState<any[]>([]);
+  const [bills, setBills] = useState<Bill[]>([]);
 
   const loadData = async () => {
     try {
-      if (authToken) {
-        // Load from postgres via API
-        const [aptsFromApi, petsFromApi] = await Promise.all([
-          api.getAppointments(authToken),
-          api.getPets(authToken),
-        ]);
-        setAppointments(aptsFromApi);
-        setPets(petsFromApi);
-        // Save to local storage for offline access
-        await Promise.all([
-          storage.setAppointments(aptsFromApi),
-          storage.setPets(petsFromApi),
-        ]);
-      } else {
-        // Fallback to local storage if no auth token
-        const [localApts, localPets] = await Promise.all([
-          storage.getAppointments(),
-          storage.getPets(),
-        ]);
-        setAppointments(localApts);
-        setPets(localPets);
-      }
+      const [localApts, localPets] = await Promise.all([
+        storage.getAppointments(),
+        storage.getPets(),
+      ]);
+      setAppointments(localApts);
+      setPets(localPets);
+      const [inv, billData] = await Promise.all([
+        storage.getInventory(),
+        storage.getBills(),
+      ]);
+      setInventory(Array.isArray(inv) ? inv : []);
+      setBills(Array.isArray(billData) ? billData : []);
       // Load reminders from local storage
       const localReminders = await storage.getReminders();
       setReminders(localReminders);
@@ -78,27 +69,62 @@ export default function DashboardScreen() {
   ).slice(0, 3);
 
   // Get this week's upcoming appointments for reminders
-  const getUpcomingAppointmentsThisWeek = () => {
+  const getUpcomingRemindersThisWeek = () => {
     const today = new Date();
     const endOfWeek = new Date(today);
     endOfWeek.setDate(endOfWeek.getDate() + 7);
-    
     const todayStr = today.toISOString().split("T")[0];
     const endOfWeekStr = endOfWeek.toISOString().split("T")[0];
-    
-    return appointments.filter((a) => {
-      const appointmentDate = a.date || '';
-      return appointmentDate >= todayStr && appointmentDate <= endOfWeekStr && appointmentDate !== todayStr;
-    }).slice(0, 3);
+    const petIndex = new Map(pets.map((p) => [p.id, p]));
+
+    const dbReminders = reminders
+      .filter((r) => {
+        const dueDate = r.dueDate || '';
+        return dueDate >= todayStr && dueDate <= endOfWeekStr;
+      })
+      .map((r) => {
+        const petId = (r as any).petId || (r as any).patientId;
+        const pet = petId ? petIndex.get(petId) : undefined;
+        const petName = pet?.name || 'Patient';
+        const typeLabel = r.type ? r.type.charAt(0).toUpperCase() + r.type.slice(1) : 'Reminder';
+        return { ...r, title: `${petName} • ${typeLabel}` } as Reminder;
+      });
+
+    const lowStock = inventory
+      .filter((i: any) => (i?.stockQty ?? i?.stock ?? 0) < 10)
+      .map((i: any) => ({
+        id: `inv_${i.id}`,
+        petId: 'general',
+        type: 'inventory' as const,
+        title: `${i.name} • Low stock (${i.stockQty ?? i.stock ?? 0})`,
+        dueDate: todayStr,
+        completed: false,
+        notificationsEnabled: true,
+      }));
+
+    const unpaid = bills
+      .filter((b) => (b.paymentStatus && b.paymentStatus !== 'paid') || (typeof b.balanceAmount === 'number' && b.balanceAmount > 0))
+      .map((b) => ({
+        id: `bill_${b.id}`,
+        petId: b.petId || 'general',
+        type: 'billing' as const,
+        title: `Invoice due • ${b.petId ? (petIndex.get(b.petId)?.name || 'Patient') : 'Clinic'}`,
+        dueDate: b.date || todayStr,
+        completed: false,
+        notificationsEnabled: true,
+      }));
+
+    return [...dbReminders, ...lowStock, ...unpaid].slice(0, 5);
   };
 
-  const upcomingReminders = getUpcomingAppointmentsThisWeek();
+  const upcomingReminders = getUpcomingRemindersThisWeek();
+  const hasPendingReminders = upcomingReminders.some((r) => !r.completed);
 
   const sections = [
     { type: "stats" },
     { type: "quickActions" },
-    { type: "todayAppointments" },
     { type: "reminders" },
+    { type: "todayAppointments" },
   ];
 
   const renderSection = ({ item }: { item: { type: string } }) => {
@@ -127,13 +153,14 @@ export default function DashboardScreen() {
               </View>
             </View>
             <View style={styles.statsRow}>
-              <View style={styles.statHalf}>
+              <View style={[styles.statHalf]}>
                 <StatCard 
                   title="Open Reminders" 
                   value={upcomingReminders.length} 
                   icon="bell" 
                   color="warning" 
-                  onPress={() => navigation.navigate("PatientsTab")}
+                  onPress={() => navigation.navigate("Reminders")}
+                  blinkIcon={hasPendingReminders}
                 />
               </View>
               <View style={styles.statHalf}>
@@ -229,16 +256,26 @@ export default function DashboardScreen() {
         return (
           <View style={styles.sectionContainer}>
             <View style={styles.sectionHeader}>
-              <ThemedText type="h4">Upcoming This Week</ThemedText>
+              <ThemedText type="h4">Reminders</ThemedText>
+              <View style={{ flexDirection: "row", gap: Spacing.sm }}>
+                <Pressable onPress={() => navigation.navigate("Reminders")}>
+                  <ThemedText type="link">View All</ThemedText>
+                </Pressable>
+                <Pressable
+                  onPress={() => navigation.navigate("Reminders")}>
+                  <Feather name="plus" size={16} color={theme.primary} />
+                </Pressable>
+              </View>
             </View>
             {upcomingReminders.length > 0 ? (
-              upcomingReminders.map((appointment) => (
-                <AppointmentCard 
-                  key={appointment.id} 
-                  appointment={appointment} 
+              upcomingReminders.map((reminder) => (
+                <ReminderCard
+                  key={reminder.id}
+                  reminder={reminder}
                   onPress={() => {
-                    if (appointment.petId) {
-                      navigation.navigate("PetDetail", { petId: appointment.petId });
+                    const petId = (reminder as any).petId || (reminder as any).patientId;
+                    if (petId && petId !== 'general') {
+                      navigation.navigate("PetDetail", { petId });
                     }
                   }}
                 />
@@ -247,7 +284,7 @@ export default function DashboardScreen() {
               <View style={[styles.emptyCard, { backgroundColor: theme.backgroundDefault }]}>
                 <Feather name="calendar" size={32} color={theme.textSecondary} />
                 <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.md }}>
-                  No upcoming appointments this week
+                  No reminders
                 </ThemedText>
               </View>
             )}
@@ -263,7 +300,7 @@ export default function DashboardScreen() {
     <FlatList
       style={{ flex: 1, backgroundColor: theme.backgroundRoot }}
       contentContainerStyle={{
-        paddingTop: headerHeight + Spacing.xl,
+        paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
         paddingBottom: tabBarHeight + Spacing.xl,
         paddingHorizontal: Spacing.lg,
       }}
