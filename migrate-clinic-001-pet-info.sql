@@ -1,0 +1,43 @@
+-- Add missing pet info fields to patients and archived_patients
+
+ALTER TABLE IF EXISTS patients
+  ADD COLUMN IF NOT EXISTS dob TEXT,
+  ADD COLUMN IF NOT EXISTS weight_unit TEXT,
+  ADD COLUMN IF NOT EXISTS color TEXT,
+  ADD COLUMN IF NOT EXISTS microchip_id TEXT,
+  ADD COLUMN IF NOT EXISTS neutered BOOLEAN,
+  ADD COLUMN IF NOT EXISTS owner_address TEXT,
+  ADD COLUMN IF NOT EXISTS owner_address_structured JSONB,
+  ADD COLUMN IF NOT EXISTS emergency_contact JSONB,
+  ADD COLUMN IF NOT EXISTS registration_date TEXT,
+  ADD COLUMN IF NOT EXISTS clinic TEXT,
+  ADD COLUMN IF NOT EXISTS photo_url TEXT,
+  ADD COLUMN IF NOT EXISTS medical_alerts JSONB,
+  ADD COLUMN IF NOT EXISTS allergies JSONB,
+  ADD COLUMN IF NOT EXISTS chronic_conditions JSONB,
+  ADD COLUMN IF NOT EXISTS behavioral_warnings JSONB,
+  ADD COLUMN IF NOT EXISTS vaccinated BOOLEAN,
+  ADD COLUMN IF NOT EXISTS deworming_last_date TEXT,
+  ADD COLUMN IF NOT EXISTS deworming_notes TEXT,
+  ADD COLUMN IF NOT EXISTS insurance JSONB;
+
+ALTER TABLE IF EXISTS archived_patients
+  ADD COLUMN IF NOT EXISTS dob TEXT,
+  ADD COLUMN IF NOT EXISTS weight_unit TEXT,
+  ADD COLUMN IF NOT EXISTS color TEXT,
+  ADD COLUMN IF NOT EXISTS microchip_id TEXT,
+  ADD COLUMN IF NOT EXISTS neutered BOOLEAN,
+  ADD COLUMN IF NOT EXISTS owner_address TEXT,
+  ADD COLUMN IF NOT EXISTS owner_address_structured JSONB,
+  ADD COLUMN IF NOT EXISTS emergency_contact JSONB,
+  ADD COLUMN IF NOT EXISTS registration_date TEXT,
+  ADD COLUMN IF NOT EXISTS clinic TEXT,
+  ADD COLUMN IF NOT EXISTS photo_url TEXT,
+  ADD COLUMN IF NOT EXISTS medical_alerts JSONB,
+  ADD COLUMN IF NOT EXISTS allergies JSONB,
+  ADD COLUMN IF NOT EXISTS chronic_conditions JSONB,
+  ADD COLUMN IF NOT EXISTS behavioral_warnings JSONB,
+  ADD COLUMN IF NOT EXISTS vaccinated BOOLEAN,
+  ADD COLUMN IF NOT EXISTS deworming_last_date TEXT,
+  ADD COLUMN IF NOT EXISTS deworming_notes TEXT,
+  ADD COLUMN IF NOT EXISTS insurance JSONB;

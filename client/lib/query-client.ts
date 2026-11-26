@@ -14,8 +14,8 @@ export function getApiUrl(): string {
       // Not localhost → use same-origin (use current domain)
       return window.location.origin;
     }
-    // Localhost → use explicit localhost for web
-    return "http://localhost:5000";
+    // Localhost → prefer explicit env var, fallback to Docker-mapped backend port
+    return process.env.EXPO_PUBLIC_API_URL || "http://localhost:5002";
   }
 
   // 2. For native app: use explicit env var if set
@@ -29,7 +29,7 @@ export function getApiUrl(): string {
   }
 
   // 4. Native fallback
-  return "http://localhost:5000";
+  return "http://localhost:5002";
 }
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {

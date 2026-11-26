@@ -1,11 +1,14 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { View, ScrollView, Pressable, Alert, Modal, FlatList } from 'react-native';
+import { View, ScrollView, Pressable, Alert, Platform } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
 import { ThemedTextInput } from '@/components/ThemedTextInput';
+import { DateInput } from '@/components/DateInput';
+import { TimeInput12Hour } from '@/components/TimeInput12Hour';
+import { useToast } from '@/components/Toast';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { storage } from '@/lib/storage';
@@ -16,50 +19,169 @@ interface EstimateFormProps {
   isEstimateMode?: boolean;
   initialData?: Bill | null;
   petId?: string;
-  staff?: string[];
+  patientOverride?: any;
+  staff?: any[];  // Staff objects with id and name
   onSave?: (bill: Bill) => void | Promise<void>;
   onCancel?: () => void;
   showAddTodaysBillables?: boolean;
   autoGenerateRef?: boolean;
   generatedRef?: string;
+  scanEvent?: { key: string; item: BillLineItem } | null;
+  titleOverride?: string;
+  saveLabelOverride?: string;
+  hideNotes?: boolean;
+  hidePaymentDetails?: boolean;
 }
 
 export function EstimateForm({
   isEstimateMode = true,
   initialData = null,
   petId = '',
+  patientOverride,
   staff = [],
   onSave,
   onCancel,
   showAddTodaysBillables = true,
   autoGenerateRef = false,
   generatedRef = '',
+  scanEvent = null,
+  titleOverride,
+  saveLabelOverride,
+  hideNotes = false,
+  hidePaymentDetails = false,
 }: EstimateFormProps) {
   const { theme } = useTheme();
+  const { showToast } = useToast();
 
   // Form state
   const [ref, setRef] = useState(initialData?.ref || generatedRef || '');
   const [date, setDate] = useState(initialData?.date || new Date().toISOString().split('T')[0]);
+  const [time, setTime] = useState(() => {
+    if (initialData?.time) return initialData.time;
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  });
   const [status, setStatus] = useState<Bill['status']>(
-    initialData?.paymentStatus || 
-    initialData?.status || 
+    initialData?.paymentStatus ||
+    initialData?.status ||
     (isEstimateMode ? 'draft' : 'issued')
   );
-  const [responsible, setResponsible] = useState(initialData?.responsible || staff[0] || '');
+  
+  // Find staff from initialData
+  const getInitialStaff = () => {
+    if (initialData?.staffId) {
+      // Look up by ID
+      const found = staff.find((s: any) => s.id === initialData.staffId);
+      if (found) return found;
+    }
+    if (initialData?.responsible) {
+      // Look up by name (backwards compatibility)
+      const found = staff.find((s: any) => s.name === initialData.responsible);
+      if (found) return found;
+    }
+    // Default to first staff
+    return staff[0] || null;
+  };
+
+  const [selectedStaff, setSelectedStaff] = useState<any>(getInitialStaff());
+  const [responsibleQuery, setResponsibleQuery] = useState(selectedStaff?.name || '');
   const [items, setItems] = useState<BillLineItem[]>(initialData?.items || []);
   const [discountPercent, setDiscountPercent] = useState(initialData?.discountPercent || 0);
   const [taxPercent, setTaxPercent] = useState(initialData?.taxPercent || 0);
   const [notes, setNotes] = useState(initialData?.notes || '');
   const [payments, setPayments] = useState<PaymentEntry[]>(initialData?.payments || []);
   const [paidAmount, setPaidAmount] = useState(initialData?.paidAmount || 0);
-  const [paymentMode, setPaymentMode] = useState<Bill['paymentMode']>(initialData?.paymentMode || 'Cash');
+  const [isInsuranceClaim, setIsInsuranceClaim] = useState(Boolean(initialData?.isInsuranceClaim));
+  // Helper function to convert UI payment mode to database format
+  const toDatabasePaymentMode = (mode: Bill['paymentMode']): string => {
+    const modeMap: Record<string, string> = {
+      'Cash': 'cash',
+      'PayPal': 'paypal',
+      'Bank Transfer': 'bank_transfer',
+      'Card': 'card',
+      'Other': 'other',
+    };
+    const result = (mode && modeMap[mode]) || 'cash';
+    console.log('🔄 toDatabasePaymentMode:', { input: mode, output: result });
+    return result;
+  };
+
+  // Helper function to normalize payment mode from database format to UI format
+  const normalizePaymentMode = (mode: string | undefined): Bill['paymentMode'] => {
+    if (!mode) return 'Cash';
+    const modeMap: Record<string, Bill['paymentMode']> = {
+      'cash': 'Cash',
+      'paypal': 'PayPal',
+      'bank_transfer': 'Bank Transfer',
+      'card': 'Card',
+      'other': 'Other',
+      'easypaisa': 'Other',
+      'jazzcash': 'Other',
+    };
+    return modeMap[mode.toLowerCase()] || 'Cash';
+  };
+  
+  const [paymentMode, setPaymentMode] = useState<Bill['paymentMode']>(normalizePaymentMode(initialData?.paymentMode));
+
+  useEffect(() => {
+    const nextDate = initialData?.date || new Date().toISOString().split('T')[0];
+    const nextTime = initialData?.time || (() => {
+      const now = new Date();
+      return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    })();
+    setRef(initialData?.ref || generatedRef || '');
+    setDate(nextDate);
+    setTime(nextTime);
+    setStatus(
+      (initialData?.paymentStatus || initialData?.status || (isEstimateMode ? 'draft' : 'issued')) as Bill['status']
+    );
+    
+    // Update selected staff
+    let staffToSet = null;
+    if (initialData?.staffId) {
+      staffToSet = staff.find((s: any) => s.id === initialData.staffId);
+    } else if (initialData?.responsible) {
+      staffToSet = staff.find((s: any) => s.name === initialData.responsible);
+    }
+    if (!staffToSet) staffToSet = staff[0] || null;
+    setSelectedStaff(staffToSet);
+    setResponsibleQuery(staffToSet?.name || '');
+    
+    setItems(initialData?.items || []);
+    setDiscountPercent(initialData?.discountPercent || 0);
+    setTaxPercent(initialData?.taxPercent || 0);
+    setNotes(initialData?.notes || '');
+    setPayments(initialData?.payments || []);
+    setPaidAmount(initialData?.paidAmount || 0);
+    setPaymentMode(normalizePaymentMode(initialData?.paymentMode));
+    setIsInsuranceClaim(Boolean(initialData?.isInsuranceClaim));
+  }, [initialData, generatedRef, isEstimateMode, staff]);
+
+  useEffect(() => {
+    if (!scanEvent) return;
+    setItems((prev) => {
+      const matchIndex = prev.findIndex((it) => {
+        if (scanEvent.item.inventoryItemId && it.inventoryItemId) {
+          return scanEvent.item.inventoryItemId === it.inventoryItemId;
+        }
+        return it.description === scanEvent.item.description;
+      });
+      if (matchIndex >= 0) {
+        const next = [...prev];
+        const current = next[matchIndex];
+        const nextQty = (current.quantity || 1) + (scanEvent.item.quantity || 1);
+        next[matchIndex] = { ...current, quantity: nextQty };
+        return next;
+      }
+      return [...prev, scanEvent.item];
+    });
+  }, [scanEvent?.key]);
 
   // Category-based item selection
-  const [showAddItemModal, setShowAddItemModal] = useState(false);
-  const [selectedCategory, setSelectedCategory] = useState<'medicine' | 'procedure' | 'vaccination' | 'deworming' | null>(null);
   const [inventory, setInventory] = useState<any[]>([]);
-  const [filteredInventory, setFilteredInventory] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [showInventoryDropdown, setShowInventoryDropdown] = useState(false);
+  const [customItemQuery, setCustomItemQuery] = useState('');
 
   // Load inventory on mount
   useEffect(() => {
@@ -75,33 +197,48 @@ export function EstimateForm({
     }
   };
 
-  // Filter inventory based on selected category
-  useEffect(() => {
-    if (!selectedCategory || !inventory.length) {
-      setFilteredInventory([]);
-      return;
-    }
+  const responsibleMatches = responsibleQuery.trim().length >= 2
+    ? staff
+        .filter((s: any) => s.name?.toLowerCase().includes(responsibleQuery.trim().toLowerCase()))
+        .slice(0, 8)
+    : [];
 
-    let filtered = [];
-    if (selectedCategory === 'medicine') {
-      filtered = inventory.filter((item: any) => item.type === 'medicine' || item.category === 'medicine' || item.category === 'Medicine');
-    } else if (selectedCategory === 'procedure') {
-      filtered = inventory.filter((item: any) => item.type === 'procedure' || item.category === 'procedure' || item.category === 'Procedure');
-    } else if (selectedCategory === 'vaccination') {
-      filtered = inventory.filter((item: any) => item.type === 'vaccine' || item.type === 'vaccination' || item.category === 'vaccination' || item.category === 'Vaccination');
-    } else if (selectedCategory === 'deworming') {
-      filtered = inventory.filter((item: any) => item.type === 'deworming' || item.category === 'deworming' || item.category === 'Deworming');
-    }
+  // Get category from inventory item type
+  const getCategoryFromType = (type?: string) => {
+    if (!type) return 'other';
+    const t = type.toLowerCase();
+    if (t === 'medicine' || t === 'medication') return 'medication';
+    if (t === 'procedure') return 'procedure';
+    if (t === 'vaccine' || t === 'vaccination') return 'vaccination';
+    if (t === 'deworming') return 'deworming';
+    if (t === 'store') return 'store';
+    return 'other';
+  };
 
-    // Apply search query
-    if (searchQuery.trim()) {
-      filtered = filtered.filter((item: any) =>
-        (item.name || '').toLowerCase().includes(searchQuery.toLowerCase())
-      );
-    }
+  // Get matches from inventory for search query
+  const getInventoryMatches = (query: string, limit = 8) => {
+    const q = query.trim().toLowerCase();
+    if (q.length < 2 || !inventory.length) return [];
 
-    setFilteredInventory(filtered);
-  }, [selectedCategory, inventory, searchQuery]);
+    return inventory
+      .filter((item: any) => (item.name || '').toLowerCase().includes(q))
+      .slice(0, limit);
+  };
+
+  const inventoryMatches = searchQuery.trim().length >= 2 ? getInventoryMatches(searchQuery) : [];
+
+  // Helper function to get category label for display
+  const getCategoryLabel = (category?: string) => {
+    if (!category) return 'Item';
+    const cat = category.toLowerCase();
+    if (cat === 'medication' || cat === 'medicine') return 'Medicine';
+    if (cat === 'vaccination' || cat === 'vaccine') return 'Vaccination';
+    if (cat === 'procedure') return 'Procedure';
+    if (cat === 'store') return 'Store Item';
+    if (cat === 'deworming') return 'Deworming';
+    if (cat === 'other') return 'Item';
+    return 'Item';
+  };
 
   const computeTotals = useMemo(() => {
     // Calculate subtotal by subtracting per-item discounts from each line
@@ -136,19 +273,21 @@ export function EstimateForm({
   };
 
   const addCategoryItem = (inventoryItem: any) => {
+    const category = getCategoryFromType(inventoryItem.type);
     const newItem: BillLineItem = {
-      id: `${selectedCategory}-${Date.now()}`,
+      id: `${category}-${Date.now()}`,
       description: inventoryItem.name || 'Item',
-      category: selectedCategory === 'medicine' ? 'medication' : selectedCategory === 'procedure' ? 'procedure' : selectedCategory === 'vaccination' ? 'vaccination' : selectedCategory === 'deworming' ? 'deworming' : 'medication',
+      category: category,
       quantity: 1,
       unitPrice: inventoryItem.price || 0,
       discountPercent: 0,
       discountAmount: 0,
+      inventoryItemId: inventoryItem.id,
     };
     setItems((p) => [...p, newItem]);
-    setShowAddItemModal(false);
-    setSelectedCategory(null);
+    // Clear search and hide dropdown
     setSearchQuery('');
+    setShowInventoryDropdown(false);
   };
 
   const updateLine = (id: string, updates: Partial<BillLineItem>) => {
@@ -176,56 +315,113 @@ export function EstimateForm({
   const addTodaysBillables = async () => {
     if (!petId) return Alert.alert('No pet', 'Pet id not provided');
     const today = new Date().toISOString().split('T')[0];
-    const [prescriptions, vaccinations, procedures, diagnoses, inventory] = await Promise.all([
+    const [prescriptions, vaccinations, procedures, inventory] = await Promise.all([
       storage.getPrescriptions(petId),
       storage.getVaccinations(petId),
       storage.getProcedures(petId),
-      storage.getDiagnoses(petId),
       storage.getInventory(),
     ]);
     const byDate = (rec: any, field = 'date') =>
       (rec || []).filter((r: any) => (r[field] || '').split('T')[0] === today);
-    const rx = byDate(prescriptions, 'date').map((p: any) => ({
-      id: `rx-${p.id}`,
-      description: p.medicine || 'Medicine',
-      category: 'medication',
-      quantity: 1,
-      unitPrice: inventory.find((i: any) =>
+    const rx = byDate(prescriptions, 'date').flatMap((p: any) => {
+      // If prescription has multiple medications, add each one separately
+      if (Array.isArray(p.medications) && p.medications.length > 0) {
+        return p.medications.map((med: any, idx: number) => {
+          const matchedInventory = inventory.find((i: any) =>
+            String(i.name || '').toLowerCase().includes(String(med.name || '').toLowerCase())
+          );
+          const savedPrice = Number(med?.price ?? med?.unitPrice ?? med?.inventoryPrice);
+          const unitPrice = Number.isFinite(savedPrice) ? savedPrice : Number(matchedInventory?.price || 0);
+          const savedQty = Number(med?.quantity ?? med?.qty ?? 1);
+          const quantity = Number.isFinite(savedQty) && savedQty > 0 ? savedQty : 1;
+          return {
+            id: `rx-${p.id}-${idx}`,
+            description: med.name || 'Medicine',
+            category: 'medication',
+            quantity,
+            unitPrice,
+            inventoryItemId: med?.inventoryId || matchedInventory?.id,
+          };
+        });
+      }
+      // Legacy single-medicine prescription
+      const matchedInventory = inventory.find((i: any) =>
         String(i.name || '').toLowerCase().includes(String(p.medicine || '').toLowerCase())
-      )?.price || 0,
-    }));
-    const vac = byDate(vaccinations, 'administeredDate').map((v: any) => ({
-      id: `vac-${v.id}`,
-      description: v.vaccineName || 'Vaccine',
-      category: 'medication',
-      quantity: 1,
-      unitPrice: v.total || v.cost || 0,
-    }));
-    const proc = byDate(procedures, 'date').map((pr: any) => ({
-      id: `proc-${pr.id}`,
-      description: pr.name || 'Procedure',
-      category: 'procedure',
-      quantity: 1,
-      unitPrice: pr.price || 0,
-    }));
-    const dx = byDate(diagnoses, 'date').map((d: any) => ({
-      id: `dx-${d.id}`,
-      description: d.diagnosis || 'Consult',
-      category: 'service',
-      quantity: 1,
-      unitPrice: 0,
-    }));
-    const combined = [...rx, ...vac, ...proc, ...dx];
-    if (!combined.length) return Alert.alert('No billables', 'No billable items found for today');
+      );
+      return [{
+        id: `rx-${p.id}`,
+        description: p.medicine || 'Medicine',
+        category: 'medication',
+        quantity: 1,
+        unitPrice: Number(matchedInventory?.price || 0),
+        inventoryItemId: matchedInventory?.id,
+      }];
+    });
+    const vac = byDate(vaccinations, 'administeredDate').flatMap((v: any) => {
+      // If vaccination has multiple items, add each one separately
+      if (Array.isArray(v.items) && v.items.length > 0) {
+        return v.items.map((item: any, idx: number) => ({
+          id: `vac-${v.id}-${idx}`,
+          description: item.vaccineName || 'Vaccine',
+          category: 'vaccination',
+          quantity: item.quantity || 1,
+          unitPrice: item.cost || 0,
+        }));
+      }
+      // Legacy single-item vaccination
+      return [{
+        id: `vac-${v.id}`,
+        description: v.vaccineName || 'Vaccine',
+        category: 'vaccination',
+        quantity: 1,
+        unitPrice: v.total || v.cost || 0,
+      }];
+    });
+    const proc = byDate(procedures, 'date').flatMap((pr: any) => {
+      const items = Array.isArray(pr?.procedureItems) ? pr.procedureItems : [];
+      if (items.length > 0) {
+        return items.map((item: any, idx: number) => {
+          const savedPrice = Number(item?.price ?? item?.unitPrice ?? item?.inventoryPrice);
+          const unitPrice = Number.isFinite(savedPrice) ? savedPrice : 0;
+          return {
+            id: `proc-${pr.id}-${idx}`,
+            description: item?.name || pr?.name || 'Procedure',
+            category: 'procedure',
+            quantity: 1,
+            unitPrice,
+            inventoryItemId: item?.inventoryId || item?.id,
+          };
+        });
+      }
+      const fallbackPrice = Number(pr?.price);
+      return [{
+        id: `proc-${pr.id}`,
+        description: pr?.name || 'Procedure',
+        category: 'procedure',
+        quantity: 1,
+        unitPrice: Number.isFinite(fallbackPrice) ? fallbackPrice : 0,
+      }];
+    });
+    const combined = [...rx, ...vac, ...proc];
+    if (!combined.length) {
+      showToast('No billable items found', 'warning');
+      return;
+    }
     setItems((p) => [...p, ...combined]);
-    Alert.alert('Added', `Added ${combined.length} items to ${isEstimateMode ? 'estimate' : 'invoice'}`);
+    showToast('Items added', 'success');
   };
 
 
 
   const handleSave = async () => {
-    if (!date) return Alert.alert('Validation', 'Please provide a date');
-    if (autoGenerateRef && !ref) return Alert.alert('Validation', 'Reference number not generated');
+    if (!date) {
+      showToast('Missing required fields', 'warning');
+      return;
+    }
+    if (autoGenerateRef && !ref) {
+      showToast('Missing required fields', 'warning');
+      return;
+    }
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
@@ -234,9 +430,11 @@ export function EstimateForm({
       petId: petId || 'unknown',
       ref: ref || `${isEstimateMode ? 'EST' : 'INV'}-${Date.now()}`,
       date,
+      time,
       status: isEstimateMode ? 'draft' : (status as any),
       type: isEstimateMode ? 'estimate' : 'invoice',
-      responsible,
+      staffId: selectedStaff?.id || 'unknown',
+      responsible: selectedStaff?.name || '',  // Keep for backwards compatibility
       items,
       discountPercent,
       taxPercent,
@@ -245,19 +443,33 @@ export function EstimateForm({
       notes,
       subtotal: computeTotals.subtotal,
       discountAmount: computeTotals.discount,
+      tax: computeTotals.tax,
     };
 
     // Add payment fields for invoices only
     if (!isEstimateMode) {
-      payload.paymentStatus = status as 'paid' | 'partially_paid' | 'due';
-      payload.paidAmount = status === 'partially_paid' ? paidAmount : 0;
-      payload.balanceAmount = computeTotals.balance;
-      payload.paymentMode = paymentMode || 'Cash';
-      console.log('💾 Saving invoice with payment data:', {
-        paymentStatus: payload.paymentStatus,
-        paidAmount: payload.paidAmount,
-        balanceAmount: payload.balanceAmount,
-        total: payload.total,
+      // Use status for payment status (issued, partially_paid, paid)
+      const paymentStatus = status as 'paid' | 'partially_paid' | 'issued';
+      const totalAmount = computeTotals.total;
+      const paid = paymentStatus === 'paid' ? totalAmount : (paymentStatus === 'partially_paid' ? paidAmount : 0);
+      const balance = paymentStatus === 'paid' ? 0 : Math.max(0, totalAmount - paid);
+      const dbPaymentMode = toDatabasePaymentMode(paymentMode);
+      
+      payload.paymentStatus = paymentStatus;
+      payload.paidAmount = paid;
+      payload.balanceAmount = balance;
+      payload.paymentMode = dbPaymentMode;
+      payload.isInsuranceClaim = isInsuranceClaim;
+      
+      console.log('💾 EstimateForm - Preparing invoice payload:', {
+        'Form State - status': status,
+        'Form State - paymentMode': paymentMode,
+        'Payload - paymentStatus': payload.paymentStatus,
+        'Payload - paymentMode (UI)': paymentMode,
+        'Payload - paymentMode (DB)': payload.paymentMode,
+        'Payload - paidAmount': payload.paidAmount,
+        'Payload - balanceAmount': payload.balanceAmount,
+        'Payload - total': payload.total,
       });
     }
 
@@ -272,25 +484,40 @@ export function EstimateForm({
     });
 
     if (onSave) {
-      await onSave(payload);
+      try {
+        await onSave(payload);
+      } catch (error) {
+        console.error('Failed to save bill:', error);
+        showToast('Failed to save bill', 'error');
+      }
     }
   };
 
   return (
     <View style={{ flex: 1 }}>
+      {/* Hidden barcode input - stays focused to capture scanner input */}
+      {Platform.OS === 'web' && (
+        <ThemedTextInput
+          style={{ display: 'none' }}
+          autoFocus
+        />
+      )}
       <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
         <ThemedText type="h3">
-          {initialData
-            ? `Edit ${isEstimateMode ? 'Estimate' : 'Invoice'}`
-            : `New ${isEstimateMode ? 'Estimate' : 'Invoice'}`}
+          {titleOverride ?? (isEstimateMode ? 'Estimate' : 'Invoice')}
         </ThemedText>
 
-        {/* Reference and Date */}
+        {/* Reference, Date, and Time in One Row */}
         <View style={{ flexDirection: 'row', marginTop: Spacing.lg, gap: Spacing.md }}>
-          <View style={{ flex: 1 }}>
-            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-              {autoGenerateRef ? 'Reference (Auto-generated)' : 'Reference'}
-            </ThemedText>
+          <View style={{ minWidth: 180, maxWidth: 220 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                {autoGenerateRef ? 'Reference ' : 'Reference * '}
+              </ThemedText>
+              <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+              </ThemedText>
+            </View>
               <View
                 style={{
                   borderWidth: 1,
@@ -308,11 +535,16 @@ export function EstimateForm({
               </View>
           </View>
 
-          <View style={{ width: 120 }}>
-            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-              Date
-            </ThemedText>
-            <ThemedTextInput
+          <View style={{ flex: 1, minWidth: 120 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                Date *{' '}
+              </ThemedText>
+              <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+              </ThemedText>
+            </View>
+            <DateInput
               value={date}
               onChangeText={setDate}
               placeholder="YYYY-MM-DD"
@@ -327,40 +559,62 @@ export function EstimateForm({
               }}
             />
           </View>
+
+          <View style={{ flex: 1, minWidth: 110 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                Time{' '}
+              </ThemedText>
+              <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                    *
+              </ThemedText>
+            </View>
+            <TimeInput12Hour value={time} onChange={setTime} />
+          </View>
         </View>
 
         {/* Responsible Staff */}
         <View style={{ marginTop: Spacing.lg }}>
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-            Responsible Staff
-          </ThemedText>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: Spacing.sm }}>
-            {staff.map((s) => (
-              <Pressable
-                key={s}
-                onPress={() => setResponsible(s)}
-                style={{
-                  paddingHorizontal: Spacing.md,
-                  paddingVertical: Spacing.sm,
-                  borderRadius: BorderRadius.md,
-                  marginRight: Spacing.sm,
-                  backgroundColor: responsible === s ? theme.primary : theme.backgroundSecondary,
-                }}
-              >
-                <ThemedText
-                  type="small"
-                  style={{ color: responsible === s ? theme.buttonText : theme.text }}
-                >
-                  {s}
-                </ThemedText>
-              </Pressable>
-            ))}
-          </ScrollView>
-          {responsible ? (
-            <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 4 }}>
-              Selected: {responsible}
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+            <ThemedText type="small" style={{ color: theme.textSecondary }}>
+              Responsible Staff{' '}
             </ThemedText>
-          ) : null}
+            <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+            </ThemedText>
+          </View>
+          <ThemedTextInput
+            value={responsibleQuery}
+            onChangeText={(text) => {
+              setResponsibleQuery(text);
+              // Check if exact match exists
+              const match = staff.find((s: any) => s.name === text);
+              if (match) {
+                setSelectedStaff(match);
+              } else {
+                setSelectedStaff(null);
+              }
+            }}
+            placeholder="Search staff name"
+            placeholderTextColor={theme.textSecondary}
+            style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.md }}
+          />
+          {responsibleMatches.length > 0 && (
+            <View style={{ backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+              {responsibleMatches.map((staffMember: any) => (
+                <Pressable
+                  key={staffMember.id}
+                  onPress={() => {
+                    setSelectedStaff(staffMember);
+                    setResponsibleQuery(staffMember.name);
+                  }}
+                  style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                >
+                  <ThemedText type="small">{staffMember.name}</ThemedText>
+                </Pressable>
+              ))}
+            </View>
+          )}
         </View>
 
 
@@ -369,7 +623,10 @@ export function EstimateForm({
         <ThemedText type="h4" style={{ marginTop: Spacing.lg }}>
           Line Items
         </ThemedText>
-        {items.map((it) => (
+        {items.map((it) => {
+          const categoryLabel = getCategoryLabel(it.category);
+          
+          return (
           <View
             key={it.id}
             style={{
@@ -379,9 +636,21 @@ export function EstimateForm({
               backgroundColor: theme.backgroundSecondary,
             }}
           >
-            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs, fontWeight: '600' }}>
-              Name of Item
-            </ThemedText>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs, gap: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Name of Item
+              </ThemedText>
+              <View style={{ 
+                paddingHorizontal: Spacing.sm, 
+                paddingVertical: 2, 
+                borderRadius: 4, 
+                backgroundColor: theme.primaryLight 
+              }}>
+                <ThemedText type="small" style={{ color: theme.primary, fontSize: 10, fontWeight: '600' }}>
+                  {categoryLabel}
+                </ThemedText>
+              </View>
+            </View>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <View style={{ flex: 1 }}>
                 <ThemedTextInput
@@ -407,254 +676,310 @@ export function EstimateForm({
               </Pressable>
             </View>
 
-            {/* Quantity and Unit Price */}
-            <View style={{ flexDirection: 'row', marginTop: Spacing.md, gap: Spacing.md, alignItems: 'flex-start' }}>
-              <View style={{ width: 80 }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs, fontWeight: '600' }}>
+            {/* Quantity, Unit Price, Discount - All inline with labels beside fields */}
+            <View style={{ marginTop: Spacing.md }}>
+              <View style={{ flexDirection: 'row', gap: Spacing.sm, alignItems: 'center' }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
                   Qty
                 </ThemedText>
-                <ThemedTextInput
-                  value={String(it.quantity)}
-                  onChangeText={(t) => updateLine(it.id, { quantity: Number(t) || 0 })}
-                  placeholder="Qty"
-                  keyboardType="numeric"
-                  placeholderTextColor={theme.textSecondary}
-                  style={{
-                    borderWidth: 1,
-                    borderColor: theme.border,
-                    borderRadius: BorderRadius.md,
-                    padding: Spacing.md,
-                    color: theme.text,
-                    backgroundColor: theme.backgroundDefault,
-                  }}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs, fontWeight: '600' }}>
+                <View style={{ width: 70 }}>
+                  <ThemedTextInput
+                    value={String(it.quantity)}
+                    onChangeText={(t) => updateLine(it.id, { quantity: Number(t) || 0 })}
+                    placeholder="1"
+                    keyboardType="numeric"
+                    placeholderTextColor={theme.textSecondary}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                      borderRadius: BorderRadius.md,
+                      padding: Spacing.md,
+                      color: theme.text,
+                      backgroundColor: theme.backgroundDefault,
+                    }}
+                  />
+                </View>
+                
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600', marginLeft: Spacing.sm }}>
                   Unit Price
                 </ThemedText>
-                <ThemedTextInput
-                  value={String(it.unitPrice)}
-                  onChangeText={(t) => updateLine(it.id, { unitPrice: Number(t) || 0 })}
-                  placeholder="Unit price"
-                  keyboardType="numeric"
-                  placeholderTextColor={theme.textSecondary}
-                  style={{
-                    borderWidth: 1,
-                    borderColor: theme.border,
-                    borderRadius: BorderRadius.md,
-                    padding: Spacing.md,
-                    color: theme.text,
-                    backgroundColor: theme.backgroundDefault,
-                  }}
-                />
-              </View>
-            </View>
+                <View style={{ flex: 1 }}>
+                  <ThemedTextInput
+                    value={String(it.unitPrice)}
+                    onChangeText={(t) => updateLine(it.id, { unitPrice: Number(t) || 0 })}
+                    placeholder="0"
+                    keyboardType="numeric"
+                    placeholderTextColor={theme.textSecondary}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                      borderRadius: BorderRadius.md,
+                      padding: Spacing.md,
+                      color: theme.text,
+                      backgroundColor: theme.backgroundDefault,
+                    }}
+                  />
+                </View>
 
-            {/* Item Discount Section */}
-            <View style={{ marginTop: Spacing.md, padding: Spacing.md, backgroundColor: theme.backgroundDefault, borderRadius: BorderRadius.md }}>
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm, fontWeight: '600' }}>
-                Item Discount
-              </ThemedText>
-
-              {/* Discount Percentage */}
-              <View style={{ marginBottom: Spacing.sm }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600', marginLeft: Spacing.sm }}>
                   Discount %
                 </ThemedText>
-                <ThemedTextInput
-                  value={String(it.discountPercent || 0)}
-                  onChangeText={(t) => updateLine(it.id, { discountPercent: Number(t) || 0 })}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  placeholderTextColor={theme.textSecondary}
-                  style={{
-                    borderWidth: 1,
-                    borderColor: theme.border,
-                    borderRadius: BorderRadius.md,
-                    padding: Spacing.md,
-                    color: theme.text,
-                    backgroundColor: theme.backgroundSecondary,
-                  }}
-                />
-              </View>
-
-              {/* Discount Amount */}
-              <View>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-                  Discount Amount (Rs)
-                </ThemedText>
-                <ThemedTextInput
-                  value={String(it.discountAmount || 0)}
-                  onChangeText={(t) => updateLine(it.id, { discountAmount: Number(t) || 0 })}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  placeholderTextColor={theme.textSecondary}
-                  style={{
-                    borderWidth: 1,
-                    borderColor: theme.border,
-                    borderRadius: BorderRadius.md,
-                    padding: Spacing.md,
-                    color: theme.text,
-                    backgroundColor: theme.backgroundSecondary,
-                  }}
-                />
+                <View style={{ width: 90 }}>
+                  <ThemedTextInput
+                    value={String(it.discountPercent || 0)}
+                    onChangeText={(t) => updateLine(it.id, { discountPercent: Number(t) || 0 })}
+                    placeholder="0"
+                    keyboardType="numeric"
+                    placeholderTextColor={theme.textSecondary}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                      borderRadius: BorderRadius.md,
+                      padding: Spacing.md,
+                      color: theme.text,
+                      backgroundColor: theme.backgroundDefault,
+                    }}
+                  />
+                </View>
               </View>
             </View>
 
             <ThemedText type="small" style={{ marginTop: Spacing.md, fontWeight: '600' }}>
-              Line total: Rs {(Math.max(0, (it.quantity * it.unitPrice) - (it.discountAmount || 0)) || 0).toFixed(2)}
+              Line total: £ {(Math.max(0, (it.quantity * it.unitPrice) - (it.discountAmount || 0)) || 0).toFixed(2)}
             </ThemedText>
           </View>
-        ))}
+          );
+        })}
 
-        {/* Category-based Item Selection Buttons */}
+        {/* Inventory Search with Autocomplete */}
         <View style={{ marginTop: Spacing.lg }}>
           <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.md }}>
-            Add Items by Category
+            Search & Add Inventory Items
           </ThemedText>
-          <View style={{ flexDirection: 'row', gap: Spacing.md }}>
-            <Pressable
-              onPress={() => {
-                setSelectedCategory('medicine');
-                setShowAddItemModal(true);
+          
+          <View style={{ position: 'relative', zIndex: 2 }}>
+            <ThemedTextInput
+              value={searchQuery}
+              onChangeText={(text) => {
+                setSearchQuery(text);
+                setShowInventoryDropdown(text.trim().length >= 2);
               }}
+              placeholder="Type at least 2 letters to search inventory..."
+              placeholderTextColor={theme.textSecondary}
               style={{
-                flex: 1,
-                paddingVertical: Spacing.md,
-                paddingHorizontal: Spacing.sm,
-                backgroundColor: theme.primary,
+                borderWidth: 1,
+                borderColor: theme.border,
                 borderRadius: BorderRadius.md,
-                alignItems: 'center',
+                padding: Spacing.md,
+                color: theme.text,
+                backgroundColor: theme.backgroundDefault,
               }}
-            >
-              <Feather name="package" size={18} color="#fff" style={{ marginBottom: Spacing.xs }} />
-              <ThemedText style={{ color: '#fff', fontSize: 12, fontWeight: '600' }}>Medicine</ThemedText>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                setSelectedCategory('procedure');
-                setShowAddItemModal(true);
-              }}
-              style={{
-                flex: 1,
-                paddingVertical: Spacing.md,
-                paddingHorizontal: Spacing.sm,
-                backgroundColor: theme.primary,
-                borderRadius: BorderRadius.md,
-                alignItems: 'center',
-              }}
-            >
-              <Feather name="activity" size={18} color="#fff" style={{ marginBottom: Spacing.xs }} />
-              <ThemedText style={{ color: '#fff', fontSize: 12, fontWeight: '600' }}>Procedure</ThemedText>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                setSelectedCategory('vaccination');
-                setShowAddItemModal(true);
-              }}
-              style={{
-                flex: 1,
-                paddingVertical: Spacing.md,
-                paddingHorizontal: Spacing.sm,
-                backgroundColor: theme.primary,
-                borderRadius: BorderRadius.md,
-                alignItems: 'center',
-              }}
-            >
-              <Feather name="shield" size={18} color="#fff" style={{ marginBottom: Spacing.xs }} />
-              <ThemedText style={{ color: '#fff', fontSize: 12, fontWeight: '600' }}>Vaccination</ThemedText>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                setSelectedCategory('deworming');
-                setShowAddItemModal(true);
-              }}
-              style={{
-                flex: 1,
-                paddingVertical: Spacing.md,
-                paddingHorizontal: Spacing.sm,
-                backgroundColor: theme.primary,
-                borderRadius: BorderRadius.md,
-                alignItems: 'center',
-              }}
-            >
-              <Feather name="droplet" size={18} color="#fff" style={{ marginBottom: Spacing.xs }} />
-              <ThemedText style={{ color: '#fff', fontSize: 12, fontWeight: '600' }}>Deworming</ThemedText>
-            </Pressable>
+            />
+            
+            {showInventoryDropdown && inventoryMatches.length > 0 && (
+              <View
+                style={{
+                  position: 'absolute',
+                  top: '100%',
+                  left: 0,
+                  right: 0,
+                  marginTop: 4,
+                  backgroundColor: theme.backgroundSecondary,
+                  borderRadius: BorderRadius.md,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  maxHeight: 300,
+                  overflow: 'hidden',
+                  shadowColor: '#000',
+                  shadowOffset: { width: 0, height: 2 },
+                  shadowOpacity: 0.25,
+                  shadowRadius: 3.84,
+                  elevation: 5,
+                }}
+              >
+                <ScrollView style={{ maxHeight: 300 }}>
+                  {inventoryMatches.map((item: any, index: number) => {
+                    const categoryLabel = getCategoryLabel(getCategoryFromType(item.type));
+                    return (
+                      <Pressable
+                        key={item.id}
+                        onPress={() => addCategoryItem(item)}
+                        style={{
+                          paddingHorizontal: Spacing.md,
+                          paddingVertical: Spacing.sm,
+                          borderBottomWidth: index < inventoryMatches.length - 1 ? 1 : 0,
+                          borderBottomColor: theme.border,
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <View style={{ flex: 1 }}>
+                            <ThemedText type="small" style={{ fontWeight: '600' }}>
+                              {item.name}
+                            </ThemedText>
+                            <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 2 }}>
+                              £ {Number(item.price || 0).toFixed(2)} • Stock: {item.stockQty || item.stock || 0}
+                            </ThemedText>
+                          </View>
+                          <View
+                            style={{
+                              paddingHorizontal: Spacing.sm,
+                              paddingVertical: 4,
+                              borderRadius: 4,
+                              backgroundColor: theme.primaryLight,
+                            }}
+                          >
+                            <ThemedText type="small" style={{ color: theme.primary, fontSize: 10, fontWeight: '600' }}>
+                              {categoryLabel}
+                            </ThemedText>
+                          </View>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            )}
+            
+            {showInventoryDropdown && inventoryMatches.length === 0 && searchQuery.trim().length >= 2 && (
+              <View
+                style={{
+                  position: 'absolute',
+                  top: '100%',
+                  left: 0,
+                  right: 0,
+                  marginTop: 4,
+                  backgroundColor: theme.backgroundSecondary,
+                  borderRadius: BorderRadius.md,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  padding: Spacing.md,
+                }}
+              >
+                <ThemedText type="small" style={{ color: theme.textSecondary, textAlign: 'center' }}>
+                  No items found matching "{searchQuery}"
+                </ThemedText>
+              </View>
+            )}
           </View>
 
-          {/* Generic Add Line Item Button (fallback) */}
-          <Button onPress={addLine} style={{ marginTop: Spacing.md }}>
-            + Add Custom Item
-          </Button>
+          {/* Add Custom Item - No Autocomplete */}
+          <View style={{ marginTop: Spacing.md }}>
+            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
+              Or add a custom item
+            </ThemedText>
+            <ThemedTextInput
+              value={customItemQuery}
+              onChangeText={setCustomItemQuery}
+              placeholder="Type custom item name..."
+              placeholderTextColor={theme.textSecondary}
+              style={{
+                borderWidth: 1,
+                borderColor: theme.border,
+                borderRadius: BorderRadius.md,
+                padding: Spacing.md,
+                color: theme.text,
+                backgroundColor: theme.backgroundDefault,
+                marginBottom: Spacing.xs,
+              }}
+            />
+            
+            <Button 
+              onPress={() => {
+                const customName = customItemQuery.trim();
+                if (customName.length > 0) {
+                  // Add as custom item with the typed name
+                  const newItem: BillLineItem = {
+                    id: `custom-${Date.now()}`,
+                    description: customName,
+                    category: 'other',
+                    quantity: 1,
+                    unitPrice: 0,
+                    discountPercent: 0,
+                    discountAmount: 0,
+                  };
+                  setItems((p) => [...p, newItem]);
+                  setCustomItemQuery('');
+                } else {
+                  Alert.alert('Enter a name', 'Please enter an item name');
+                }
+              }} 
+              style={{ marginTop: Spacing.xs }}
+            >
+              + Add Custom Item
+            </Button>
+          </View>
         </View>
 
         {/* Discount & Tax */}
         <View style={{ marginTop: Spacing.lg }}>
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-            Discount %
-          </ThemedText>
-          <ThemedTextInput
-            value={String(discountPercent)}
-            onChangeText={(t) => setDiscountPercent(Number(t) || 0)}
-            keyboardType="numeric"
-            placeholderTextColor={theme.textSecondary}
-            style={{
-              borderWidth: 1,
-              borderColor: theme.border,
-              borderRadius: BorderRadius.md,
-              padding: Spacing.md,
-              color: theme.text,
-              backgroundColor: theme.backgroundDefault,
-            }}
-          />
+          <View style={{ flexDirection: 'row', gap: Spacing.md }}>
+            <View style={{ flex: 1 }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
+                Discount %
+              </ThemedText>
+              <ThemedTextInput
+                value={String(discountPercent)}
+                onChangeText={(t) => setDiscountPercent(Number(t) || 0)}
+                keyboardType="numeric"
+                placeholderTextColor={theme.textSecondary}
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  borderRadius: BorderRadius.md,
+                  padding: Spacing.md,
+                  color: theme.text,
+                  backgroundColor: theme.backgroundDefault,
+                }}
+              />
+            </View>
 
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs, marginTop: Spacing.lg }}>
-            Tax %
-          </ThemedText>
-          <ThemedTextInput
-            value={String(taxPercent)}
-            onChangeText={(t) => setTaxPercent(Number(t) || 0)}
-            keyboardType="numeric"
-            placeholderTextColor={theme.textSecondary}
-            style={{
-              borderWidth: 1,
-              borderColor: theme.border,
-              borderRadius: BorderRadius.md,
-              padding: Spacing.md,
-              color: theme.text,
-              backgroundColor: theme.backgroundDefault,
-            }}
-          />
+            <View style={{ flex: 1 }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
+                Tax %
+              </ThemedText>
+              <ThemedTextInput
+                value={String(taxPercent)}
+                onChangeText={(t) => setTaxPercent(Number(t) || 0)}
+                keyboardType="numeric"
+                placeholderTextColor={theme.textSecondary}
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  borderRadius: BorderRadius.md,
+                  padding: Spacing.md,
+                  color: theme.text,
+                  backgroundColor: theme.backgroundDefault,
+                }}
+              />
+            </View>
+          </View>
         </View>
 
         {/* Notes */}
-        <View style={{ marginTop: Spacing.lg }}>
-          <ThemedText type="h4" style={{ marginBottom: Spacing.md }}>
-            Notes
-          </ThemedText>
-          <ThemedTextInput
-            value={notes}
-            onChangeText={setNotes}
-            placeholder="Add any additional notes"
-            placeholderTextColor={theme.textSecondary}
-            multiline
-            numberOfLines={4}
-            style={{
-              borderWidth: 1,
-              borderColor: theme.border,
-              borderRadius: BorderRadius.md,
-              padding: Spacing.md,
-              color: theme.text,
-              backgroundColor: theme.backgroundDefault,
-              textAlignVertical: 'top',
-            }}
-          />
-        </View>
+        {!hideNotes && (
+          <View style={{ marginTop: Spacing.lg }}>
+            <ThemedText type="h4" style={{ marginBottom: Spacing.md }}>
+              Notes
+            </ThemedText>
+            <ThemedTextInput
+              value={notes}
+              onChangeText={setNotes}
+              placeholder="Add any additional notes"
+              placeholderTextColor={theme.textSecondary}
+              multiline
+              numberOfLines={4}
+              style={{
+                borderWidth: 1,
+                borderColor: theme.border,
+                borderRadius: BorderRadius.md,
+                padding: Spacing.md,
+                color: theme.text,
+                backgroundColor: theme.backgroundDefault,
+                textAlignVertical: 'top',
+              }}
+            />
+          </View>
+        )}
 
         {/* Summary with Payment Status for Invoices */}
         <View
@@ -665,10 +990,10 @@ export function EstimateForm({
             backgroundColor: theme.backgroundSecondary,
           }}
         >
-          <ThemedText type="small">Subtotal: Rs {computeTotals.subtotal.toFixed(2)}</ThemedText>
+          <ThemedText type="small">Subtotal: £ {computeTotals.subtotal.toFixed(2)}</ThemedText>
 
           {/* Payment Status - Invoices Only */}
-          {!isEstimateMode && (
+          {!hidePaymentDetails && !isEstimateMode && (
             <View style={{ marginTop: Spacing.md }}>
               <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm, fontWeight: '600' }}>
                 Payment Status
@@ -677,7 +1002,10 @@ export function EstimateForm({
                 {(['issued', 'partially_paid', 'paid'] as const).map((stat) => (
                   <Pressable
                     key={stat}
-                    onPress={() => setStatus(stat)}
+                    onPress={() => {
+                      console.log('💰 Payment status selected:', stat);
+                      setStatus(stat);
+                    }}
                     style={{
                       flex: 1,
                       paddingVertical: Spacing.sm,
@@ -702,16 +1030,37 @@ export function EstimateForm({
             </View>
           )}
 
-          {!isEstimateMode && (
+          {!hidePaymentDetails && !isEstimateMode && (
             <View style={{ marginTop: Spacing.md }}>
+              <Pressable
+                onPress={() => setIsInsuranceClaim((prev) => !prev)}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: Spacing.sm,
+                  marginBottom: Spacing.sm,
+                }}
+              >
+                <Feather
+                  name={isInsuranceClaim ? 'check-square' : 'square'}
+                  size={18}
+                  color={isInsuranceClaim ? theme.primary : theme.textSecondary}
+                />
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                  Insurance Billing
+                </ThemedText>
+              </Pressable>
               <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm, fontWeight: '600' }}>
                 Mode of Payment
               </ThemedText>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
-                {(['Cash', 'Easypaisa', 'JazzCash', 'Bank Transfer', 'Card', 'Other'] as const).map((mode) => (
+                {(['Cash', 'PayPal', 'Bank Transfer', 'Card', 'Other'] as const).map((mode) => (
                   <Pressable
                     key={mode}
-                    onPress={() => setPaymentMode(mode)}
+                    onPress={() => {
+                      console.log('💳 Payment mode selected:', mode);
+                      setPaymentMode(mode);
+                    }}
                     style={{
                       paddingVertical: Spacing.sm,
                       paddingHorizontal: Spacing.md,
@@ -736,10 +1085,10 @@ export function EstimateForm({
           )}
 
           {/* Paid Amount - Only for Invoices when Partially Paid */}
-          {!isEstimateMode && status === 'partially_paid' && (
+          {!hidePaymentDetails && !isEstimateMode && status === 'partially_paid' && (
             <View style={{ marginTop: Spacing.md }}>
               <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-                Paid Amount (Rs)
+                Paid Amount (£)
               </ThemedText>
               <ThemedTextInput
                 value={String(paidAmount)}
@@ -761,7 +1110,7 @@ export function EstimateForm({
 
           {/* Balance Section */}
           <ThemedText type="h3" style={{ marginTop: Spacing.md, fontWeight: '700' }}>
-            Balance: Rs {computeTotals.balance.toFixed(2)}
+            Balance: £ {computeTotals.balance.toFixed(2)}
           </ThemedText>
         </View>
 
@@ -769,11 +1118,14 @@ export function EstimateForm({
 
         <View style={{ flexDirection: 'row', marginTop: Spacing.lg, gap: Spacing.md }}>
           <Button onPress={handleSave} style={{ flex: 1 }} variant="primary">
-            Save {isEstimateMode ? 'Estimate' : 'Invoice'}
+            {saveLabelOverride ?? `Save ${isEstimateMode ? 'Estimate' : 'Invoice'}`}
           </Button>
           <Button onPress={async () => {
             await handleSave();
-            const pet = petId ? await storage.getPet(petId) : null;
+            const fallbackPatient = initialData?.patientName
+              ? { petName: initialData.patientName, name: initialData.patientName, ownerName: initialData.ownerName || 'Walk-in' }
+              : {};
+            const pet = patientOverride || (petId ? await storage.getPet(petId) : null) || fallbackPatient;
             const clinic = await storage.getDoctor();
             const totals = computeTotals;
             const billData = {
@@ -782,7 +1134,8 @@ export function EstimateForm({
               ref,
               date,
               status,
-              responsible,
+                staffId: selectedStaff?.id || 'unknown',
+                responsible: selectedStaff?.name || '',
               items,
               subtotal: totals.subtotal,
               discountAmount: totals.discount,
@@ -826,108 +1179,6 @@ export function EstimateForm({
         )}
       </ScrollView>
 
-      {/* Modal for selecting items by category */}
-      <Modal
-        visible={showAddItemModal}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => {
-          setShowAddItemModal(false);
-          setSelectedCategory(null);
-          setSearchQuery('');
-        }}
-      >
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable
-            style={{ flex: 1 }}
-            onPress={() => {
-              setShowAddItemModal(false);
-              setSelectedCategory(null);
-              setSearchQuery('');
-            }}
-          />
-          <View
-            style={{
-              backgroundColor: theme.backgroundRoot,
-              borderTopLeftRadius: BorderRadius.lg,
-              borderTopRightRadius: BorderRadius.lg,
-              maxHeight: '80%',
-              paddingTop: Spacing.lg,
-            }}
-          >
-            {/* Search Header */}
-            <View style={{ paddingHorizontal: Spacing.lg, marginBottom: Spacing.md }}>
-              <ThemedText type="h4" style={{ marginBottom: Spacing.md }}>
-                Select {selectedCategory?.charAt(0).toUpperCase()}{selectedCategory?.slice(1)}
-              </ThemedText>
-              <ThemedTextInput
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                placeholder={`Search ${selectedCategory}...`}
-                placeholderTextColor={theme.textSecondary}
-                style={{
-                  borderWidth: 1,
-                  borderColor: theme.border,
-                  borderRadius: BorderRadius.md,
-                  padding: Spacing.md,
-                  color: theme.text,
-                  backgroundColor: theme.backgroundDefault,
-                }}
-              />
-            </View>
-
-            {/* Items List */}
-            <FlatList
-              data={filteredInventory}
-              keyExtractor={(item, idx) => `${item.id || idx}`}
-              contentContainerStyle={{ paddingHorizontal: Spacing.lg, paddingBottom: Spacing.lg }}
-              ListEmptyComponent={
-                <View style={{ paddingVertical: Spacing.lg, alignItems: 'center' }}>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
-                    No {selectedCategory} items found
-                  </ThemedText>
-                </View>
-              }
-              renderItem={({ item }) => (
-                <Pressable
-                  onPress={() => addCategoryItem(item)}
-                  style={{
-                    padding: Spacing.md,
-                    marginBottom: Spacing.md,
-                    borderRadius: BorderRadius.md,
-                    backgroundColor: theme.backgroundSecondary,
-                    borderWidth: 1,
-                    borderColor: theme.border,
-                  }}
-                >
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <View style={{ flex: 1 }}>
-                      <ThemedText type="small" style={{ fontWeight: '600', marginBottom: Spacing.xs }}>
-                        {item.name || 'Item'}
-                      </ThemedText>
-                      {item.description && (
-                        <ThemedText type="small" style={{ color: theme.textSecondary, fontSize: 11 }}>
-                          {item.description}
-                        </ThemedText>
-                      )}
-                    </View>
-                    <View style={{ alignItems: 'flex-end', marginLeft: Spacing.md }}>
-                      <ThemedText type="small" style={{ fontWeight: '600', color: theme.primary }}>
-                        Rs {item.price || 0}
-                      </ThemedText>
-                      {item.quantity && (
-                        <ThemedText type="small" style={{ color: theme.textSecondary, fontSize: 11 }}>
-                          Stock: {item.quantity}
-                        </ThemedText>
-                      )}
-                    </View>
-                  </View>
-                </Pressable>
-              )}
-            />
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }

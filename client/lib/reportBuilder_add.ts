@@ -96,16 +96,16 @@ export function buildBillReportHtml(data: ReportDataBill, billType: 'invoice' | 
         <tr style="border-bottom: 1px solid #f1f5f9;">
           <td style="padding: 8px;">${item.description}</td>
           <td style="text-align: right; padding: 8px;">${item.quantity}</td>
-          <td style="text-align: right; padding: 8px;">Rs ${item.unitPrice.toFixed(2)}</td>
-          <td style="text-align: right; padding: 8px;">Rs ${item.total.toFixed(2)}</td>
+          <td style="text-align: right; padding: 8px;">£ ${item.unitPrice.toFixed(2)}</td>
+          <td style="text-align: right; padding: 8px;">£ ${item.total.toFixed(2)}</td>
         </tr>
         `).join('')}
       </table>
       <div style="margin-top: 16px; border-top: 2px solid #e5e7eb; padding-top: 12px;">
-        ${bill.subtotal ? `<p><strong>Subtotal:</strong> Rs ${bill.subtotal.toFixed(2)}</p>` : ''}
-        ${bill.discountPercent ? `<p><strong>Discount (${bill.discountPercent}%):</strong> -Rs ${(bill.discount || 0).toFixed(2)}</p>` : ''}
-        ${bill.taxPercent ? `<p><strong>Tax (${bill.taxPercent}%):</strong> Rs ${(bill.tax || 0).toFixed(2)}</p>` : ''}
-        <p style="font-size: 16px; font-weight: 700; margin-top: 8px;"><strong>TOTAL:</strong> Rs ${bill.total.toFixed(2)}</p>
+        ${bill.subtotal ? `<p><strong>Subtotal:</strong> £ ${bill.subtotal.toFixed(2)}</p>` : ''}
+        ${bill.discountPercent ? `<p><strong>Discount (${bill.discountPercent}%):</strong> -£ ${(bill.discount || 0).toFixed(2)}</p>` : ''}
+        ${bill.taxPercent ? `<p><strong>Tax (${bill.taxPercent}%):</strong> £ ${(bill.tax || 0).toFixed(2)}</p>` : ''}
+        <p style="font-size: 16px; font-weight: 700; margin-top: 8px;"><strong>TOTAL:</strong> £ ${bill.total.toFixed(2)}</p>
       </div>
       ${bill.notes ? `<p style="margin-top: 12px; color: #555;"><strong>Notes:</strong> ${bill.notes}</p>` : ''}
     `;

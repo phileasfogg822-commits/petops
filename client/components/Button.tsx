@@ -1,5 +1,5 @@
 import React, { ReactNode } from "react";
-import { StyleSheet, Pressable, ViewStyle, StyleProp } from "react-native";
+import { StyleSheet, Pressable, ViewStyle, StyleProp, TextStyle, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -9,12 +9,13 @@ import Animated, {
 
 import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
-import { ButtonStandard, Spacing } from "@/constants/theme";
+import { ButtonStandard } from "@/constants/theme";
 
 interface ButtonProps {
   onPress?: () => void;
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
   disabled?: boolean;
   variant?: 'primary' | 'secondary' | 'danger';
 }
@@ -27,12 +28,13 @@ const springConfig: WithSpringConfig = {
   energyThreshold: 0.001,
 };
 
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+const AnimatedView = Animated.createAnimatedComponent(View);
 
 export function Button({
   onPress,
   children,
   style,
+  textStyle,
   disabled = false,
   variant = 'primary',
 }: ButtonProps) {
@@ -59,7 +61,7 @@ export function Button({
   const getBackgroundColor = () => {
     switch (variant) {
       case 'secondary':
-        return theme.backgroundSecondary;
+        return theme.glassBackground;
       case 'danger':
         return theme.danger;
       case 'primary':
@@ -81,28 +83,46 @@ export function Button({
   };
 
   return (
-    <AnimatedPressable
+    <Pressable
       onPress={disabled ? undefined : onPress}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       disabled={disabled}
-      style={[
+      style={({ pressed }) => [
         styles.button,
         {
           backgroundColor: getBackgroundColor(),
-          opacity: disabled ? 0.5 : 1,
+          borderColor:
+            variant === 'primary'
+              ? theme.primary
+              : variant === 'danger'
+                ? theme.danger
+                : theme.border,
+          borderWidth: 1,
+          opacity: disabled ? 0.55 : pressed ? 0.9 : 1,
+          shadowColor: variant === 'danger' ? theme.danger : theme.primary,
+          shadowOpacity: pressed ? 0.12 : 0.2,
+          shadowRadius: pressed ? 6 : 10,
+          shadowOffset: { width: 0, height: pressed ? 2 : 5 },
+          elevation: pressed ? 2 : 4,
         },
         style,
-        animatedStyle,
       ]}
     >
-      <ThemedText
-        type="body"
-        style={[styles.buttonText, { color: getTextColor() }]}
+      <AnimatedView
+        style={[
+          animatedStyle,
+          { flex: 1, justifyContent: 'center', alignItems: 'center' }
+        ]}
       >
-        {children}
-      </ThemedText>
-    </AnimatedPressable>
+        <ThemedText
+          type="body"
+          style={[styles.buttonText, { color: getTextColor() }, textStyle]}
+        >
+          {children}
+        </ThemedText>
+      </AnimatedView>
+    </Pressable>
   );
 }
 

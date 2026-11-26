@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Animated, StyleSheet, useColorScheme, View } from 'react-native';
-import { NavigationContainer } from '@react-navigation/native';
+import { Animated, Platform, StyleSheet, View } from 'react-native';
+import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -13,30 +13,41 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/query-client';
 
 import RootStackNavigator from '@/navigation/RootStackNavigator';
+import AdminStackNavigator from '@/navigation/AdminStackNavigator';
+import TabSystemRoot from '@/navigation/TabSystemRoot';
 import LoginScreen from '@/screens/LoginScreen';
 import BackendStatusScreen from '@/components/BackendStatusScreen';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { ToastProvider } from '@/components/Toast';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { ThemeProvider, useThemeContext } from '@/contexts/ThemeContext';
+import { TabProvider } from '@/contexts/TabContext';
 import { storage } from '@/lib/storage';
+import { startBarcodeScanner } from '@/lib/barcodeScanner';
+import { getBillingScanContext } from '@/lib/billingScanContext';
+import { publishScanEvent } from '@/lib/scanEvents';
+
+const navigationRef = createNavigationContainerRef<any>();
 
 SplashScreen.preventAutoHideAsync();
 
 function AppSplash() {
+  const { isDarkMode } = useThemeContext();
   const scale = useRef(new Animated.Value(0.92)).current;
   const opacity = useRef(new Animated.Value(0.7)).current;
+  const useNativeDriver = Platform.OS !== 'web';
 
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(scale, { toValue: 1, duration: 700, useNativeDriver: true }),
-        Animated.timing(scale, { toValue: 0.92, duration: 700, useNativeDriver: true }),
+        Animated.timing(scale, { toValue: 1, duration: 700, useNativeDriver }),
+        Animated.timing(scale, { toValue: 0.92, duration: 700, useNativeDriver }),
       ]),
     );
     const fade = Animated.loop(
       Animated.sequence([
-        Animated.timing(opacity, { toValue: 1, duration: 700, useNativeDriver: true }),
-        Animated.timing(opacity, { toValue: 0.7, duration: 700, useNativeDriver: true }),
+        Animated.timing(opacity, { toValue: 1, duration: 700, useNativeDriver }),
+        Animated.timing(opacity, { toValue: 0.7, duration: 700, useNativeDriver }),
       ]),
     );
     loop.start();
@@ -49,17 +60,22 @@ function AppSplash() {
   }, [opacity, scale]);
 
   return (
-    <View style={styles.splashRoot}>
+    <View
+      style={[
+        styles.splashRoot,
+        { backgroundColor: isDarkMode ? '#0A1320' : '#F3F7FB' },
+      ]}
+    >
       <Animated.View style={[styles.pawContainer, { transform: [{ scale }], opacity }]}>
         <View style={styles.pawToes}>
-          <View style={styles.pawToe} />
-          <View style={styles.pawToe} />
-          <View style={styles.pawToe} />
-          <View style={styles.pawToe} />
+          <View style={[styles.pawToe, { backgroundColor: isDarkMode ? '#33506F' : '#BFD4E8' }]} />
+          <View style={[styles.pawToe, { backgroundColor: isDarkMode ? '#33506F' : '#BFD4E8' }]} />
+          <View style={[styles.pawToe, { backgroundColor: isDarkMode ? '#33506F' : '#BFD4E8' }]} />
+          <View style={[styles.pawToe, { backgroundColor: isDarkMode ? '#33506F' : '#BFD4E8' }]} />
         </View>
-        <View style={styles.pawPad} />
+        <View style={[styles.pawPad, { backgroundColor: isDarkMode ? '#14B8A6' : '#0F766E' }]} />
       </Animated.View>
-      <View style={styles.splashLabelBar} />
+      <View style={[styles.splashLabelBar, { backgroundColor: isDarkMode ? '#2B3F59' : '#D3DFEC' }]} />
     </View>
   );
 }
@@ -68,6 +84,14 @@ function AppContent() {
   const { isAuthenticated, isLoading, isBackendAvailable, backendError, login } = useAuth();
   const { isDarkMode } = useThemeContext();
   const [appIsReady, setAppIsReady] = useState(false);
+  
+  // Auto-detect admin mode from URL path (for web: /admin)
+  const [isAdminMode, setIsAdminMode] = useState(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      return window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/');
+    }
+    return false;
+  });
 
   useEffect(() => {
     async function prepare() {
@@ -105,6 +129,32 @@ function AppContent() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const stop = startBarcodeScanner((code) => {
+      const context = getBillingScanContext();
+      if (context.active && context.mode === 'invoice') {
+        publishScanEvent({ code, target: 'invoice' });
+        return;
+      }
+      if (context.active && context.mode === 'estimate') {
+        publishScanEvent({ code, target: 'estimate' });
+        return;
+      }
+      if (navigationRef.isReady()) {
+        const currentRoute = navigationRef.getCurrentRoute();
+        if (currentRoute?.name === 'EstimateBill') {
+          publishScanEvent({ code, target: 'estimate' });
+          return;
+        }
+        navigationRef.navigate('EstimateBill', { scanCode: code });
+      }
+    });
+    return () => {
+      stop();
+    };
+  }, [isAuthenticated]);
+
   if (!appIsReady || isLoading) {
     return (
       <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
@@ -125,9 +175,24 @@ function AppContent() {
   }
 
   if (!isAuthenticated) {
+    // Admin mode - show admin interface with navigation
+    if (isAdminMode) {
+      return (
+        <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
+          <NavigationContainer>
+            <AdminStackNavigator />
+          </NavigationContainer>
+          <StatusBar style={isDarkMode ? 'light' : 'dark'} />
+        </GestureHandlerRootView>
+      );
+    }
+
+    // Normal clinic login
     return (
       <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
-        <LoginScreen onLoginSuccess={login} />
+        <LoginScreen 
+          onLoginSuccess={login}
+        />
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
       </GestureHandlerRootView>
     );
@@ -136,8 +201,8 @@ function AppContent() {
   return (
     <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
       <KeyboardProvider>
-        <NavigationContainer>
-          <RootStackNavigator />
+        <NavigationContainer ref={navigationRef}>
+          <TabSystemRoot />
         </NavigationContainer>
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
       </KeyboardProvider>
@@ -146,18 +211,18 @@ function AppContent() {
 }
 
 export default function App() {
-  const rawSystemColorScheme = useColorScheme();
-  // coerce to the ThemeProvider expected type: 'light' | 'dark' | null
-  const systemColorScheme = (rawSystemColorScheme === 'light' || rawSystemColorScheme === 'dark' ? rawSystemColorScheme : null) as 'light' | 'dark' | null;
-
   return (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <SafeAreaProvider>
-          <ThemeProvider systemColorScheme={systemColorScheme}>
-            <AuthProvider>
-              <AppContent />
-            </AuthProvider>
+          <ThemeProvider>
+            <ToastProvider>
+              <AuthProvider>
+                <TabProvider>
+                  <AppContent />
+                </TabProvider>
+              </AuthProvider>
+            </ToastProvider>
           </ThemeProvider>
         </SafeAreaProvider>
       </QueryClientProvider>
@@ -173,7 +238,6 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0F172A',
   },
   pawContainer: {
     alignItems: 'center',
@@ -188,19 +252,16 @@ const styles = StyleSheet.create({
     width: 10,
     height: 10,
     borderRadius: 5,
-    backgroundColor: '#94A3B8',
   },
   pawPad: {
     width: 34,
     height: 26,
     borderRadius: 13,
-    backgroundColor: '#CBD5F5',
   },
   splashLabelBar: {
     marginTop: 18,
     width: 72,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#1E293B',
   },
 });

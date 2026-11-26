@@ -139,13 +139,50 @@ export const print3Template = `
 		.profile{margin:6px 0 14px;padding:10px;border:1px solid var(--line);background:var(--soft);font-size:12px}
 		.profile-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 14px}
 
-		.section{border:1px solid var(--line);border-radius:4px;overflow:hidden;margin-bottom:12px}
-		.section-header{background:var(--soft);padding:8px 12px;font-weight:700;text-transform:uppercase;font-size:12px}
-		.section-body{padding:10px;font-size:12px;line-height:1.4}
+		/* Responsive 2-column grid for sections */
+		.sections-grid{
+			display:grid;
+			grid-template-columns:repeat(auto-fit, minmax(350px, 1fr));
+			gap:12px;
+			margin-bottom:12px;
+		}
+
+		.section{
+			border:1px solid var(--line);
+			border-radius:6px;
+			overflow:hidden;
+			box-shadow:0 2px 4px rgba(0,0,0,0.06);
+			height:fit-content;
+			background:#fff;
+		}
+		.section-header{background:var(--soft);padding:8px 12px;font-weight:700;text-transform:uppercase;font-size:12px;border-bottom:1px solid var(--line)}
+		.section-body{padding:12px;font-size:12px;line-height:1.5}
+		
+		/* Image positioning on right side */
+		.section-body img{
+			max-width:45%;
+			float:right;
+			margin-left:16px;
+			margin-bottom:8px;
+			border-radius:4px;
+			border:1px solid var(--line);
+			box-shadow:0 1px 3px rgba(0,0,0,0.1);
+		}
 
 		.footer{margin-top:auto;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);display:flex;justify-content:space-between}
 
-		@media print{ body{margin:0;padding:0} .page{margin:0;padding:14mm;box-shadow:none} }
+		/* Responsive: single column on narrow screens */
+		@media (max-width: 768px){
+			.sections-grid{grid-template-columns:1fr}
+			.section-body img{max-width:100%;float:none;margin:8px 0;display:block}
+		}
+
+		@media print{ 
+			body{margin:0;padding:0} 
+			.page{margin:0;padding:14mm;box-shadow:none}
+			.sections-grid{gap:8px}
+			.section{box-shadow:none}
+		}
 	</style>
 </head>
 <body>
@@ -174,36 +211,41 @@ export const print3Template = `
 			</div>
 		</div>
 
-		<!-- SECTION: DIAGNOSIS -->
-		<div class="section">
-			<div class="section-header">Diagnosis</div>
-			<div class="section-body">
-				<!-- diagnosis content inserted here -->
-			</div>
-		</div>
+		<!-- SECTIONS GRID: Responsive 2-column layout -->
+		<div class="sections-grid">
 
-		<!-- SECTION: PRESCRIPTION -->
-		<div class="section">
-			<div class="section-header">Prescription</div>
-			<div class="section-body">
-				<!-- prescription content inserted here -->
+			<!-- SECTION: DIAGNOSIS -->
+			<div class="section">
+				<div class="section-header">Diagnosis</div>
+				<div class="section-body">
+					<!-- diagnosis content inserted here -->
+				</div>
 			</div>
-		</div>
 
-		<!-- SECTION: PROCEDURE -->
-		<div class="section">
-			<div class="section-header">Procedure</div>
-			<div class="section-body">
-				<!-- procedure content inserted here -->
+			<!-- SECTION: PRESCRIPTION -->
+			<div class="section">
+				<div class="section-header">Prescription</div>
+				<div class="section-body">
+					<!-- prescription content inserted here -->
+				</div>
 			</div>
-		</div>
 
-		<!-- SECTION: VACCINATION -->
-		<div class="section">
-			<div class="section-header">Vaccination</div>
-			<div class="section-body">
-				<!-- vaccination + deworming names inserted here -->
+			<!-- SECTION: PROCEDURE -->
+			<div class="section">
+				<div class="section-header">Procedure</div>
+				<div class="section-body">
+					<!-- procedure content inserted here -->
+				</div>
 			</div>
+
+			<!-- SECTION: VACCINATION -->
+			<div class="section">
+				<div class="section-header">Vaccination</div>
+				<div class="section-body">
+					<!-- vaccination + deworming names inserted here -->
+				</div>
+			</div>
+
 		</div>
 
 		<!-- FOOTER -->

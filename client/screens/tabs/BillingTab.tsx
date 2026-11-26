@@ -1,44 +1,82 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import { View, Pressable, Modal, ScrollView, Alert } from 'react-native';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { View, Pressable, ScrollView, Alert, Platform, useWindowDimensions } from 'react-native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { ThemedText } from '@/components/ThemedText';
 import { ThemedTextInput } from '@/components/ThemedTextInput';
+import { useToast } from '@/components/Toast';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { Feather } from '@expo/vector-icons';
 import buildBillReportHtml, { generateBillHtml } from '@/lib/reportBuilderBilling';
+import { generateProfessionalPrint } from '@/lib/printUtils';
 import { Button } from '@/components/Button';
 import { EstimateForm } from '@/components/EstimateForm';
 import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { searchBillByReference } from '@/lib/estimateBillUtils';
-// printing utilities replaced by billing HTML builder
-import type { Bill } from '@/types';
+import { setBillingScanContext } from '@/lib/billingScanContext';
+import { subscribeScanEvents } from '@/lib/scanEvents';
+import type { Bill, BillLineItem, InventoryItem, InsurancePolicy } from '@/types';
 
 type Props = { petId?: string };
 
+const toNumber = (value: unknown) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
 export default function BillingTab({ petId }: Props) {
   const { theme } = useTheme();
-  const [activeView, setActiveView] = useState<'invoices' | 'estimates'>('invoices');
+  const { showToast } = useToast();
+  const { width } = useWindowDimensions();
+  const navigation = useNavigation<any>();
+  const isWide = width >= 768;
 
+  const [activeView, setActiveView] = useState<'invoices' | 'estimates'>('invoices');
   const [invoices, setInvoices] = useState<Bill[]>([]);
   const [estimates, setEstimates] = useState<Bill[]>([]);
-  const [staff, setStaff] = useState<string[]>([]);
-
-  // Search state for instant bill lookup by reference
+  const [staff, setStaff] = useState<any[]>([]);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [scanEvent, setScanEvent] = useState<{ key: string; item: BillLineItem } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-
-  // Modal state
-  const [showModal, setShowModal] = useState(false);
-  const [isEstimateMode, setIsEstimateMode] = useState(false);
   const [editing, setEditing] = useState<Bill | null>(null);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
-  const [showViewModal, setShowViewModal] = useState(false);
+  const [creating, setCreating] = useState(true);
+  const [isEstimateMode, setIsEstimateMode] = useState(false);
   const [viewingBill, setViewingBill] = useState<Bill | null>(null);
+  const [activeInsurance, setActiveInsurance] = useState<InsurancePolicy | null>(null);
 
   useEffect(() => { loadAll(); }, [petId]);
+  useEffect(() => { loadInventory(); }, []);
+  useEffect(() => {
+    (async () => {
+      if (!petId) {
+        setActiveInsurance(null);
+        return;
+      }
+      const policy = await storage.getActiveInsurancePolicy(petId);
+      setActiveInsurance(policy);
+    })();
+  }, [petId]);
+  useEffect(() => {
+    setIsEstimateMode(activeView === 'estimates');
+    setEditing(null);
+    setViewingBill(null);
+    setCreating(true);
+  }, [activeView]);
 
-  // Filter bills based on search query (instant search by reference)
+  useFocusEffect(
+    useCallback(() => {
+      setBillingScanContext({
+        active: true,
+        mode: activeView === 'invoices' ? 'invoice' : 'estimate',
+        petId,
+      });
+      return () => {
+        setBillingScanContext({ active: false, mode: null, petId });
+      };
+    }, [activeView, petId])
+  );
+
   const filteredBills = useMemo(() => {
     const bills = activeView === 'invoices' ? invoices : estimates;
     if (!searchQuery.trim()) {
@@ -59,443 +97,581 @@ export default function BillingTab({ petId }: Props) {
     ]);
     setInvoices((b as Bill[]).sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime()));
     setEstimates((e as Bill[]).sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime()));
-    const names = Array.isArray(s) ? s.map((x:any) => typeof x === 'string' ? x : x.name) : [];
-    setStaff(names.length ? names : ['Dr. Sarah Johnson','Dr. Michael Chen']);
+    const staffList = Array.isArray(s) ? s : [];
+    setStaff(staffList.length ? staffList : [{ id: 'default-1', name: 'Dr. Sarah Johnson' }, { id: 'default-2', name: 'Dr. Michael Chen' }]);
   };
 
+  const loadInventory = async () => {
+    const inv = await storage.getInventory();
+    setInventory(Array.isArray(inv) ? (inv as InventoryItem[]) : []);
+  };
+
+  const findItemByBarcode = async (code: string) => {
+    const normalized = code.trim();
+    const list = inventory.length ? inventory : (await storage.getInventory()) as InventoryItem[];
+    if (!inventory.length) setInventory(Array.isArray(list) ? list : []);
+    return (list || []).find((item) => String(item.barcode || '').trim() === normalized);
+  };
+
+  const buildLineItemFromInventory = (item: InventoryItem): BillLineItem => ({
+    id: `scan-${item.id}-${Date.now()}`,
+    description: item.name || 'Item',
+    category: item.type === 'procedure' ? 'procedure' : item.type === 'vaccine' ? 'vaccination' : item.type === 'deworming' ? 'deworming' : item.type === 'store' ? 'service' : 'medication',
+    quantity: 1,
+    unitPrice: Number(item.price || 0),
+    discountPercent: 0,
+    discountAmount: 0,
+    inventoryItemId: item.id,
+  });
+
+  useEffect(() => {
+    const unsubscribe = subscribeScanEvents(async (event) => {
+      if (event.target === 'invoice' && activeView !== 'invoices') return;
+      if (event.target === 'estimate' && activeView !== 'estimates') return;
+
+      const match = await findItemByBarcode(event.code);
+      if (!match) {
+        Alert.alert(
+          'Item not found',
+          `No inventory item matches barcode ${event.code}. Would you like to add it to inventory?`,
+          [
+            {
+              text: 'Cancel',
+              onPress: () => {},
+              style: 'cancel',
+            },
+            {
+              text: 'Add to Inventory',
+              onPress: () => {
+                navigation.navigate('Inventory', { scannedBarcode: event.code });
+              },
+            },
+          ]
+        );
+        return;
+      }
+
+      if (!editing) {
+        setEditing(null);
+        setIsEstimateMode(activeView === 'estimates');
+      }
+
+      setScanEvent({ key: `${event.code}-${Date.now()}`, item: buildLineItemFromInventory(match) });
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [activeView, editing, inventory]);
+
   const openNew = (estimate = false) => { 
+    console.log('openNew CLICKED for Billing! estimate=', estimate);
+    setViewingBill(null);
     setEditing(null);
-    setIsEstimateMode(estimate); 
-    setShowModal(true); 
+    setIsEstimateMode(estimate);
+    setCreating(true);
   };
 
   const openEdit = (b: Bill, estimate=false) => {
     setEditing(b);
     setIsEstimateMode(estimate);
-    setShowModal(true);
+    setCreating(false);
+    setViewingBill(null);
   };
 
   const handleSave = async (bill: Bill) => {
-    console.log('📝 handleSave called with bill:', {
-      id: bill.id,
-      paymentStatus: bill.paymentStatus,
-      paidAmount: bill.paidAmount,
-      balanceAmount: bill.balanceAmount,
-      total: bill.total,
-      isEstimateMode,
-    });
-    
     if (isEstimateMode) {
       const savedEstimate = { ...bill, ref: bill.ref };
       if (editing) {
-        // Update existing estimate
         await storage.updateEstimate(editing.id, savedEstimate);
         try { await sync.enqueueUpdate('estimates', editing.id, savedEstimate); } catch (e) { console.warn('enqueue estimate update failed', e); }
       } else {
-        // Add new estimate
         await storage.addEstimate(savedEstimate as any);
         try { await sync.enqueueCreate('estimates', savedEstimate); } catch (e) { console.warn('enqueue estimate failed', e); }
       }
       setEstimates(e => {
-        // If editing, remove old version, then add new
         if (editing) return [...e.filter(x => x.id !== editing.id), savedEstimate].sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime());
         return [savedEstimate, ...e].sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime());
       });
     } else {
       const savedBill = { ...bill } as any;
       let serverBill: any = null;
+      const isWalkinEdit = Boolean(editing && (editing as any).type === 'walkin');
       if (editing) {
-        // Update existing bill
-        serverBill = await storage.updateBill(editing.id, savedBill);
-        try { await sync.enqueueUpdate('bills', editing.id, savedBill); } catch (e) { console.warn('enqueue bill update failed', e); }
+        if (isWalkinEdit) {
+          const walkinPayload = {
+            ...savedBill,
+            staffId: savedBill.staffId || (editing as any).staffId || savedBill.responsible || (editing as any).responsible,
+          };
+          serverBill = await storage.updateWalkinInvoice(editing.id, walkinPayload);
+          try { await sync.enqueueUpdate('walkinInvoices', editing.id, savedBill); } catch (e) { console.warn('enqueue walk-in invoice update failed', e); }
+        } else {
+          serverBill = await storage.updateBill(editing.id, savedBill);
+          try { await sync.enqueueUpdate('bills', editing.id, savedBill); } catch (e) { console.warn('enqueue bill update failed', e); }
+        }
       } else {
-        // Add new bill
         serverBill = await storage.addBill(savedBill);
         try { await sync.enqueueCreate('bills', savedBill); } catch (e) { console.warn('enqueue bill failed', e); }
       }
-      const normalizedBill = serverBill || savedBill;
-      console.log('📝 After addBill/updateBill, savedBill:', {
-        id: savedBill.id,
-        paymentStatus: savedBill.paymentStatus,
-        paidAmount: savedBill.paidAmount,
-        balanceAmount: savedBill.balanceAmount,
-      });
+      const normalizedBill = serverBill
+        ? {
+            ...savedBill,
+            ...serverBill,
+            items: Array.isArray(serverBill.items) ? serverBill.items : (savedBill.items || []),
+            petId: serverBill.petId || savedBill.petId,
+            patientId: serverBill.patientId || savedBill.patientId,
+          }
+        : savedBill;
       
       setInvoices(i => {
-        // If editing, remove old version, then add new
         if (editing) return [...i.filter(x => x.id !== editing.id), normalizedBill].sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime());
         return [normalizedBill, ...i].sort((a,b)=>new Date(b.date).getTime()-new Date(a.date).getTime());
       });
     }
-    setShowModal(false);
     setEditing(null);
+    setViewingBill(null);
+    setCreating(false);
   };
 
-  const handleDeleteBill = (id: string) => {
-    setDeleteTargetId(id);
-    setShowDeleteConfirm(true);
-  };
+  const handleDeleteBill = async (bill: Bill) => {
+    const isInvoice = activeView === 'invoices';
+    const title = isInvoice ? 'Delete Invoice' : 'Delete Estimate';
+    const message = isInvoice
+      ? 'This action cannot be undone. This invoice will be permanently removed.'
+      : 'This action cannot be undone. This record will be permanently removed.';
 
-  const performDeleteBill = async () => {
-    if (!deleteTargetId) return;
-    try {
-      if (activeView === 'invoices') {
-        await storage.deleteBill(deleteTargetId);
-        try { await sync.enqueueDelete('bills', deleteTargetId); } catch (e) { console.warn('enqueue bill delete failed', e); }
-        // Immediately update UI by filtering out deleted bill
-        setInvoices(prev => prev.filter(b => b.id !== deleteTargetId));
-      } else {
-        await storage.deleteEstimate(deleteTargetId);
-        try { await sync.enqueueDelete('estimates', deleteTargetId); } catch (e) { console.warn('enqueue estimate delete failed', e); }
-        // Immediately update UI by filtering out deleted estimate
-        setEstimates(prev => prev.filter(e => e.id !== deleteTargetId));
+    const performDelete = async () => {
+      try {
+        if (isInvoice) {
+          const isWalkin = (bill as any).type === 'walkin';
+          if (isWalkin) {
+            await storage.deleteWalkinInvoice(bill.id);
+            try { await sync.enqueueDelete('walkinInvoices', bill.id); } catch (e) { console.warn('enqueue walk-in invoice delete failed', e); }
+          } else {
+            await storage.deleteBill(bill.id);
+            try { await sync.enqueueDelete('bills', bill.id); } catch (e) { console.warn('enqueue bill delete failed', e); }
+          }
+          setInvoices(prev => prev.filter(b => b.id !== bill.id));
+        } else {
+          await storage.deleteEstimate(bill.id);
+          try { await sync.enqueueDelete('estimates', bill.id); } catch (e) { console.warn('enqueue estimate delete failed', e); }
+          setEstimates(prev => prev.filter(e => e.id !== bill.id));
+        }
+        setViewingBill(null);
+        showToast('Deleted successfully', 'success');
+      } catch (error) {
+        console.error('Error deleting bill:', error);
+        showToast('Failed to delete bill', 'error');
       }
-      // Close modals
-      setShowViewModal(false);
-      setViewingBill(null);
-      setShowDeleteConfirm(false);
-      setDeleteTargetId(null);
-      alert('Deleted successfully');
-    } catch (error) {
-      console.error('Error deleting bill:', error);
-      alert('Failed to delete. Please try again.');
-      setShowDeleteConfirm(false);
-      setDeleteTargetId(null);
+    };
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      if (window.confirm(`${title}\n\n${message}`)) {
+        await performDelete();
+      }
+      return;
     }
+
+    Alert.alert(title, message, [
+      { text: 'Cancel', onPress: () => {} },
+      { text: 'Delete', onPress: () => { void performDelete(); }, style: 'destructive' },
+    ]);
   };
 
-  const handleViewBill = (bill: Bill) => {
-    console.log('👁️ handleViewBill called with bill:', {
-      id: bill.id,
-      paymentStatus: bill.paymentStatus,
-      paidAmount: bill.paidAmount,
-      balanceAmount: bill.balanceAmount,
-      total: bill.total,
-      allKeys: Object.keys(bill),
-    });
-    setViewingBill(bill);
-    setShowViewModal(true);
+  const getStaffName = (bill: Bill): string => {
+    if (!bill) return 'N/A';
+    // Try to find by staffId first
+    if (bill.staffId) {
+      const staffMember = staff.find((s: any) => s.id === bill.staffId);
+      if (staffMember) return staffMember.name;
+    }
+    // Fall back to responsible field (legacy)
+    if (bill.responsible) return bill.responsible;
+    return 'N/A';
   };
 
   const handlePrintViewingBill = async (bill: Bill) => {
     try {
-      console.log('🖨️ handlePrintViewingBill - bill object received:', {
-        id: bill.id,
-        paymentStatus: bill.paymentStatus,
-        paidAmount: bill.paidAmount,
-        balanceAmount: bill.balanceAmount,
-        total: bill.total,
-        status: bill.status,
-        allKeys: Object.keys(bill),
-      });
-      
       const clinic = await storage.getDoctor();
-      const pet = petId ? await storage.getPet(petId) : null;
+      const petIdToUse = bill.petId || petId;
+      const pet = petIdToUse ? await storage.getPet(petIdToUse) : null;
+      const patientOverride = !pet && bill.patientName
+        ? { petName: bill.patientName, name: bill.patientName, ownerName: bill.ownerName || 'Walk-in' }
+        : null;
+      const reportBill = {
+        ...bill,
+        insuranceProviderName:
+          bill.insuranceProviderName ||
+          (bill.isInsuranceClaim ? activeInsurance?.providerName : undefined),
+        insurancePolicyNumber:
+          (bill as any).insurancePolicyNumber ||
+          (bill.isInsuranceClaim ? activeInsurance?.policyNumber : undefined),
+      };
       
-      console.log('🖨️ About to call generateBillHtml with bill:', {
-        id: bill.id,
-        paymentStatus: bill.paymentStatus,
-        paidAmount: bill.paidAmount,
-        balanceAmount: bill.balanceAmount,
-        total: bill.total,
-      });
-      
-      const html = generateBillHtml({ patient: pet || {}, clinic, bill }, activeView === 'estimates' ? 'estimate' : 'invoice');
+      const html = generateBillHtml(
+        { patient: patientOverride || pet || {}, clinic, bill: reportBill },
+        activeView === 'estimates' ? 'estimate' : 'invoice',
+      );
       const blob = new Blob([html], { type: 'text/html' });
       const url = URL.createObjectURL(blob);
       window.open(url, '_blank');
     } catch (err) {
       console.error('Generate HTML failed', err);
-      alert('Unable to generate billing HTML.');
+      showToast('Unable to generate billing report', 'error');
     }
   };
 
-  const generateBillPDF = (bill: Bill) => {
-    // Format bill details for PDF display
-    const items = bill.items || [];
-    const itemsText = items
-      .map(
-        (item) =>
-          `${item.description || 'Item'} | Qty: ${item.quantity} | Price: Rs ${item.unitPrice?.toFixed(2) || '0.00'} | Discount: ${
-            item.discountPercent || 0
-          }% / Rs ${item.discountAmount || 0} | Total: Rs ${(item.lineTotal || 0).toFixed(2)}`
-      )
-      .join('\n');
+  const handleGenerateInsuranceClaim = async (bill: Bill) => {
+    try {
+      const currentPetId = bill.petId || petId;
+      if (!currentPetId) {
+        showToast('Missing pet ID for claim generation', 'warning');
+        return;
+      }
+      if (!activeInsurance) {
+        showToast('No active insurance policy for this pet', 'warning');
+        return;
+      }
 
-    const discountAmountDisplay = bill.discountAmount || bill.subtotal * (bill.discountPercent / 100) || 0;
-    const taxAmount = (bill.subtotal - discountAmountDisplay) * (bill.taxPercent / 100);
+      const response = await storage.generateInsuranceClaimFromBill(currentPetId, bill.id);
+      const payload = response?.payload;
+      if (!payload) {
+        showToast('Unable to build insurance claim', 'error');
+        return;
+      }
 
-    const pdfContent = `
-================================================================================
-                              BILL / ESTIMATE
-================================================================================
+      const treatmentList = Array.isArray(payload.visit?.treatments) ? payload.visit.treatments : [];
+      const medicationList = Array.isArray(payload.visit?.medications) ? payload.visit.medications : [];
 
-Reference: ${bill.ref || 'N/A'}
-Date: ${bill.date || 'N/A'}
-Status: ${bill.status?.toUpperCase() || 'DRAFT'}
+      await generateProfessionalPrint({
+        title: 'Insurance Claim Form',
+        petName: payload.pet?.name,
+        petAge: payload.pet?.age,
+        petType: payload.pet?.species,
+        petOwner: payload.owner?.name,
+        date: payload.visit?.date || new Date().toISOString().split('T')[0],
+        sections: [
+          {
+            label: 'Clinic Information',
+            items: [
+              { key: 'Clinic Name', value: payload.clinic?.name },
+              { key: 'Clinic Address', value: payload.clinic?.address },
+              { key: 'Vet Name', value: payload.clinic?.vetName },
+              { key: 'Clinic Contact', value: payload.clinic?.contact },
+            ],
+          },
+          {
+            label: 'Owner Information',
+            items: [
+              { key: 'Owner Name', value: payload.owner?.name },
+              { key: 'Owner Phone', value: payload.owner?.phone },
+              { key: 'Owner Email', value: payload.owner?.email },
+            ],
+          },
+          {
+            label: 'Pet Information',
+            items: [
+              { key: 'Pet Name', value: payload.pet?.name },
+              { key: 'Species', value: payload.pet?.species },
+              { key: 'Breed', value: payload.pet?.breed },
+              { key: 'Age', value: payload.pet?.age },
+              { key: 'Microchip', value: payload.pet?.microchip || 'N/A' },
+            ],
+          },
+          {
+            label: 'Insurance Information',
+            items: [
+              { key: 'Provider Name', value: payload.insurance?.providerName },
+              { key: 'Policy Number', value: payload.insurance?.policyNumber },
+              { key: 'Coverage Type', value: payload.insurance?.coverageType },
+            ],
+          },
+          {
+            label: 'Visit Information',
+            items: [
+              { key: 'Visit Date', value: payload.visit?.date },
+              { key: 'Symptoms', value: payload.visit?.symptoms },
+              { key: 'Diagnosis', value: payload.visit?.diagnosis },
+              { key: 'Treatment Provided', value: treatmentList.length ? treatmentList.join(', ') : 'N/A' },
+              { key: 'Medications Prescribed', value: medicationList.length ? medicationList.join(', ') : 'N/A' },
+            ],
+          },
+          {
+            label: 'Financial Information',
+            items: [
+              { key: 'Invoice Number', value: payload.invoice?.number },
+              { key: 'Treatment Cost', value: `£ ${Number(payload.invoice?.treatmentCost || 0).toFixed(2)}` },
+              { key: 'Medication Cost', value: `£ ${Number(payload.invoice?.medicationCost || 0).toFixed(2)}` },
+              { key: 'Total Cost', value: `£ ${Number(payload.invoice?.totalCost || 0).toFixed(2)}` },
+            ],
+          },
+          {
+            label: 'Veterinarian Declaration',
+            items: [
+              { key: 'Vet Name', value: payload.declaration?.vetName },
+              { key: 'Vet Signature Area', value: '________________________' },
+              { key: 'Clinic Stamp Area', value: '________________________' },
+            ],
+          },
+        ],
+        totalAmount: Number(payload.invoice?.totalCost || 0),
+      });
 
-Responsible: ${bill.responsible || 'N/A'}
-
-================================================================================
-                            LINE ITEMS
-================================================================================
-
-${itemsText}
-
-================================================================================
-                            TOTALS
-================================================================================
-
-Subtotal: Rs ${(bill.subtotal || 0).toFixed(2)}
-Discount (${bill.discountPercent || 0}%): -Rs ${discountAmountDisplay.toFixed(2)}
-Tax (${bill.taxPercent || 0}%): Rs ${taxAmount.toFixed(2)}
-
-TOTAL: Rs ${(bill.total || 0).toFixed(2)}
-
-================================================================================
-Notes: ${bill.notes || 'None'}
-================================================================================
-`;
-
-    return pdfContent;
+      await loadAll();
+      showToast('Insurance claim generated', 'success');
+    } catch (error) {
+      console.error('Failed to generate insurance claim:', error);
+      showToast('Failed to generate insurance claim', 'error');
+    }
   };
 
   return (
-    <View style={{ marginTop: Spacing.lg }}>
-      <View style={{ flexDirection:'row', justifyContent:'space-between', alignItems:'center', marginBottom: Spacing.md }}>
-        <View style={{ flexDirection:'row' }}>
-          <Pressable onPress={()=>{setActiveView('invoices'); setSearchQuery('');}} style={{ padding: Spacing.sm, marginRight: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: activeView==='invoices' ? theme.primary : theme.backgroundSecondary }}><ThemedText type="small" style={{ color: activeView==='invoices'? theme.buttonText : theme.text}}>Invoices</ThemedText></Pressable>
-          <Pressable onPress={()=>{setActiveView('estimates'); setSearchQuery('');}} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: activeView==='estimates' ? theme.primary : theme.backgroundSecondary }}><ThemedText type="small" style={{ color: activeView==='estimates'? theme.buttonText : theme.text}}>Estimates</ThemedText></Pressable>
-        </View>
-        <Button onPress={()=>openNew(activeView==='estimates')} style={{ marginTop: Spacing.md }}>
-          New {activeView==='estimates' ? 'Estimate' : 'Invoice'}
-        </Button>
-      </View>
-
-      {/* Search Bar for Bill Reference - Instant Search */}
-      <View style={{ marginBottom: Spacing.md }}>
-        <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-          Search by Reference
-        </ThemedText>
+    <View style={{ marginTop: Spacing.lg, paddingHorizontal: Spacing.md }}>
+      {/* Hidden barcode input - stays focused to capture scanner input */}
+      {Platform.OS === 'web' && (
         <ThemedTextInput
-          placeholder={`Search ${activeView}... (e.g., PETP-JAN or PETP-JAN-EST-001)`}
-          placeholderTextColor={theme.textSecondary}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          style={{
-            borderWidth: 1,
-            borderColor: theme.border,
-            borderRadius: BorderRadius.md,
-            padding: Spacing.md,
-            color: theme.text,
-            backgroundColor: theme.backgroundDefault,
-          }}
+          style={{ display: 'none' }}
+          autoFocus
         />
-        {searchQuery && (
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>
-            Found {filteredBills.length} {filteredBills.length === 1 ? 'result' : 'results'}
-          </ThemedText>
-        )}
+      )}
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md, flexWrap: 'wrap', gap: Spacing.sm }}>
+        <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
+          <Pressable onPress={()=>{setActiveView('invoices'); setSearchQuery('');}} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: activeView==='invoices' ? theme.primary : theme.backgroundSecondary }}>
+            <ThemedText type="small" style={{ color: activeView==='invoices'? theme.buttonText : theme.text}}>Invoices</ThemedText>
+          </Pressable>
+          <Pressable onPress={()=>{setActiveView('estimates'); setSearchQuery('');}} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: activeView==='estimates' ? theme.primary : theme.backgroundSecondary }}>
+            <ThemedText type="small" style={{ color: activeView==='estimates'? theme.buttonText : theme.text}}>Estimates</ThemedText>
+          </Pressable>
+        </View>
       </View>
 
-      <ScrollView>
-        {filteredBills.length === 0 ? (
-          <View style={{ alignItems: 'center', padding: Spacing.lg }}>
-            <Feather name="inbox" size={40} color={theme.textSecondary} style={{ marginBottom: Spacing.md }} />
-            <ThemedText type="small" style={{ color: theme.textSecondary }}>
-              {searchQuery ? 'No bills found matching your search' : `No ${activeView} yet`}
-            </ThemedText>
-          </View>
-        ) : (
-          filteredBills.map((b)=> (
-            <View key={`${activeView}-${b.id}`} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
-              <View style={{ flexDirection:'row', justifyContent:'space-between', alignItems:'center' }}>
-                <ThemedText type="body" style={{ fontWeight:'600' }}>{b.ref || '—'} • {b.date}</ThemedText>
-                <ThemedText type="small" style={{ color: theme.textSecondary }}>{b.status?.toUpperCase()}</ThemedText>
-              </View>
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>{b.items?.length||0} items • Total: Rs {(b.total||0).toFixed(2)}</ThemedText>
-              <View style={{ flexDirection:'row', marginTop: Spacing.md, alignItems: 'center' }}>
-                <Pressable onPress={()=>handleViewBill(b)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="eye" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText></Pressable>
-                <Pressable onPress={()=>openEdit(b, activeView==='estimates')} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="edit-2" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText></Pressable>
-                <Pressable onPress={() => handleDeleteBill(b.id)} style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Feather name={activeView === 'invoices' ? 'archive' : 'trash-2'} size={14} color={theme.danger} />
-                  <ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>{activeView === 'invoices' ? 'Archive' : 'Delete'}</ThemedText>
-                </Pressable>
-              </View>
-            </View>
-          ))
-        )}
-      </ScrollView>
-
-      <Modal visible={showModal} animationType="slide" transparent={true} onRequestClose={()=>setShowModal(false)}>
-        <View style={{ flex:1, backgroundColor:'rgba(0,0,0,0.5)', justifyContent:'flex-end' }}>
-          <Pressable style={{ flex:1 }} onPress={()=>setShowModal(false)} />
-          <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight:'90%', paddingBottom: Spacing.lg }}>
+      <View style={{ flexDirection: isWide ? 'row' : 'column', gap: Spacing.lg, alignItems: 'flex-start' }}>
+        {/* LEFT COLUMN - FORM (always visible) */}
+        <View style={{ flex: 1, minWidth: isWide ? 280 : undefined, width: isWide ? undefined : '100%' }}>
+          <ScrollView style={{ flex: 1 }}>
             <EstimateForm
               isEstimateMode={isEstimateMode}
               initialData={editing}
-              petId={petId}
+              petId={editing?.petId || petId}
+              patientOverride={editing?.patientName
+                ? { petName: editing.patientName, name: editing.patientName, ownerName: editing.ownerName || 'Walk-in' }
+                : undefined}
               staff={staff}
               autoGenerateRef={false}
               onSave={handleSave}
-              onCancel={() => setShowModal(false)}
-              
+              onCancel={() => { openNew(activeView === 'estimates'); }}
+              scanEvent={scanEvent}
               showAddTodaysBillables={true}
             />
-          </View>
-        </View>
-      </Modal>
-
-      <Modal visible={showDeleteConfirm} animationType="fade" transparent={true} onRequestClose={() => setShowDeleteConfirm(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400 }}>
-            <View style={{ marginBottom: Spacing.lg }}>
-              <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.dangerLight, justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.md }}>
-                <Feather name={activeView === 'invoices' ? 'archive' : 'trash-2'} size={24} color={theme.danger} />
-              </View>
-              <ThemedText type="h3" style={{ marginBottom: Spacing.sm }}>
-                {activeView === 'invoices' ? 'Archive' : 'Delete'} {activeView === 'invoices' ? 'Invoice' : 'Estimate'}?
-              </ThemedText>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>
-                {activeView === 'invoices'
-                  ? 'This invoice will be moved to archived items and removed from active lists.'
-                  : 'This action cannot be undone. This record will be permanently removed.'}
-              </ThemedText>
-            </View>
-            <View style={{ flexDirection: 'row', gap: Spacing.md }}>
-              <Pressable onPress={() => setShowDeleteConfirm(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
-              </Pressable>
-              <Pressable onPress={performDeleteBill} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>{activeView === 'invoices' ? 'Archive' : 'Delete'}</ThemedText>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* View Bill Modal - Display PDF Content */}
-      <Modal visible={showViewModal} animationType="slide" transparent={true} onRequestClose={() => setShowViewModal(false)}>
-        <View style={{ flex: 1, backgroundColor: theme.backgroundRoot }}>
-          <View style={{ paddingTop: Spacing.lg, paddingHorizontal: Spacing.lg, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: theme.border }}>
-            <ThemedText type="h3">{viewingBill?.ref || 'Bill'}</ThemedText>
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <Pressable onPress={() => viewingBill && handlePrintViewingBill(viewingBill)} style={{ marginRight: Spacing.md }}>
-                <Feather name="printer" size={18} color={theme.primary} />
-              </Pressable>
-              <Pressable onPress={() => setShowViewModal(false)}>
-                <Feather name="x" size={24} color={theme.text} />
-              </Pressable>
-            </View>
-          </View>
-          
-          <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
-            {viewingBill && (
-              <View>
-                {/* Bill Details */}
-                <View style={{ marginBottom: Spacing.lg, paddingBottom: Spacing.lg, borderBottomWidth: 1, borderBottomColor: theme.border }}>
-                  <View style={{ marginBottom: Spacing.md }}>
-                    <ThemedText type="small" style={{ color: theme.textSecondary }}>Reference</ThemedText>
-                    <ThemedText type="body" style={{ fontWeight: '600', marginTop: Spacing.xs }}>{viewingBill.ref || 'N/A'}</ThemedText>
-                  </View>
-                  <View style={{ flexDirection: 'row', gap: Spacing.lg, marginBottom: Spacing.md }}>
-                    <View style={{ flex: 1 }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary }}>Date</ThemedText>
-                      <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingBill.date || 'N/A'}</ThemedText>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary }}>Status</ThemedText>
-                      <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingBill.status?.toUpperCase() || 'DRAFT'}</ThemedText>
-                    </View>
-                  </View>
-                  <View>
-                    <ThemedText type="small" style={{ color: theme.textSecondary }}>Responsible</ThemedText>
-                    <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingBill.responsible || 'N/A'}</ThemedText>
-                  </View>
-                </View>
-
-                {/* Line Items */}
-                <View style={{ marginBottom: Spacing.lg }}>
-                  <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>Items ({viewingBill.items?.length || 0})</ThemedText>
-                  {(viewingBill.items || []).map((item, idx) => (
-                    <View key={idx} style={{ paddingVertical: Spacing.md, paddingHorizontal: Spacing.md, marginBottom: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md }}>
-                      <ThemedText type="body" style={{ fontWeight: '600', marginBottom: Spacing.sm }}>{item.description || 'Item'}</ThemedText>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
-                        <ThemedText type="small">Qty: {item.quantity}</ThemedText>
-                        <ThemedText type="small">Price: Rs {item.unitPrice?.toFixed(2) || '0.00'}</ThemedText>
-                      </View>
-                      {(item.discountPercent || item.discountAmount) && (
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
-                          <ThemedText type="small" style={{ color: theme.success }}>Discount: {item.discountPercent || 0}%</ThemedText>
-                          <ThemedText type="small" style={{ color: theme.success }}>- Rs {item.discountAmount || 0}</ThemedText>
-                        </View>
-                      )}
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTopWidth: 1, paddingTop: Spacing.sm, borderTopColor: theme.border, borderTopWidth: 1 }}>
-                        <ThemedText type="small" style={{ fontWeight: '600' }}>Line Total:</ThemedText>
-                        <ThemedText type="small" style={{ fontWeight: '600' }}>Rs {(item.lineTotal || 0).toFixed(2)}</ThemedText>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-
-                {/* Totals */}
-                <View style={{ paddingVertical: Spacing.lg, paddingHorizontal: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.md }}>
-                    <ThemedText type="small">Subtotal:</ThemedText>
-                    <ThemedText type="small">Rs {(viewingBill.subtotal || 0).toFixed(2)}</ThemedText>
-                  </View>
-                  {(viewingBill.discountPercent || viewingBill.discountAmount) && (
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.md }}>
-                      <ThemedText type="small">Discount ({viewingBill.discountPercent || 0}%):</ThemedText>
-                      <ThemedText type="small">- Rs {(viewingBill.discountAmount || 0).toFixed(2)}</ThemedText>
-                    </View>
-                  )}
-                  {viewingBill.taxPercent > 0 && (
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.md }}>
-                      <ThemedText type="small">Tax ({viewingBill.taxPercent || 0}%):</ThemedText>
-                      <ThemedText type="small">Rs {(((viewingBill.subtotal || 0) - (viewingBill.discountAmount || 0)) * (viewingBill.taxPercent / 100)).toFixed(2)}</ThemedText>
-                    </View>
-                  )}
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: Spacing.md, borderTopWidth: 2, borderTopColor: theme.border }}>
-                    <ThemedText type="h3" style={{ fontWeight: '700' }}>Total:</ThemedText>
-                    <ThemedText type="h3" style={{ fontWeight: '700', color: theme.primary }}>Rs {(viewingBill.total || 0).toFixed(2)}</ThemedText>
-                  </View>
-
-                  {/* Payment Status Section - for Invoices only */}
-                  {viewingBill.paymentStatus === 'partially_paid' && viewingBill.paidAmount !== undefined && (
-                    <View style={{ marginTop: Spacing.lg, paddingVertical: Spacing.md, paddingHorizontal: Spacing.md, backgroundColor: '#f0f9ff', borderRadius: BorderRadius.md, borderWidth: 1, borderColor: '#bfdbfe' }}>
-                      <ThemedText type="h4" style={{ fontWeight: '700', marginBottom: Spacing.md }}>Payment Details</ThemedText>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
-                        <ThemedText type="small">Paid Amount (Rs):</ThemedText>
-                        <ThemedText type="small" style={{ fontWeight: '600', color: theme.primary }}>Rs {(viewingBill.paidAmount || 0).toFixed(2)}</ThemedText>
-                      </View>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                        <ThemedText type="h4" style={{ fontWeight: '700', color: theme.danger }}>Balance (Rs):</ThemedText>
-                        <ThemedText type="h4" style={{ fontWeight: '700', color: theme.danger }}>Rs {(viewingBill.balanceAmount ?? Math.max(0, (viewingBill.total || 0) - (viewingBill.paidAmount || 0))).toFixed(2)}</ThemedText>
-                      </View>
-                    </View>
-                  )}
-                </View>
-
-                {/* Notes */}
-                {viewingBill.notes && (
-                  <View style={{ marginTop: Spacing.lg, paddingVertical: Spacing.md, paddingHorizontal: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md }}>
-                    <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Notes</ThemedText>
-                    <ThemedText type="body">{viewingBill.notes}</ThemedText>
-                  </View>
-                )}
-
-                {/* Close Button */}
-                <Pressable onPress={() => setShowViewModal(false)} style={{ marginTop: Spacing.lg, paddingVertical: Spacing.md, backgroundColor: theme.primary, borderRadius: BorderRadius.md, alignItems: 'center' }}>
-                  <ThemedText type="body" style={{ color: theme.buttonText, fontWeight: '600' }}>Close</ThemedText>
-                </Pressable>
-              </View>
-            )}
           </ScrollView>
         </View>
-      </Modal>
+
+        {/* RIGHT COLUMN - HISTORY LIST */}
+        <View style={{ flex: 1, minWidth: isWide ? 280 : undefined, width: isWide ? undefined : '100%' }}>
+          <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>
+            {activeView === 'invoices' ? 'Invoices' : 'Estimates'}
+          </ThemedText>
+
+          <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
+            Search by Reference
+          </ThemedText>
+          <ThemedTextInput
+            placeholder={`Search ${activeView}... (e.g., PETP-JAN or PETP-JAN-EST-001)`}
+            placeholderTextColor={theme.textSecondary}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            style={{
+              borderWidth: 1,
+              borderColor: theme.border,
+              borderRadius: BorderRadius.md,
+              padding: Spacing.md,
+              color: theme.text,
+              backgroundColor: theme.backgroundDefault,
+              marginBottom: Spacing.md,
+            }}
+          />
+          {searchQuery && (
+            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.md }}>
+              Found {filteredBills.length} {filteredBills.length === 1 ? 'result' : 'results'}
+            </ThemedText>
+          )}
+
+          {filteredBills.length === 0 ? (
+            <View style={{ alignItems: 'center', padding: Spacing.lg }}>
+              <Feather name="inbox" size={40} color={theme.textSecondary} style={{ marginBottom: Spacing.md }} />
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                {searchQuery ? 'No bills found matching your search' : `No ${activeView} yet`}
+              </ThemedText>
+            </View>
+          ) : (
+            <ScrollView>
+              {filteredBills.map((b) => (
+                <View key={`${activeView}-${b.id}`} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
+                  <ThemedText type="body" style={{ fontWeight: '600', marginBottom: Spacing.xs }}>{b.ref || '—'}</ThemedText>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm }}>
+                    {`${b.date} - ${(b.items?.length || 0)} items - £ ${toNumber(b.total).toFixed(2)}`}
+                  </ThemedText>
+                  {activeView === 'invoices' && (b.paymentStatus === 'partially_paid' || b.status === 'partially_paid') && (
+                    <ThemedText type="small" style={{ color: theme.warning, marginBottom: Spacing.sm }}>
+                      {`Paid: £ ${toNumber(b.paidAmount).toFixed(2)} - Due: £ ${toNumber(b.balanceAmount ?? Math.max(0, toNumber(b.total) - toNumber(b.paidAmount))).toFixed(2)}`}
+                    </ThemedText>
+                  )}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginTop: Spacing.md }}>
+                    <Pressable onPress={() => setViewingBill(b)} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.sm, paddingVertical: Spacing.xs, backgroundColor: theme.primaryLight, borderRadius: BorderRadius.sm }}>
+                      <Feather name="eye" size={12} color={theme.primary} style={{ marginRight: 4 }} />
+                      <ThemedText type="small" style={{ color: theme.primary }}>View</ThemedText>
+                    </Pressable>
+                    <Pressable onPress={() => openEdit(b, activeView === 'estimates')} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.sm, paddingVertical: Spacing.xs, backgroundColor: theme.primaryLight, borderRadius: BorderRadius.sm }}>
+                      <Feather name="edit-2" size={12} color={theme.primary} style={{ marginRight: 4 }} />
+                      <ThemedText type="small" style={{ color: theme.primary }}>Edit</ThemedText>
+                    </Pressable>
+                    <Pressable onPress={() => handleDeleteBill(b)} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.sm, paddingVertical: Spacing.xs, backgroundColor: `${theme.danger}15`, borderRadius: BorderRadius.sm }}>
+                      <Feather name="trash-2" size={12} color={theme.danger} style={{ marginRight: 4 }} />
+                      <ThemedText type="small" style={{ color: theme.danger }}>Delete</ThemedText>
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+
+          {/* VIEWING BILL DETAILS */}
+          {viewingBill && (
+            <View style={{ marginTop: Spacing.lg, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: Spacing.lg }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md }}>
+                <ThemedText type="h3">{viewingBill.ref || 'Bill'}</ThemedText>
+                <Pressable onPress={() => setViewingBill(null)}>
+                  <Feather name="x" size={20} color={theme.text} />
+                </Pressable>
+              </View>
+
+              <View style={{ marginBottom: Spacing.md }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>Date</ThemedText>
+                <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingBill.date || 'N/A'}</ThemedText>
+              </View>
+
+              <View style={{ marginBottom: Spacing.md }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  {activeView === 'invoices' ? 'Payment Status' : 'Status'}
+                </ThemedText>
+                <ThemedText type="body" style={{ marginTop: Spacing.xs }}>
+                  {activeView === 'invoices' 
+                    ? (viewingBill.paymentStatus === 'paid' 
+                        ? 'PAID' 
+                        : viewingBill.paymentStatus === 'partially_paid' 
+                        ? 'PARTIALLY PAID' 
+                        : viewingBill.paymentStatus === 'issued'
+                        ? 'ISSUED'
+                        : viewingBill.paymentStatus?.toUpperCase() || viewingBill.status?.toUpperCase() || 'UNKNOWN')
+                    : (viewingBill.status?.toUpperCase() || 'DRAFT')}
+                </ThemedText>
+              </View>
+
+              {/* Payment Mode - Display for invoices (not estimates) */}
+              {activeView === 'invoices' && (
+                <View style={{ marginBottom: Spacing.md }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Payment Mode</ThemedText>
+                  <ThemedText type="body" style={{ marginTop: Spacing.xs }}>
+                    {(() => {
+                      const mode = viewingBill.paymentMode;
+                      if (!mode) return 'Cash';
+                      // Handle both database format (lowercase) and UI format (capitalized)
+                      const normalized = mode.toLowerCase();
+                      if (normalized === 'cash') return 'Cash';
+                      if (normalized === 'paypal') return 'PayPal';
+                      if (normalized === 'bank_transfer' || mode === 'Bank Transfer') return 'Bank Transfer';
+                      if (normalized === 'card') return 'Card';
+                      if (normalized === 'easypaisa' || normalized === 'jazzcash') return 'Other';
+                      if (normalized === 'other') return 'Other';
+                      return mode; // Fallback to original value
+                    })()}
+                  </ThemedText>
+                </View>
+              )}
+
+              <View style={{ marginBottom: Spacing.md }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>Responsible Staff</ThemedText>
+                <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{getStaffName(viewingBill)}</ThemedText>
+              </View>
+
+              {viewingBill.notes && (
+                <View style={{ marginBottom: Spacing.md }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Notes</ThemedText>
+                  <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingBill.notes}</ThemedText>
+                </View>
+              )}
+
+              {/* Line Items Summary */}
+              <View style={{ marginBottom: Spacing.md, paddingVertical: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md }}>
+                <ThemedText type="h4" style={{ marginBottom: Spacing.md }}>Items ({viewingBill.items?.length || 0})</ThemedText>
+                {(viewingBill.items || []).slice(0, 3).map((item, idx) => (
+                  <View key={idx} style={{ marginBottom: Spacing.sm }}>
+                    <ThemedText type="small" style={{ fontWeight: '600' }}>{item.description || 'Item'}</ThemedText>
+                    <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 2 }}>
+                      {`Qty: ${item.quantity} - Price: £ ${toNumber(item.unitPrice).toFixed(2)} - Total: £ ${toNumber(item.lineTotal).toFixed(2)}`}
+                    </ThemedText>
+                  </View>
+                ))}
+                {(viewingBill.items?.length || 0) > 3 && (
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>
+                    +{(viewingBill.items?.length || 0) - 3} more items
+                  </ThemedText>
+                )}
+              </View>
+
+              {/* Totals */}
+              <View style={{ paddingVertical: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, marginBottom: Spacing.md }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
+                  <ThemedText type="small">Subtotal:</ThemedText>
+                  <ThemedText type="small">£ {toNumber(viewingBill.subtotal).toFixed(2)}</ThemedText>
+                </View>
+                {(toNumber(viewingBill.discountPercent) > 0 || toNumber(viewingBill.discountAmount) > 0) && (
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
+                    <ThemedText type="small">Discount {toNumber(viewingBill.discountPercent) > 0 ? `(${toNumber(viewingBill.discountPercent)}%)` : ''}:</ThemedText>
+                    <ThemedText type="small">- £ {toNumber(viewingBill.discountAmount || viewingBill.discount).toFixed(2)}</ThemedText>
+                  </View>
+                )}
+                {toNumber(viewingBill.taxPercent) > 0 && (
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
+                    <ThemedText type="small">Tax ({toNumber(viewingBill.taxPercent)}%):</ThemedText>
+                    <ThemedText type="small">£ {((toNumber(viewingBill.subtotal) - toNumber(viewingBill.discountAmount)) * (toNumber(viewingBill.taxPercent) / 100)).toFixed(2)}</ThemedText>
+                  </View>
+                )}
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: Spacing.sm, borderTopWidth: 1, borderTopColor: theme.border }}>
+                  <ThemedText type="h4" style={{ fontWeight: '700' }}>Total:</ThemedText>
+                  <ThemedText type="h4" style={{ fontWeight: '700', color: theme.primary }}>£ {toNumber(viewingBill.total).toFixed(2)}</ThemedText>
+                </View>
+
+                {/* Payment Status for Invoices */}
+                {viewingBill.paymentStatus === 'partially_paid' && viewingBill.paidAmount !== undefined && (
+                  <View style={{ marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: theme.border }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
+                      <ThemedText type="small">Paid:</ThemedText>
+                      <ThemedText type="small" style={{ fontWeight: '600', color: theme.success }}>£ {toNumber(viewingBill.paidAmount).toFixed(2)}</ThemedText>
+                    </View>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                      <ThemedText type="h4" style={{ fontWeight: '700', color: theme.danger }}>Balance:</ThemedText>
+                      <ThemedText type="h4" style={{ fontWeight: '700', color: theme.danger }}>£ {toNumber(viewingBill.balanceAmount ?? Math.max(0, toNumber(viewingBill.total) - toNumber(viewingBill.paidAmount))).toFixed(2)}</ThemedText>
+                    </View>
+                  </View>
+                )}
+              </View>
+
+              <Button onPress={() => viewingBill && handlePrintViewingBill(viewingBill)}>
+                Print
+              </Button>
+
+              {activeView === 'invoices' && activeInsurance ? (
+                <View style={{ marginTop: Spacing.sm }}>
+                  <Button onPress={() => viewingBill && handleGenerateInsuranceClaim(viewingBill)}>
+                    Generate Insurance Claim
+                  </Button>
+                </View>
+              ) : null}
+            </View>
+          )}
+        </View>
+      </View>
     </View>
   );
 }
-
-

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { storage } from "@/lib/storage";
@@ -9,7 +9,6 @@ import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing } from "@/constants/theme";
 
-import ReportHeader from "./components/ReportHeader";
 import KpiSection from "./components/KpiSection";
 import FiltersRow from "./components/FiltersRow";
 import ChartSection from "./components/ChartSection";
@@ -26,13 +25,21 @@ const ReportsScreen = () => {
   const headerHeight = useHeaderHeight();
   const { theme } = useTheme();
   const { authToken, doctor } = useAuth();
+  const { width } = useWindowDimensions();
   const clinicId = doctor?.clinicId || doctor?.id;
+  const isDesktop = width >= 1024;
   const [loading, setLoading] = useState(true);
   const [reportData, setReportData] = useState<any>(null);
+  const today = new Date();
+  const formatDate = (date: Date) => date.toISOString().split('T')[0];
+  const defaultEnd = formatDate(today);
+  const defaultStart = formatDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6));
+  const [startDate, setStartDate] = useState(defaultStart);
+  const [endDate, setEndDate] = useState(defaultEnd);
 
   useEffect(() => {
     loadReportData();
-  }, [authToken]);
+  }, [authToken, startDate, endDate]);
 
   const loadReportData = async () => {
     try {
@@ -55,62 +62,124 @@ const ReportsScreen = () => {
         [appointments, pets, bills, staff] = [[], [], [], []];
       }
 
+      const normalizeDateString = (value: string | undefined | null) => {
+        if (!value) return '';
+        return String(value).split('T')[0];
+      };
+      const parseDateValue = (value: string) => {
+        const parsed = new Date(value);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+      };
+      const inRange = (value: string) => {
+        const date = parseDateValue(value);
+        if (!date) return false;
+        const start = parseDateValue(startDate);
+        const end = parseDateValue(endDate);
+        if (!start || !end) return true;
+        const target = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+        const rangeStart = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+        const rangeEnd = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+        return target >= rangeStart && target <= rangeEnd;
+      };
+      const getAppointmentDate = (apt: Appointment) => {
+        const raw = (apt as any).date || (apt as any).scheduledAt || (apt as any).scheduled_at;
+        return normalizeDateString(raw);
+      };
+      const getBillDate = (bill: Bill) => normalizeDateString(bill.date || (bill as any).createdAt);
+
+      const filteredAppointments = appointments.filter((apt) => inRange(getAppointmentDate(apt)));
+      const filteredBills = bills.filter((bill) => inRange(getBillDate(bill)));
+
       // Calculate KPIs
       const totalPatients = pets.length;
-      const totalAppointments = appointments.length;
+      const totalAppointments = filteredAppointments.length;
       const toNumber = (value: any) => {
         const num = Number(value);
         return Number.isFinite(num) ? num : 0;
       };
-      const nonEstimateBills = (bills as Bill[]).filter((bill) => bill.type !== 'estimate');
-      const isPaidBill = (bill: Bill) =>
-        bill.paymentStatus === 'paid' || bill.status === 'paid' || bill.status === 'completed';
-      const isPartiallyPaid = (bill: Bill) =>
-        bill.paymentStatus === 'partially_paid' || bill.status === 'partially_paid';
-      const isUnpaid = (bill: Bill) =>
-        bill.paymentStatus === 'due' || bill.status === 'issued' || bill.status === 'draft';
+      const nonEstimateBills = (filteredBills as Bill[]).filter((bill) => bill.type !== 'estimate');
+      const getStatus = (bill: Bill) => String(bill.paymentStatus || bill.status || '').toLowerCase();
+      const getTotal = (bill: Bill) => toNumber(bill.total);
+      const getPaid = (bill: Bill) => toNumber(bill.paidAmount);
+      const isPaidBill = (bill: Bill) => {
+        const status = getStatus(bill);
+        if (status === 'paid' || status === 'completed') return true;
+        const total = getTotal(bill);
+        return total > 0 && getPaid(bill) >= total;
+      };
+      const isPartiallyPaid = (bill: Bill) => {
+        const status = getStatus(bill);
+        if (status === 'partially_paid') return true;
+        const total = getTotal(bill);
+        const paid = getPaid(bill);
+        return total > 0 && paid > 0 && paid < total;
+      };
+      const isUnpaid = (bill: Bill) => {
+        const status = getStatus(bill);
+        if (status === 'due' || status === 'issued' || status === 'draft') return true;
+        const total = getTotal(bill);
+        return total > 0 && getPaid(bill) <= 0;
+      };
 
-      const totalRevenue = nonEstimateBills
-        .filter(isPaidBill)
-        .reduce((sum, bill) => sum + toNumber(bill.total), 0);
+      const totalRevenue = nonEstimateBills.reduce((sum, bill) => {
+        if (isPaidBill(bill)) {
+          return sum + (bill.paidAmount !== undefined ? toNumber(bill.paidAmount) : toNumber(bill.total));
+        }
+        if (isPartiallyPaid(bill)) {
+          return sum + toNumber(bill.paidAmount);
+        }
+        return sum;
+      }, 0);
 
       const totalReceivable = nonEstimateBills.reduce((sum, bill) => {
         if (isPaidBill(bill)) return sum;
         if (isPartiallyPaid(bill)) {
-          const balance = bill.balanceAmount ?? Math.max(0, toNumber(bill.total) - toNumber(bill.paidAmount));
+          const balance = bill.balanceAmount !== undefined
+            ? toNumber(bill.balanceAmount)
+            : Math.max(0, toNumber(bill.total) - toNumber(bill.paidAmount));
           return sum + balance;
         }
         if (isUnpaid(bill)) {
-          return sum + toNumber(bill.total);
+          const dueAmount = bill.balanceAmount !== undefined
+            ? toNumber(bill.balanceAmount)
+            : toNumber(bill.total);
+          return sum + dueAmount;
         }
         return sum;
       }, 0);
-      const completedAppointments = appointments.filter((a: any) => a.status === 'completed').length;
+      const completedAppointments = filteredAppointments.filter((a: any) => a.status === 'completed').length;
       const completionRate = totalAppointments > 0 ? Math.round((completedAppointments / totalAppointments) * 100) : 0;
 
-      // Appointments trend (last 7 days)
-      const today = new Date();
-      const appointmentsTrend = [];
-      for (let i = 6; i >= 0; i--) {
-        const date = new Date(today);
-        date.setDate(date.getDate() - i);
-        const dateStr = date.toISOString().split('T')[0];
-        const dayAppointments = appointments.filter((a: any) => a.date === dateStr).length;
-        appointmentsTrend.push({
-          value: dayAppointments,
-          label: date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        });
+      // Appointments trend (selected range)
+      const appointmentsTrend = [] as { value: number; label: string }[];
+      const start = parseDateValue(startDate);
+      const end = parseDateValue(endDate);
+      if (start && end) {
+        const current = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+        const rangeEnd = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+        while (current <= rangeEnd) {
+          const dateStr = formatDate(current);
+          const dayAppointments = filteredAppointments.filter((a: any) => getAppointmentDate(a) === dateStr).length;
+          appointmentsTrend.push({
+            value: dayAppointments,
+            label: current.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+          });
+          current.setDate(current.getDate() + 1);
+        }
       }
 
-      // Pet type distribution using species field
+      // Pet type distribution using case-insensitive species field
       const petTypeMap: { [key: string]: number } = {};
       pets.forEach((pet: Pet) => {
-        const species = pet.species || 'Unknown';
-        petTypeMap[species] = (petTypeMap[species] || 0) + 1;
+        const rawSpecies = (pet.species || 'Unknown').toString().trim();
+        const key = rawSpecies ? rawSpecies.toLowerCase() : 'unknown';
+        petTypeMap[key] = (petTypeMap[key] || 0) + 1;
       });
+      const toTitleCase = (value: string) =>
+        value.replace(/\w\S*/g, (part) => part.charAt(0).toUpperCase() + part.slice(1));
       const petTypeDistribution = Object.entries(petTypeMap).map(([species, count], idx) => ({
         value: count,
-        text: species,
+        text: toTitleCase(species),
         color: ['#6366F1', '#22C55E', '#F59E0B', '#EC4899', '#14B8A6', '#3B82F6'][idx % 6],
       }));
 
@@ -130,7 +199,7 @@ const ReportsScreen = () => {
       });
 
       // Count appointments per staff member - ONLY count those who are in the local staff list
-      appointments.forEach((apt: Appointment) => {
+      filteredAppointments.forEach((apt: Appointment) => {
         if (apt.assignedStaff) {
           // Try to find staff by name
           const foundStaff = staff.find((s: Staff) => s.name === apt.assignedStaff);
@@ -190,22 +259,64 @@ const ReportsScreen = () => {
       ]}
       showsVerticalScrollIndicator={false}
     >
-      <ReportHeader />
       <KpiSection data={reportData.summary} />
-      <FiltersRow />
+      <FiltersRow
+        startDate={startDate}
+        endDate={endDate}
+        onApplyRange={(nextStart, nextEnd) => {
+          const normalize = (value: string) => value.trim();
+          const parsedStart = new Date(normalize(nextStart));
+          const parsedEnd = new Date(normalize(nextEnd));
+          if (Number.isNaN(parsedStart.getTime()) || Number.isNaN(parsedEnd.getTime())) {
+            setStartDate(nextStart || startDate);
+            setEndDate(nextEnd || endDate);
+            return;
+          }
+          if (parsedStart <= parsedEnd) {
+            setStartDate(normalize(nextStart));
+            setEndDate(normalize(nextEnd));
+          } else {
+            setStartDate(normalize(nextEnd));
+            setEndDate(normalize(nextStart));
+          }
+        }}
+      />
 
-      {/* Charts */}
-      <ChartSection title="Appointments Trend">
-        <AppointmentsLineChart data={reportData.appointmentsTrend} />
-      </ChartSection>
+      {/* Charts Section */}
+      {isDesktop ? (
+        <>
+          <View style={styles.chartGrid}>
+            <View style={styles.chartColumn}>
+              <ChartSection title="Appointments Trend">
+                <AppointmentsLineChart data={reportData.appointmentsTrend} />
+              </ChartSection>
+            </View>
+            <View style={styles.chartColumn}>
+              <ChartSection title="Pet Type Distribution">
+                <PetTypePieChart data={reportData.petTypeDistribution} />
+              </ChartSection>
+            </View>
+          </View>
 
-      <ChartSection title="Pet Type Distribution">
-        <PetTypePieChart data={reportData.petTypeDistribution} />
-      </ChartSection>
+          <ChartSection title="Staff Performance">
+            <DoctorBarChart data={reportData.staffPerformance} />
+          </ChartSection>
+        </>
+      ) : (
+        <>
+          <ChartSection title="Appointments Trend">
+            <AppointmentsLineChart data={reportData.appointmentsTrend} />
+          </ChartSection>
 
-      <ChartSection title="Staff Performance">
-        <DoctorBarChart data={reportData.staffPerformance} />
-      </ChartSection>
+          <ChartSection title="Pet Type Distribution">
+            <PetTypePieChart data={reportData.petTypeDistribution} />
+          </ChartSection>
+
+          <ChartSection title="Staff Performance">
+            <DoctorBarChart data={reportData.staffPerformance} />
+          </ChartSection>
+        </>
+      )}
 
       <DoctorBreakdown staffData={reportData.staffPerformance} />
     </ScrollView>
@@ -217,5 +328,14 @@ export default ReportsScreen;
 const styles = StyleSheet.create({
   container: {
     padding: 16,
+  },
+  chartGrid: {
+    flexDirection: "row",
+    gap: 16,
+    marginBottom: 24,
+  },
+  chartColumn: {
+    flex: 1,
+    minWidth: "48%",
   },
 });

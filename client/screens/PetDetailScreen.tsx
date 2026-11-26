@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   ScrollView,
@@ -9,12 +9,12 @@ import {
   Switch,
   ActivityIndicator,
   Linking,
+  useWindowDimensions,
 } from 'react-native';
 import { Platform } from 'react-native';
 import type { Diagnosis, DiagnosisAttachment } from '@/types';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useHeaderHeight } from '@react-navigation/elements';
-import { useRoute, useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
@@ -25,7 +25,9 @@ import { uriToBase64, getFileTypeFromBase64 } from '@/lib/imageUtils';
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
 import { ThemedTextInput } from '@/components/ThemedTextInput';
+import { useToast } from '@/components/Toast';
 import { useTheme } from '@/hooks/useTheme';
+import { useSafeHeaderHeight } from '@/hooks/useSafeHeaderHeight';
 import PetInfoTab from './PetInfoTab';
 import PetDiagnosisTab from './PetDiagnosisTab';
 import PetProceduresTab from './PetProceduresTab';
@@ -33,6 +35,7 @@ import PetAppointmentsTab from './PetAppointmentsTab';
 import PetBillingTab from './PetBillingTab';
 import PetVaccinationsTab from './PetVaccinationsTab';
 import PetRxTab from './PetRxTab';
+import PetInsuranceTab from './PetInsuranceTab';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { storage } from '@/lib/storage';
 import { formatDiagnosisForPrint, generateProfessionalPrint } from '@/lib/printUtils';
@@ -47,17 +50,45 @@ type TabType =
   | 'procedures'
   | 'vaccinations'
   | 'appointments'
-  | 'billing';
+  | 'billing'
+  | 'insurance';
+
+const normalizeSpecies = (value: string): Pet['species'] => {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'dog' || normalized === 'cat' || normalized === 'bird' || normalized === 'rabbit') {
+    return normalized;
+  }
+  return 'other';
+};
 
 /* ---------------- SCREEN ---------------- */
 
-export default function PetDetailScreen() {
-  const insets = useSafeAreaInsets();
-  const headerHeight = useHeaderHeight();
-  const { theme } = useTheme();
-  const route = useRoute<any>();
+interface PetDetailScreenProps {
+  petId?: string;  // Optional prop for tab usage
+  headerHeight?: number; // Optional header height (0 for tabs)
+  route?: { params?: { petId?: string; tab?: TabType } };
+}
 
-  const { petId } = route.params;
+export default function PetDetailScreen({
+  petId: propPetId,
+  headerHeight: propHeaderHeight,
+  route,
+}: PetDetailScreenProps = {}) {
+  const insets = useSafeAreaInsets();
+  const { theme } = useTheme();
+  const { showToast } = useToast();
+  const { width } = useWindowDimensions();
+  const isWideScreen = width >= 1024;
+
+  // Use prop petId if provided (from tab), otherwise get from route params (from navigation)
+  const petId = propPetId || route?.params?.petId;
+  const tab = route?.params?.tab;
+  
+  // Get header height from navigation (safe hook that returns 0 if not in nav context)
+  const navigationHeaderHeight = useSafeHeaderHeight();
+  
+  // Use prop header height if provided (from tab), otherwise use navigation header height
+  const headerHeight = propHeaderHeight !== undefined ? propHeaderHeight : navigationHeaderHeight;
 
   const [pet, setPet] = useState<Pet | null>(null);
   const [editedPet, setEditedPet] = useState<Pet | null>(null);
@@ -65,7 +96,6 @@ export default function PetDetailScreen() {
   const [activeTab, setActiveTab] = useState<TabType>('overview');
   const [showPhotoMenu, setShowPhotoMenu] = useState(false);
   const [diagnoses, setDiagnoses] = useState<Diagnosis[]>([]);
-  const [showDiagnosisModal, setShowDiagnosisModal] = useState(false);
   const [editingDiagnosis, setEditingDiagnosis] = useState<Diagnosis | null>(null);
   const [staffList, setStaffList] = useState<string[]>([]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -81,13 +111,24 @@ export default function PetDetailScreen() {
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>('ALL');
   const [showDateDropdown, setShowDateDropdown] = useState(false);
+  const [selectedDates, setSelectedDates] = useState<string[]>([]);
+  const [calendarMonth, setCalendarMonth] = useState<number>(new Date().getMonth());
+  const [calendarYear, setCalendarYear] = useState<number>(new Date().getFullYear());
+  const [selectAllRecords, setSelectAllRecords] = useState<boolean>(true);
   const [debugRecord, setDebugRecord] = useState<any>(null);
   const [showDebugModal, setShowDebugModal] = useState(false);
   const [reportHtml, setReportHtml] = useState<string | null>(null);
   const [showReportPreview, setShowReportPreview] = useState(false);
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
-  const [diagnosisDate, setDiagnosisDate] = useState<string>('');
-  const [diagnosisTime, setDiagnosisTime] = useState<string>('');
+  const [diagnosisDate, setDiagnosisDate] = useState<string>(() => {
+    return new Date().toISOString().split('T')[0];
+  });
+  const [diagnosisTime, setDiagnosisTime] = useState<string>(() => {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  });
   const [diagnosisText, setDiagnosisText] = useState<string>('');
   const [issueType, setIssueType] = useState<'Acute' | 'Chronic' | 'Follow-up'>('Acute');
   const [diagnosedBy, setDiagnosedBy] = useState<string>('');
@@ -109,11 +150,27 @@ export default function PetDetailScreen() {
   const [vitalsCrt, setVitalsCrt] = useState<string>('');
   const [vitalsTemp, setVitalsTemp] = useState<string>('');
   const [vitalsMm, setVitalsMm] = useState<string>('');
+  const [vitalsTeeth, setVitalsTeeth] = useState<string>('');
   const [vitalsWeight, setVitalsWeight] = useState<string>('');
   const [vitalsRr, setVitalsRr] = useState<string>('');
   const [vitalsRespiration, setVitalsRespiration] = useState<string>('');
   const [differentials, setDifferentials] = useState<string[]>([]);
+  const [newDifferential, setNewDifferential] = useState<string>('');
   const [diagnosticCertainty, setDiagnosticCertainty] = useState<'low' | 'medium' | 'high' | string>('medium');
+  const tabScrollRef = useRef<ScrollView | null>(null);
+  const [tabScrollX, setTabScrollX] = useState(0);
+  const [tabContentWidth, setTabContentWidth] = useState(0);
+  const [tabViewportWidth, setTabViewportWidth] = useState(0);
+
+  const canScrollTabs = tabContentWidth > tabViewportWidth + 4;
+  const canScrollTabsLeft = canScrollTabs && tabScrollX > 4;
+  const canScrollTabsRight = canScrollTabs && tabScrollX < tabContentWidth - tabViewportWidth - 4;
+
+  const scrollTabsBy = (delta: number) => {
+    if (!tabScrollRef.current) return;
+    const targetX = Math.max(0, tabScrollX + delta);
+    tabScrollRef.current.scrollTo({ x: targetX, animated: true });
+  };
 
   /* ---------------- LOAD DATA ---------------- */
 
@@ -152,18 +209,35 @@ export default function PetDetailScreen() {
   /* Reset tab to overview when screen is focused */
   useFocusEffect(
     useCallback(() => {
-      setActiveTab('overview');
-    }, []),
+      if (tab) {
+        setActiveTab(tab as TabType);
+      } else {
+        setActiveTab('overview');
+      }
+    }, [tab]),
   );
 
   /* ---------------- ACTIONS ---------------- */
 
   const handleSave = async () => {
     if (!editedPet) return;
-    await storage.updatePet(petId, editedPet);
-    try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', petId, editedPet); } catch (e) { console.warn('enqueue pet update failed', e); }
-    setPet(editedPet);
-    setIsEditing(false);
+    if (!petId) {
+      showToast('Missing pet ID', 'error');
+      return;
+    }
+    if (!editedPet.name?.trim() || !editedPet.owner?.trim()) {
+      showToast('Missing required fields', 'warning');
+      return;
+    }
+    try {
+      await storage.updatePet(petId, editedPet);
+      try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', petId, editedPet); } catch (e) { console.warn('enqueue pet update failed', e); }
+      setPet(editedPet);
+      setIsEditing(false);
+    } catch (error) {
+      console.error('Failed to save pet:', error);
+      showToast('Failed to save pet', 'error');
+    }
   };
 
   const handleCancel = () => {
@@ -175,10 +249,46 @@ export default function PetDetailScreen() {
     if (!editedPet) return;
     setEditedPet({ ...editedPet, [field]: value });
   };
+
+  // Helper function to calculate age from DOB
+  const calculateAgeFromDOB = (dob: string): string => {
+    if (!dob || !dob.match(/^\d{4}-\d{2}-\d{2}$/)) return '';
+    
+    try {
+      const birthDate = new Date(dob);
+      const today = new Date();
+      
+      let years = today.getFullYear() - birthDate.getFullYear();
+      let months = today.getMonth() - birthDate.getMonth();
+      
+      if (months < 0) {
+        years--;
+        months += 12;
+      }
+      
+      if (years === 0 && months === 0) {
+        const days = Math.floor((today.getTime() - birthDate.getTime()) / (1000 * 60 * 60 * 24));
+        return `${days} day${days !== 1 ? 's' : ''}`;
+      } else if (years === 0) {
+        return `${months} month${months !== 1 ? 's' : ''}`;
+      } else if (months === 0) {
+        return `${years} year${years !== 1 ? 's' : ''}`;
+      } else {
+        return `${years} year${years !== 1 ? 's' : ''}, ${months} month${months !== 1 ? 's' : ''}`;
+      }
+    } catch (error) {
+      return '';
+    }
+  };
+
   const handleChangePhoto = async () => {
+    if (!petId) {
+      showToast('Missing pet ID', 'error');
+      return;
+    }
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert('Permission required', 'Allow access to photos to upload an image.');
+      showToast('Permission required', 'warning');
       return;
     }
 
@@ -201,16 +311,16 @@ export default function PetDetailScreen() {
         setPet(updated);
         await storage.updatePet(petId, updated);
         try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', petId, updated); } catch (e) { console.warn('enqueue pet photo update failed', e); }
-        Alert.alert('Success', 'Photo uploaded and saved to database');
+        showToast('Photo uploaded', 'success');
       } catch (error) {
         console.error('Error converting image:', error);
-        Alert.alert('Error', 'Failed to process image');
+        showToast('Failed to process image', 'error');
       }
     }
   };
 
   const handleRemovePhoto = async () => {
-    if (!editedPet) return;
+    if (!editedPet || !petId) return;
 
     Alert.alert('Remove photo', 'Do you want to remove this pet photo?', [
       { text: 'Cancel', style: 'cancel' },
@@ -273,20 +383,21 @@ export default function PetDetailScreen() {
     setVitalsCrt('');
     setVitalsTemp('');
     setVitalsMm('');
+    setVitalsTeeth('');
     setVitalsWeight('');
     setVitalsRr('');
     setVitalsRespiration('');
     setDifferentials([]);
+    setNewDifferential('');
     setDiagnosticCertainty('medium');
   };
 
   const openAddDiagnosis = () => {
     resetDiagnosisForm();
-    setShowDiagnosisModal(true);
   };
 
   const openEditDiagnosis = (diagnosis: Diagnosis) => {
-    const vitalsText = diagnosis.objective?.vitals || '';
+    const vitalsText = diagnosis.objective?.vitalsSummary || diagnosis.objective?.vitals || '';
     const extractVitalValue = (patterns: RegExp[]) => {
       for (const pattern of patterns) {
         const match = vitalsText.match(pattern);
@@ -312,45 +423,51 @@ export default function PetDetailScreen() {
     setSubjectiveBehavior(diagnosis.subjective?.behavioralChanges || '');
     setSubjectiveAppetite(diagnosis.subjective?.appetiteActivity || '');
     setObjectiveExamNotes(diagnosis.objective?.examNotes || '');
-    setObjectiveVitals(vitalsText);
+    setObjectiveVitals(diagnosis.objective?.vitals || '');
     setObjectiveObservable(diagnosis.objective?.observableSigns || '');
     setVitalsHr(extractVitalValue([/\bHR\b\s*[:=]\s*([^,;|\n]+)/i]));
     setVitalsCrt(extractVitalValue([/\bCRT\b\s*[:=]\s*([^,;|\n]+)/i]));
     setVitalsTemp(extractVitalValue([/\bTEMP\b\s*[:=]\s*([^,;|\n]+)/i, /\bTemp\b\s*[:=]\s*([^,;|\n]+)/i]));
     setVitalsMm(extractVitalValue([/\bMM\b\s*[:=]\s*([^,;|\n]+)/i]));
+    setVitalsTeeth(extractVitalValue([/\bTeeth\b\s*[:=]\s*([^,;|\n]+)/i]));
     setVitalsWeight(extractVitalValue([/\bWEIGHT\b\s*[:=]\s*([^,;|\n]+)/i, /\bBW\b\s*[:=]\s*([^,;|\n]+)/i, /\bWT\b\s*[:=]\s*([^,;|\n]+)/i]));
     setVitalsRr(extractVitalValue([/\bRR\b\s*[:=]\s*([^,;|\n]+)/i]));
     setVitalsRespiration(extractVitalValue([/\bRespiration\b\s*[:=]\s*([^,;|\n]+)/i, /\bResp\b\s*[:=]\s*([^,;|\n]+)/i]));
     setDifferentials(diagnosis.differentials || []);
+    setNewDifferential('');
     setDiagnosticCertainty((diagnosis.diagnosticCertainty as any) || 'medium');
-    setShowDiagnosisModal(true);
   };
 
   const handleSaveDiagnosis = async () => {
     if (!diagnosisText.trim()) {
-      Alert.alert('Required Field', 'Please enter a diagnosis.');
+      showToast('Missing required fields', 'warning');
       return;
     }
 
     if (!diagnosedBy.trim()) {
-      Alert.alert('Required Field', 'Please select who diagnosed this.');
+      showToast('Missing required fields', 'warning');
       return;
     }
 
     if (!pet) return;
+
+    const pendingDifferential = newDifferential.trim();
+    const mergedDifferentials = pendingDifferential
+      ? Array.from(new Set([...differentials, pendingDifferential]))
+      : differentials;
 
     const vitalsEntries = [
       ['HR', vitalsHr],
       ['CRT', vitalsCrt],
       ['Temp', vitalsTemp],
       ['MM', vitalsMm],
+      ['Teeth', vitalsTeeth],
       ['Weight', vitalsWeight],
       ['RR', vitalsRr],
       ['Respiration', vitalsRespiration],
     ].filter(([, value]) => String(value || '').trim().length > 0);
     const vitalsSummary = vitalsEntries.map(([label, value]) => `${label}: ${String(value).trim()}`).join(', ');
     const vitalsNotes = (objectiveVitals || '').trim();
-    const combinedVitals = [vitalsSummary, vitalsNotes].filter(Boolean).join(' | ');
 
     const diagnosedAt = diagnosisDate
       ? new Date(`${diagnosisDate}T${diagnosisTime || '00:00'}:00`).toISOString()
@@ -378,41 +495,51 @@ export default function PetDetailScreen() {
       },
       objective: {
         examNotes: objectiveExamNotes || undefined,
-        vitals: combinedVitals || undefined,
+        vitalsSummary: vitalsSummary || undefined,
+        vitals: vitalsNotes || undefined,
         observableSigns: objectiveObservable || undefined,
       },
-      differentials: differentials.length ? differentials : undefined,
+      differentials: mergedDifferentials.length ? mergedDifferentials : undefined,
       diagnosticCertainty: diagnosticCertainty || undefined,
     };
 
-    if (vitalsWeight && pet) {
-      const updatedPet = { ...pet, weight: vitalsWeight };
-      setPet(updatedPet);
-      setEditedPet(updatedPet);
-      await storage.updatePet(pet.id, { weight: vitalsWeight });
-      try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', pet.id, { weight: vitalsWeight }); } catch (e) { console.warn('enqueue pet weight update failed', e); }
-    }
+    try {
+      if (vitalsWeight && pet) {
+        const parsedWeight = Number(vitalsWeight);
+        const updatedPet = { ...pet, weight: Number.isFinite(parsedWeight) ? parsedWeight : pet.weight };
+        setPet(updatedPet);
+        setEditedPet(updatedPet);
+        await storage.updatePet(pet.id, { weight: updatedPet.weight });
+        try { await (await import('@/lib/sync')).default.enqueueUpdate('pets', pet.id, { weight: updatedPet.weight }); } catch (e) { console.warn('enqueue pet weight update failed', e); }
+      }
 
-    if (editingDiagnosis) {
-      await storage.updateDiagnosis(editingDiagnosis.id, diagnosisData);
-      try { await (await import('@/lib/sync')).default.enqueueUpdate('diagnoses', editingDiagnosis.id, diagnosisData); } catch (e) { console.warn('enqueue diagnosis update failed', e); }
-      setDiagnoses((prev) =>
-        prev
-          .map((d) => (d.id === editingDiagnosis.id ? diagnosisData : d))
-          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
-      );
-    } else {
-      await storage.addDiagnosis(diagnosisData);
-      try { await (await import('@/lib/sync')).default.enqueueCreate('diagnoses', diagnosisData); } catch (e) { console.warn('enqueue diagnosis failed', e); }
-      setDiagnoses((prev) =>
-        [...prev, diagnosisData].sort(
-          (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-        ),
-      );
-    }
+      if (editingDiagnosis) {
+        await storage.updateDiagnosis(editingDiagnosis.id, diagnosisData);
+        try { await (await import('@/lib/sync')).default.enqueueUpdate('diagnoses', editingDiagnosis.id, diagnosisData); } catch (e) { console.warn('enqueue diagnosis update failed', e); }
+        setNewDifferential('');
+        setDifferentials(mergedDifferentials);
+        setDiagnoses((prev) =>
+          prev
+            .map((d) => (d.id === editingDiagnosis.id ? diagnosisData : d))
+            .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
+        );
+      } else {
+        await storage.addDiagnosis(diagnosisData);
+        try { await (await import('@/lib/sync')).default.enqueueCreate('diagnoses', diagnosisData); } catch (e) { console.warn('enqueue diagnosis failed', e); }
+        setNewDifferential('');
+        setDifferentials(mergedDifferentials);
+        setDiagnoses((prev) =>
+          [...prev, diagnosisData].sort(
+            (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+          ),
+        );
+      }
 
-    setShowDiagnosisModal(false);
-    resetDiagnosisForm();
+      resetDiagnosisForm();
+    } catch (error) {
+      console.error('Failed to save diagnosis:', error);
+      showToast('Failed to save diagnosis', 'error');
+    }
   };
 
   const handleDeleteDiagnosis = async (diagnosisId: string) => {
@@ -428,22 +555,14 @@ export default function PetDetailScreen() {
       const updatedDiagnoses = diagnoses.filter((d) => d.id !== deleteTargetId);
       setDiagnoses(updatedDiagnoses);
 
-      // Update in storage
-      if (pet) {
-        const allDiagnoses = await storage.getDiagnoses(pet.id);
-        const filteredDiagnoses = allDiagnoses.filter((d) => d.id !== deleteTargetId);
-        // Store by rewriting all diagnoses (simulating deletion)
-        for (const diagnosis of filteredDiagnoses) {
-          await storage.updateDiagnosis(diagnosis.id, diagnosis);
-        }
-        try { await (await import('@/lib/sync')).default.enqueueDelete('diagnoses', deleteTargetId); } catch (e) { console.warn('enqueue diagnosis delete failed', e); }
-      }
+      await storage.deleteDiagnosis(deleteTargetId);
+      try { await (await import('@/lib/sync')).default.enqueueDelete('diagnoses', deleteTargetId); } catch (e) { console.warn('enqueue diagnosis delete failed', e); }
 
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     } catch (error) {
       console.error('Error deleting diagnosis:', error);
-      alert('Failed to delete diagnosis. Please try again.');
+      showToast('Failed to delete diagnosis', 'error');
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     }
@@ -470,11 +589,11 @@ export default function PetDetailScreen() {
           name: asset.name || 'attachment',
         };
         setDiagnosisAttachments((prev) => [...prev, attachment]);
-        Alert.alert('Success', `${asset.name || 'File'} uploaded and saved to database`);
+        showToast('File uploaded', 'success');
       }
     } catch (error) {
       console.error('Error picking document:', error);
-      Alert.alert('Error', 'Failed to pick or process document');
+      showToast('Failed to process document', 'error');
     }
   };
 
@@ -508,18 +627,23 @@ export default function PetDetailScreen() {
         const vs = await storage.getVaccinations(pet.id) || [];
 
         const dates = new Set<string>();
-        const addDate = (d: any) => {
-          if (!d || !d.date) return;
+        const addDateValue = (value?: string) => {
+          if (!value) return;
           try {
-            const dd = new Date(d.date);
+            const dd = new Date(value);
             if (!isNaN(dd.getTime())) dates.add(dd.toISOString().split('T')[0]);
           } catch (e) {}
         };
+        const addDateFromRecord = (d: any) => {
+          if (!d) return;
+          addDateValue(d.date);
+          addDateValue(d.administeredDate);
+        };
 
-        ds.forEach(addDate);
-        ps.forEach(addDate);
-        rs.forEach(addDate);
-        vs.forEach(addDate);
+        ds.forEach(addDateFromRecord);
+        ps.forEach(addDateFromRecord);
+        rs.forEach(addDateFromRecord);
+        vs.forEach(addDateFromRecord);
 
         const arr = Array.from(dates).sort((a, b) => (a < b ? 1 : -1));
         setAvailableDates(arr);
@@ -535,15 +659,26 @@ export default function PetDetailScreen() {
 
   const onConfirmPrint = async () => {
     if (!pet) return;
+    
+    // Validate date selection
+    if (!selectAllRecords && selectedDates.length === 0) {
+      Alert.alert('No Dates Selected', 'Please select at least one date or choose "All Records".');
+      return;
+    }
+    
     setIsGeneratingReport(true);
     try {
-      const sel = selectedDate;
-
       const matchesDate = (d?: string) => {
-        if (!sel || sel === 'ALL') return true;
+        // If "All Records" selected, include everything
+        if (selectAllRecords) return true;
+        
+        // No date on record, exclude it
         if (!d) return false;
+        
+        // Check if record date matches any selected date
         try {
-          return new Date(d).toISOString().split('T')[0] === sel;
+          const recordDate = new Date(d).toISOString().split('T')[0];
+          return selectedDates.includes(recordDate);
         } catch (e) {
           return false;
         }
@@ -803,11 +938,6 @@ export default function PetDetailScreen() {
             openAddDiagnosis={openAddDiagnosis}
             openEditDiagnosis={openEditDiagnosis}
             handlePrintDiagnosis={handlePrintDiagnosis}
-            showDiagnosisModal={showDiagnosisModal}
-            closeDiagnosisModal={() => {
-              setShowDiagnosisModal(false);
-              resetDiagnosisForm();
-            }}
             editingDiagnosis={editingDiagnosis}
             diagnosisDate={diagnosisDate}
             setDiagnosisDate={setDiagnosisDate}
@@ -851,6 +981,8 @@ export default function PetDetailScreen() {
             setVitalsTemp={setVitalsTemp}
             vitalsMm={vitalsMm}
             setVitalsMm={setVitalsMm}
+            vitalsTeeth={vitalsTeeth}
+            setVitalsTeeth={setVitalsTeeth}
             vitalsWeight={vitalsWeight}
             setVitalsWeight={setVitalsWeight}
             vitalsRr={vitalsRr}
@@ -859,10 +991,11 @@ export default function PetDetailScreen() {
             setVitalsRespiration={setVitalsRespiration}
             differentials={differentials}
             setDifferentials={setDifferentials}
+            newDifferential={newDifferential}
+            setNewDifferential={setNewDifferential}
             diagnosticCertainty={diagnosticCertainty}
             setDiagnosticCertainty={setDiagnosticCertainty}
             staffList={staffList}
-            insets={insets}
             handleDeleteDiagnosis={handleDeleteDiagnosis}
             pet={pet}
             onUpdateDiagnosis={async (d) => {
@@ -901,6 +1034,9 @@ export default function PetDetailScreen() {
       case 'billing':
         return <PetBillingTab route={{ params: { petId: pet.id } }} />;
 
+      case 'insurance':
+        return <PetInsuranceTab petId={pet.id} />;
+
       default:
         return null;
     }
@@ -919,14 +1055,411 @@ export default function PetDetailScreen() {
   /* ---------------- TABS ---------------- */
 
   const tabs: { key: TabType; label: string; icon: any }[] = [
-    { key: 'overview', label: 'Info', icon: 'info' },
+    { key: 'overview', label: 'Info', icon: 'clipboard' },
     { key: 'diagnosis', label: 'Diagnosis', icon: 'activity' },
-    { key: 'rx', label: 'Prescriptions', icon: 'file-text' },
-    { key: 'procedures', label: 'Procedures', icon: 'tool' },
-    { key: 'vaccinations', label: 'Vaccinations', icon: 'shield' },
+    { key: 'rx', label: 'Prescriptions', icon: 'file-plus' },
+    { key: 'procedures', label: 'Procedures', icon: 'scissors' },
+    { key: 'vaccinations', label: 'Vaccinations', icon: 'check-circle' },
     { key: 'appointments', label: 'Appointments', icon: 'calendar' },
     { key: 'billing', label: 'Billing', icon: 'credit-card' },
+    { key: 'insurance', label: 'Insurance', icon: 'file-text' },
   ];
+
+  /* LEFT SIDEBAR - COMPACT PET INFO (VISIBLE ON ALL TABS) */
+  const renderLeftSidebar = () => (
+    <View
+      style={{
+        width: isWideScreen ? 260 : '100%',
+        paddingRight: isWideScreen ? Spacing.lg : 0,
+        marginBottom: isWideScreen ? 0 : Spacing.lg,
+      }}
+    >
+      {/* IMAGE */}
+      <View style={styles.heroImageWrap}>
+        {pet.photoUrl ? (
+          <Image source={{ uri: pet.photoUrl }} style={{ width: '100%', height: 200, borderRadius: BorderRadius.lg }} />
+        ) : (
+          <View
+            style={{
+              width: '100%',
+              height: 200,
+              borderRadius: BorderRadius.lg,
+              backgroundColor: theme.primaryLight,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <ThemedText type="h2" style={{ color: theme.primary }}>
+              {getInitials(pet.name)}
+            </ThemedText>
+          </View>
+        )}
+      </View>
+
+      {/* IMAGE EDIT OPTIONS */}
+      <Pressable
+        onPress={handleChangePhoto}
+        style={{
+          marginTop: Spacing.sm,
+          paddingVertical: Spacing.xs,
+          paddingHorizontal: Spacing.sm,
+          borderRadius: BorderRadius.sm,
+          backgroundColor: theme.backgroundSecondary,
+          alignItems: 'center',
+        }}
+      >
+        <ThemedText type="small" style={{ color: theme.primary }}>
+          Change Photo
+        </ThemedText>
+      </Pressable>
+
+      {/* COMPACT FIELDS - SINGLE LINE LABEL + DATA */}
+      <View style={{ marginTop: Spacing.lg, gap: Spacing.sm }}>
+        {/* Pet Name */}
+        <View>
+          {isEditing ? (
+            <View style={{ marginBottom: Spacing.md }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                  Pet Name *{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={editedPet?.name || ''}
+                onChangeText={(t) => editedPet && setEditedPet({ ...editedPet, name: t })}
+                placeholder="Name"
+                placeholderTextColor={theme.textSecondary}
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  borderRadius: BorderRadius.md,
+                  paddingHorizontal: Spacing.sm,
+                  paddingVertical: Spacing.xs,
+                  color: theme.text,
+                  fontSize: 13,
+                }}
+              />
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Name:
+              </ThemedText>
+              <ThemedText type="body">{pet.name || '—'}</ThemedText>
+            </View>
+          )}
+        </View>
+
+        {/* Species */}
+        <View>
+          {isEditing ? (
+            <View style={{ marginBottom: Spacing.md }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                  Species{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={editedPet?.species || ''}
+                onChangeText={(t) => editedPet && setEditedPet({ ...editedPet, species: normalizeSpecies(t) })}
+                placeholder="Species"
+                placeholderTextColor={theme.textSecondary}
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  borderRadius: BorderRadius.md,
+                  paddingHorizontal: Spacing.sm,
+                  paddingVertical: Spacing.xs,
+                  color: theme.text,
+                  fontSize: 13,
+                }}
+              />
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Species:
+              </ThemedText>
+              <ThemedText type="small">{editedPet?.species || '—'}</ThemedText>
+            </View>
+          )}
+        </View>
+
+        {/* Breed */}
+        <View>
+          {isEditing ? (
+            <View style={{ marginBottom: Spacing.md }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                  Breed{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={editedPet?.breed || ''}
+                onChangeText={(t) => editedPet && setEditedPet({ ...editedPet, breed: t })}
+                placeholder="Breed"
+                placeholderTextColor={theme.textSecondary}
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  borderRadius: BorderRadius.md,
+                  paddingHorizontal: Spacing.sm,
+                  paddingVertical: Spacing.xs,
+                  color: theme.text,
+                  fontSize: 13,
+                }}
+              />
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Breed:
+              </ThemedText>
+              <ThemedText type="small">{editedPet?.breed || '—'}</ThemedText>
+            </View>
+          )}
+        </View>
+
+        {/* Age */}
+        <View>
+          {isEditing ? (
+            <View style={{ marginBottom: Spacing.md }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs, fontWeight: '600' }}>
+                Age
+              </ThemedText>
+              <ThemedTextInput
+                value={editedPet?.age || ''}
+                onChangeText={(t) => editedPet && setEditedPet({ ...editedPet, age: t })}
+                placeholder="Age"
+                placeholderTextColor={theme.textSecondary}
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  borderRadius: BorderRadius.md,
+                  paddingHorizontal: Spacing.sm,
+                  paddingVertical: Spacing.xs,
+                  color: theme.text,
+                  fontSize: 13,
+                }}
+              />
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Age:
+              </ThemedText>
+              <ThemedText type="small">{editedPet?.age || '—'}</ThemedText>
+            </View>
+          )}
+        </View>
+
+        {/* Weight */}
+        <View>
+          {isEditing ? (
+            <View style={{ marginBottom: Spacing.md }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                  Weight{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <View style={{ flexDirection: 'row', gap: Spacing.xs }}>
+                <ThemedTextInput
+                  value={editedPet?.weight ? String(editedPet.weight) : ''}
+                  onChangeText={(t) => {
+                    if (!editedPet) return;
+                    const parsed = Number(t);
+                    setEditedPet({ ...editedPet, weight: Number.isFinite(parsed) ? parsed : undefined });
+                  }}
+                  placeholder="100"
+                  placeholderTextColor={theme.textSecondary}
+                  keyboardType="decimal-pad"
+                  style={{
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    borderRadius: BorderRadius.md,
+                    paddingHorizontal: Spacing.sm,
+                    paddingVertical: Spacing.xs,
+                    color: theme.text,
+                    fontSize: 13,
+                    flex: 1,
+                  }}
+                />
+                <ThemedTextInput
+                  value={editedPet?.weightUnit || 'kg'}
+                  onChangeText={(t) => editedPet && setEditedPet({ ...editedPet, weightUnit: t as any })}
+                  placeholder="kg"
+                  placeholderTextColor={theme.textSecondary}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    borderRadius: BorderRadius.md,
+                    paddingHorizontal: Spacing.sm,
+                    paddingVertical: Spacing.xs,
+                    color: theme.text,
+                    fontSize: 13,
+                    width: 50,
+                  }}
+                />
+              </View>
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Weight:
+              </ThemedText>
+              <ThemedText type="small">
+                {editedPet?.weight ? `${editedPet.weight} ${editedPet.weightUnit || 'kg'}` : '—'}
+              </ThemedText>
+            </View>
+          )}
+        </View>
+
+
+
+        {/* Color / Markings */}
+        <View>
+          {isEditing ? (
+            <View style={{ marginBottom: Spacing.md }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                  Color{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={editedPet?.color || ''}
+                onChangeText={(t) => editedPet && setEditedPet({ ...editedPet, color: t })}
+                placeholder="Color"
+                placeholderTextColor={theme.textSecondary}
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  borderRadius: BorderRadius.md,
+                  paddingHorizontal: Spacing.sm,
+                  paddingVertical: Spacing.xs,
+                  color: theme.text,
+                  fontSize: 13,
+                }}
+              />
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Color:
+              </ThemedText>
+              <ThemedText type="small" style={{ flex: 1, textAlign: 'right' }}>
+                {editedPet?.color || '—'}
+              </ThemedText>
+            </View>
+          )}
+        </View>
+
+
+
+        {/* MEDICAL FLAGS */}
+        {!isEditing && (
+          <View style={{ marginTop: Spacing.lg, gap: Spacing.sm }}>
+            {/* Allergies */}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Allergies:
+              </ThemedText>
+              <ThemedText type="small" style={{ 
+                flex: 1, 
+                textAlign: 'right',
+                color: (Array.isArray(editedPet?.allergies) && editedPet.allergies[0]) || editedPet?.allergies ? '#c00' : theme.text,
+                fontWeight: (Array.isArray(editedPet?.allergies) && editedPet.allergies[0]) || editedPet?.allergies ? '600' : 'normal'
+              }}>
+                {Array.isArray(editedPet?.allergies) ? (editedPet.allergies[0] || '—') : (editedPet?.allergies || '—')}
+              </ThemedText>
+            </View>
+
+            {/* Chronic Conditions */}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Chronic:
+              </ThemedText>
+              <ThemedText type="small" style={{ 
+                flex: 1, 
+                textAlign: 'right',
+                color: (Array.isArray(editedPet?.chronicConditions) && editedPet.chronicConditions[0]) || editedPet?.chronicConditions ? '#c00' : theme.text,
+                fontWeight: (Array.isArray(editedPet?.chronicConditions) && editedPet.chronicConditions[0]) || editedPet?.chronicConditions ? '600' : 'normal'
+              }}>
+                {Array.isArray(editedPet?.chronicConditions) ? (editedPet.chronicConditions[0] || '—') : (editedPet?.chronicConditions || '—')}
+              </ThemedText>
+            </View>
+
+            {/* Behavioral Warnings */}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                Behavioral:
+              </ThemedText>
+              <ThemedText type="small" style={{ 
+                flex: 1, 
+                textAlign: 'right',
+                color: (Array.isArray(editedPet?.behavioralWarnings) && editedPet.behavioralWarnings[0]) || editedPet?.behavioralWarnings ? '#c00' : theme.text,
+                fontWeight: (Array.isArray(editedPet?.behavioralWarnings) && editedPet.behavioralWarnings[0]) || editedPet?.behavioralWarnings ? '600' : 'normal'
+              }}>
+                {Array.isArray(editedPet?.behavioralWarnings) ? (editedPet.behavioralWarnings[0] || '—') : (editedPet?.behavioralWarnings || '—')}
+              </ThemedText>
+            </View>
+          </View>
+        )}
+
+        {/* Edit Toggle */}
+        <Pressable
+          onPress={() => setIsEditing(!isEditing)}
+          style={{
+            marginTop: Spacing.md,
+            paddingVertical: Spacing.sm,
+            paddingHorizontal: Spacing.md,
+            borderRadius: BorderRadius.md,
+            backgroundColor: isEditing ? theme.danger : theme.primary,
+            alignItems: 'center',
+            flexDirection: 'row',
+            justifyContent: 'center',
+            gap: Spacing.sm,
+          }}
+        >
+          <Feather name={isEditing ? 'x' : 'edit-2'} size={14} color="#fff" />
+          <ThemedText type="small" style={{ color: '#fff', fontWeight: '600' }}>
+            {isEditing ? 'Cancel' : 'Edit'}
+          </ThemedText>
+        </Pressable>
+
+        {isEditing && (
+          <Pressable
+            onPress={handleSave}
+            style={{
+              paddingVertical: Spacing.sm,
+              paddingHorizontal: Spacing.md,
+              borderRadius: BorderRadius.md,
+              backgroundColor: theme.success,
+              alignItems: 'center',
+            }}
+          >
+            <ThemedText type="small" style={{ color: '#fff', fontWeight: '600' }}>
+              Save Changes
+            </ThemedText>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
 
   /* ---------------- UI ---------------- */
 
@@ -939,70 +1472,116 @@ export default function PetDetailScreen() {
         paddingHorizontal: Spacing.lg,
       }}
     >
-      {/* HEADER */}
-      <View style={styles.header}>
-        <View style={{ marginRight: Spacing.md }}>
-          {pet.photoUrl ? (
-            <Image source={{ uri: pet.photoUrl }} style={styles.avatar} />
-          ) : (
-            <View
-              style={[
-                styles.avatar,
-                {
-                  backgroundColor: theme.primaryLight,
+      {/* MAIN LAYOUT - SIDEBAR + CONTENT */}
+      <View style={{ flexDirection: isWideScreen ? 'row' : 'column', gap: Spacing.xl }}>
+        {/* LEFT SIDEBAR */}
+        {renderLeftSidebar()}
+
+        {/* RIGHT CONTENT AREA */}
+        <View style={{ flex: isWideScreen ? 1 : undefined }}>
+          {/* PRINT BUTTON + TABS */}
+          <View style={{ marginBottom: Spacing.lg }}>
+            <View style={{ alignItems: 'flex-end', marginBottom: Spacing.md }}>
+              <Pressable
+                onPress={openPrintModal}
+                style={{
+                  flexDirection: 'row',
                   alignItems: 'center',
-                  justifyContent: 'center',
-                },
-              ]}
-            >
-              <ThemedText type="h3" style={{ color: theme.primary }}>
-                {getInitials(pet.name)}
-              </ThemedText>
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: BorderRadius.md,
+                  backgroundColor: theme.backgroundSecondary,
+                }}
+              >
+                <Feather name="printer" size={16} color={theme.text} />
+                <ThemedText type="small" style={{ marginLeft: 8 }}>
+                  Report
+                </ThemedText>
+              </Pressable>
             </View>
-          )}
 
-          {/* CAMERA BUTTON */}
-          <Pressable
-            onPress={handleEditPhoto}
-            style={{
-              position: 'absolute',
-              bottom: 0,
-              right: 0,
-              width: 26,
-              height: 26,
-              borderRadius: 13,
-              backgroundColor: theme.primary,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Feather name="camera" size={14} color="#fff" />
-          </Pressable>
-        </View>
+            {/* TABS */}
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              {canScrollTabsLeft ? (
+                <Pressable
+                  onPress={() => scrollTabsBy(-180)}
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 14,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: theme.backgroundSecondary,
+                    marginRight: Spacing.xs,
+                  }}
+                >
+                  <Feather name="chevron-left" size={16} color={theme.textSecondary} />
+                </Pressable>
+              ) : null}
 
-        <View>
-          <ThemedText type="h3">{pet.name}</ThemedText>
-          <ThemedText type="small" style={{ color: theme.textSecondary }}>
-            {pet.breed} • {pet.age}
-          </ThemedText>
-        </View>
-        <View style={{ flex: 1, alignItems: 'flex-end' }}>
-          <Pressable
-            onPress={openPrintModal}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              paddingHorizontal: 10,
-              paddingVertical: 6,
-              borderRadius: BorderRadius.md,
-              backgroundColor: theme.backgroundSecondary,
-            }}
-          >
-            <Feather name="printer" size={16} color={theme.text} />
-            <ThemedText type="small" style={{ marginLeft: 8 }}>
-              Report
-            </ThemedText>
-          </Pressable>
+              <View style={{ flex: 1 }} onLayout={(e) => setTabViewportWidth(e.nativeEvent.layout.width)}>
+                <ScrollView
+                  ref={tabScrollRef}
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  onContentSizeChange={(w) => setTabContentWidth(w)}
+                  onScroll={(e) => setTabScrollX(e.nativeEvent.contentOffset.x)}
+                  scrollEventThrottle={16}
+                >
+                  <View style={styles.tabs}>
+                    {tabs.map((tab) => (
+                      <Pressable
+                        key={tab.key}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          setActiveTab(tab.key);
+                        }}
+                        style={[
+                          styles.tab,
+                          activeTab === tab.key && { backgroundColor: theme.primary },
+                        ]}
+                      >
+                        <Feather
+                          name={tab.icon}
+                          size={14}
+                          color={activeTab === tab.key ? '#fff' : theme.textSecondary}
+                        />
+                        <ThemedText
+                          type="small"
+                          style={{
+                            marginLeft: 6,
+                            color: activeTab === tab.key ? '#fff' : theme.textSecondary,
+                          }}
+                        >
+                          {tab.label}
+                        </ThemedText>
+                      </Pressable>
+                    ))}
+                  </View>
+                </ScrollView>
+              </View>
+
+              {canScrollTabsRight ? (
+                <Pressable
+                  onPress={() => scrollTabsBy(180)}
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 14,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: theme.backgroundSecondary,
+                    marginLeft: Spacing.xs,
+                  }}
+                >
+                  <Feather name="chevron-right" size={16} color={theme.textSecondary} />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+
+          {/* CONTENT */}
+          <View>{renderTabContent()}</View>
         </View>
       </View>
 
@@ -1049,108 +1628,263 @@ export default function PetDetailScreen() {
         </View>
       )}
 
-      {/* TABS */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <View style={styles.tabs}>
-          {tabs.map((tab) => (
-            <Pressable
-              key={tab.key}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                setActiveTab(tab.key);
-              }}
-              style={[
-                styles.tab,
-                activeTab === tab.key && { backgroundColor: theme.primary },
-              ]}
-            >
-              <Feather
-                name={tab.icon}
-                size={14}
-                color={activeTab === tab.key ? '#fff' : theme.textSecondary}
-              />
-              <ThemedText
-                type="small"
-                style={{
-                  marginLeft: 6,
-                  color: activeTab === tab.key ? '#fff' : theme.textSecondary,
-                }}
-              >
-                {tab.label}
-              </ThemedText>
-            </Pressable>
-          ))}
-        </View>
-      </ScrollView>
-
-      {/* CONTENT */}
-      <View style={{ marginTop: Spacing.lg }}>{renderTabContent()}</View>
+      
 
       {/* DELETE CONFIRMATION MODAL */}
-      {/* PRINT / EXPORT MODAL */}
+      {/* PRINT / EXPORT MODAL - 2 Column with Calendar */}
       <Modal visible={showPrintModal} animationType="slide" transparent={true} onRequestClose={() => setShowPrintModal(false)}>
         <View style={styles.printModalContainer}>
-          <View style={[styles.modalInner, { backgroundColor: theme.backgroundRoot }]}>
+          <View style={[styles.modalInner, { backgroundColor: theme.backgroundRoot, maxWidth: 900 }]}>
             <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>Export Client Report</ThemedText>
 
-            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: 6 }}>Select a date (only dates with data shown)</ThemedText>
-            <View style={{ marginBottom: Spacing.md }}>
-              <Pressable
-                onPress={() => setShowDateDropdown((s) => !s)}
-                style={{ borderWidth: 1, borderColor: theme.border, padding: Spacing.sm, borderRadius: BorderRadius.md }}
-              >
-                <ThemedText type="body">{selectedDate === 'ALL' ? 'All records' : selectedDate}</ThemedText>
-              </Pressable>
+            {/* 2-Column Layout */}
+            <View style={{ flexDirection: isWideScreen ? 'row' : 'column', gap: Spacing.lg }}>
+              
+              {/* LEFT COLUMN: Calendar */}
+              <View style={{ flex: isWideScreen ? 1 : undefined, minWidth: 300 }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm, fontWeight: '600' }}>
+                  Select Dates
+                </ThemedText>
 
-              {showDateDropdown && (
-                <View style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, marginTop: Spacing.sm, maxHeight: 160, backgroundColor: theme.backgroundDefault }}>
-                  <Pressable onPress={() => { setSelectedDate('ALL'); setShowDateDropdown(false); }} style={{ padding: Spacing.sm }}>
-                    <ThemedText type="body" style={{ color: selectedDate === 'ALL' ? theme.primary : theme.text }}>All records</ThemedText>
+                {/* Month/Year Navigation */}
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}>
+                  <Pressable
+                    onPress={() => {
+                      if (calendarMonth === 0) {
+                        setCalendarMonth(11);
+                        setCalendarYear(calendarYear - 1);
+                      } else {
+                        setCalendarMonth(calendarMonth - 1);
+                      }
+                    }}
+                    style={{ padding: Spacing.sm }}
+                  >
+                    <Feather name="chevron-left" size={20} color={theme.text} />
                   </Pressable>
-                  {availableDates.length === 0 && (
-                    <View style={{ padding: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary }}>No dated records available</ThemedText>
+
+                  <ThemedText type="body" style={{ fontWeight: '600' }}>
+                    {new Date(calendarYear, calendarMonth).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+                  </ThemedText>
+
+                  <Pressable
+                    onPress={() => {
+                      if (calendarMonth === 11) {
+                        setCalendarMonth(0);
+                        setCalendarYear(calendarYear + 1);
+                      } else {
+                        setCalendarMonth(calendarMonth + 1);
+                      }
+                    }}
+                    style={{ padding: Spacing.sm }}
+                  >
+                    <Feather name="chevron-right" size={20} color={theme.text} />
+                  </Pressable>
+                </View>
+
+                {/* Day Headers */}
+                <View style={{ flexDirection: 'row', marginBottom: Spacing.sm }}>
+                  {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((day) => (
+                    <View key={day} style={{ flex: 1, alignItems: 'center', paddingVertical: 4 }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary, fontSize: 10, fontWeight: '600' }}>
+                        {day}
+                      </ThemedText>
                     </View>
-                  )}
-                  {availableDates.map((d) => (
-                    <Pressable key={d} onPress={() => { setSelectedDate(d); setShowDateDropdown(false); }} style={{ padding: Spacing.sm }}>
-                      <ThemedText type="body" style={{ color: selectedDate === d ? theme.primary : theme.text }}>{d}</ThemedText>
-                    </Pressable>
                   ))}
                 </View>
-              )}
-            </View>
 
-            <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: 6 }}>Include sections</ThemedText>
-            <View style={styles.optionRow}>
-              <ThemedText type="body">Diagnosis</ThemedText>
-              <Switch value={includeDiagnosis} onValueChange={setIncludeDiagnosis} />
-            </View>
-            <View style={styles.optionRow}>
-              <ThemedText type="body">Procedures</ThemedText>
-              <Switch value={includeProcedures} onValueChange={setIncludeProcedures} />
-            </View>
-            <View style={styles.optionRow}>
-              <ThemedText type="body">Prescriptions</ThemedText>
-              <Switch value={includePrescriptions} onValueChange={setIncludePrescriptions} />
-            </View>
-            <View style={styles.optionRow}>
-              <ThemedText type="body">Vaccinations</ThemedText>
-              <Switch value={includeVaccinations} onValueChange={setIncludeVaccinations} />
-            </View>
+                {/* Calendar Grid */}
+                <View style={{ marginBottom: Spacing.md }}>
+                  {(() => {
+                    const firstDay = new Date(calendarYear, calendarMonth, 1).getDay();
+                    const daysInMonth = new Date(calendarYear, calendarMonth + 1, 0).getDate();
+                    const weeks: (number | null)[][] = [];
+                    let currentWeek: (number | null)[] = Array(firstDay).fill(null);
 
-            <View style={{ flexDirection: 'row', gap: Spacing.md, marginTop: Spacing.lg }}>
-              <Pressable onPress={() => setShowPrintModal(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: theme.text }}>Cancel</ThemedText>
-              </Pressable>
+                    for (let day = 1; day <= daysInMonth; day++) {
+                      currentWeek.push(day);
+                      if (currentWeek.length === 7) {
+                        weeks.push(currentWeek);
+                        currentWeek = [];
+                      }
+                    }
 
-              <Pressable onPress={onConfirmPrint} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center' }}>
-                {isPrinting ? (
-                  <ActivityIndicator color="#fff" />
-                ) : (
-                  <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Generate Report</ThemedText>
-                )}
-              </Pressable>
+                    if (currentWeek.length > 0) {
+                      while (currentWeek.length < 7) {
+                        currentWeek.push(null);
+                      }
+                      weeks.push(currentWeek);
+                    }
+
+                    return weeks.map((week, weekIdx) => (
+                      <View key={`week-${weekIdx}`} style={{ flexDirection: 'row', marginBottom: 4 }}>
+                        {week.map((day, dayIdx) => {
+                          if (day === null) {
+                            return <View key={`empty-${dayIdx}`} style={{ flex: 1, aspectRatio: 1 }} />;
+                          }
+
+                          const dateStr = `${calendarYear}-${String(calendarMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                          const isAvailable = availableDates.includes(dateStr);
+                          const isSelected = selectedDates.includes(dateStr);
+
+                          return (
+                            <Pressable
+                              key={`day-${day}`}
+                              onPress={() => {
+                                if (isAvailable) {
+                                  setSelectAllRecords(false);
+                                  if (isSelected) {
+                                    setSelectedDates(selectedDates.filter((d) => d !== dateStr));
+                                  } else {
+                                    setSelectedDates([...selectedDates, dateStr]);
+                                  }
+                                }
+                              }}
+                              disabled={!isAvailable}
+                              style={{
+                                flex: 1,
+                                aspectRatio: 1,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                borderRadius: BorderRadius.sm,
+                                backgroundColor: isSelected
+                                  ? theme.primary
+                                  : isAvailable
+                                  ? theme.backgroundSecondary
+                                  : 'transparent',
+                                opacity: isAvailable ? 1 : 0.3,
+                                margin: 2,
+                              }}
+                            >
+                              <ThemedText
+                                type="small"
+                                style={{
+                                  color: isSelected ? '#fff' : isAvailable ? theme.text : theme.textSecondary,
+                                  fontWeight: isSelected ? '600' : 'normal',
+                                  fontSize: 12,
+                                }}
+                              >
+                                {day}
+                              </ThemedText>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ));
+                  })()}
+                </View>
+
+                {/* Selection Controls */}
+                <View style={{ flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.md }}>
+                  <Pressable
+                    onPress={() => {
+                      setSelectAllRecords(true);
+                      setSelectedDates([]);
+                    }}
+                    style={{
+                      flex: 1,
+                      paddingVertical: Spacing.sm,
+                      borderRadius: BorderRadius.md,
+                      backgroundColor: selectAllRecords ? theme.primary : theme.backgroundSecondary,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: selectAllRecords ? '#fff' : theme.text, fontWeight: '600' }}>
+                      All Records
+                    </ThemedText>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      setSelectedDates([...availableDates]);
+                      setSelectAllRecords(false);
+                    }}
+                    style={{
+                      flex: 1,
+                      paddingVertical: Spacing.sm,
+                      borderRadius: BorderRadius.md,
+                      backgroundColor: theme.backgroundSecondary,
+                      alignItems: 'center',
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: theme.text }}>
+                      Select All
+                    </ThemedText>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      setSelectedDates([]);
+                      setSelectAllRecords(false);
+                    }}
+                    style={{
+                      flex: 1,
+                      paddingVertical: Spacing.sm,
+                      borderRadius: BorderRadius.md,
+                      backgroundColor: theme.backgroundSecondary,
+                      alignItems: 'center',
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: theme.text }}>
+                      Clear All
+                    </ThemedText>
+                  </Pressable>
+                </View>
+
+                {/* Selected Count */}
+                <View style={{ padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, textAlign: 'center' }}>
+                    {selectAllRecords
+                      ? 'All records selected'
+                      : selectedDates.length === 0
+                      ? 'No dates selected'
+                      : `${selectedDates.length} date${selectedDates.length !== 1 ? 's' : ''} selected`}
+                  </ThemedText>
+                </View>
+              </View>
+
+              {/* RIGHT COLUMN: Options */}
+              <View style={{ flex: isWideScreen ? 1 : undefined, minWidth: 300 }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm, fontWeight: '600' }}>
+                  Include Sections
+                </ThemedText>
+
+                <View style={styles.optionRow}>
+                  <ThemedText type="body">Diagnosis</ThemedText>
+                  <Switch value={includeDiagnosis} onValueChange={setIncludeDiagnosis} />
+                </View>
+                <View style={styles.optionRow}>
+                  <ThemedText type="body">Procedures</ThemedText>
+                  <Switch value={includeProcedures} onValueChange={setIncludeProcedures} />
+                </View>
+                <View style={styles.optionRow}>
+                  <ThemedText type="body">Prescriptions</ThemedText>
+                  <Switch value={includePrescriptions} onValueChange={setIncludePrescriptions} />
+                </View>
+                <View style={styles.optionRow}>
+                  <ThemedText type="body">Vaccinations</ThemedText>
+                  <Switch value={includeVaccinations} onValueChange={setIncludeVaccinations} />
+                </View>
+
+                {/* Action Buttons */}
+                <View style={{ flexDirection: 'row', gap: Spacing.md, marginTop: Spacing.xl }}>
+                  <Button onPress={() => setShowPrintModal(false)} variant="secondary" style={{ flex: 1 }}>
+                    Cancel
+                  </Button>
+
+                  <Pressable onPress={onConfirmPrint} style={{ flex: 1, minHeight: 50, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: theme.primary, shadowColor: theme.primary, shadowOpacity: 0.18, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
+                    {isPrinting ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Generate Report</ThemedText>
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+
             </View>
           </View>
         </View>
@@ -1159,16 +1893,16 @@ export default function PetDetailScreen() {
       {/* DEBUG MODAL - Show built record */}
       <Modal visible={showDebugModal} animationType="slide" transparent={true} onRequestClose={() => setShowDebugModal(false)}>
         <View style={styles.printModalContainer}>
-          <View style={[styles.modalInner, { backgroundColor: theme.backgroundRoot, maxHeight: '95%' }]}>
+          <View style={[styles.modalInner, { backgroundColor: theme.backgroundRoot, borderColor: theme.cardBorder, borderWidth: 1, maxHeight: '95%' }]}>
             <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>Debug: Built Record</ThemedText>
             <ScrollView>
               <ThemedText type="small" style={{ color: theme.text, fontFamily: 'monospace', fontSize: 10 }}>
                 {JSON.stringify(debugRecord, null, 2)}
               </ThemedText>
             </ScrollView>
-            <Pressable onPress={() => setShowDebugModal(false)} style={{ paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center', marginTop: Spacing.md }}>
-              <ThemedText type="body" style={{ color: '#fff' }}>Close</ThemedText>
-            </Pressable>
+            <Button onPress={() => setShowDebugModal(false)} style={{ marginTop: Spacing.md }}>
+              Close
+            </Button>
           </View>
         </View>
       </Modal>
@@ -1177,7 +1911,7 @@ export default function PetDetailScreen() {
       <Modal visible={showReportPreview} animationType="slide" transparent={false} onRequestClose={() => setShowReportPreview(false)}>
         <View style={{ flex: 1, backgroundColor: theme.backgroundRoot, paddingTop: insets.top }}>
           {/* Header */}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: Spacing.lg, paddingVertical: Spacing.md, borderBottomWidth: 1, borderBottomColor: '#00000010' }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: Spacing.lg, paddingVertical: Spacing.md, borderBottomWidth: 1, borderBottomColor: theme.border }}>
             <ThemedText type="h3">Report Preview</ThemedText>
             <Pressable onPress={() => setShowReportPreview(false)}>
               <Feather name="x" size={24} color={theme.text} />
@@ -1187,7 +1921,7 @@ export default function PetDetailScreen() {
           {/* Report Content - Scrollable WebView-like display */}
           {reportHtml ? (
             <ScrollView style={{ flex: 1, paddingHorizontal: Spacing.md, paddingVertical: Spacing.md }} contentContainerStyle={{ paddingBottom: Spacing.xl }}>
-              <View style={{ backgroundColor: '#fff', borderRadius: BorderRadius.lg, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.lg, marginTop: Spacing.md }}>
+              <View style={{ backgroundColor: theme.backgroundDefault, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: theme.cardBorder, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.lg, marginTop: Spacing.md }}>
                 <ThemedText type="small" style={{ color: theme.text, fontFamily: 'monospace', fontSize: 11, lineHeight: 1.6 }}>
                   {reportHtml.replace(/<[^>]*>/g, '')}
                 </ThemedText>
@@ -1201,13 +1935,10 @@ export default function PetDetailScreen() {
           )}
 
           {/* Footer - Print Button */}
-          <View style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.lg, paddingBottom: insets.bottom + Spacing.lg, backgroundColor: theme.backgroundRoot, borderTopWidth: 1, borderTopColor: '#00000010', flexDirection: 'row', gap: Spacing.md }}>
-            <Pressable 
-              onPress={() => setShowReportPreview(false)} 
-              style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}
-            >
-              <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Close</ThemedText>
-            </Pressable>
+          <View style={{ paddingHorizontal: Spacing.lg, paddingVertical: Spacing.lg, paddingBottom: insets.bottom + Spacing.lg, backgroundColor: theme.backgroundRoot, borderTopWidth: 1, borderTopColor: theme.border, flexDirection: 'row', gap: Spacing.md }}>
+            <Button onPress={() => setShowReportPreview(false)} variant="secondary" style={{ flex: 1 }}>
+              Close
+            </Button>
             <Pressable 
               onPress={async () => {
                 if (!reportHtml) return;
@@ -1227,7 +1958,7 @@ export default function PetDetailScreen() {
                 }
               }}
               disabled={isPrinting}
-              style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center', opacity: isPrinting ? 0.6 : 1 }}
+              style={{ flex: 1, minHeight: 50, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: theme.primary, opacity: isPrinting ? 0.6 : 1, shadowColor: theme.primary, shadowOpacity: 0.18, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}
             >
               {isPrinting ? (
                 <ActivityIndicator color="#fff" />
@@ -1244,7 +1975,7 @@ export default function PetDetailScreen() {
 
       <Modal visible={showDeleteConfirm} animationType="fade" transparent={true} onRequestClose={() => setShowDeleteConfirm(false)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 3.84, elevation: 5 }}>
+          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: theme.cardBorder, padding: Spacing.lg, width: '100%', maxWidth: 400, shadowColor: '#020617', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.16, shadowRadius: 14, elevation: 6 }}>
             <View style={{ marginBottom: Spacing.lg }}>
               <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.dangerLight, justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.md }}>
                 <Feather name="trash-2" size={24} color={theme.danger} />
@@ -1254,12 +1985,12 @@ export default function PetDetailScreen() {
             </View>
 
             <View style={{ flexDirection: 'row', gap: Spacing.md }}>
-              <Pressable onPress={() => setShowDeleteConfirm(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
-              </Pressable>
-              <Pressable onPress={performDeleteDiagnosis} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
-              </Pressable>
+              <Button onPress={() => setShowDeleteConfirm(false)} variant="secondary" style={{ flex: 1 }}>
+                Cancel
+              </Button>
+              <Button onPress={performDeleteDiagnosis} variant="danger" style={{ flex: 1 }}>
+                Delete
+              </Button>
             </View>
           </View>
         </View>
@@ -1276,16 +2007,51 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: Spacing.xl,
+  heroRow: {
+    width: '100%',
+    gap: Spacing.lg,
+    marginBottom: Spacing.lg,
   },
-  avatar: {
-    width: 80,
-    height: 80,
+  heroRowWide: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  heroRowStack: {
+    flexDirection: 'column',
+  },
+  heroLeft: {
+    alignItems: 'flex-start',
+  },
+  heroLeftWide: {
+    width: 280,
+  },
+  heroRight: {
+    flex: 1,
+  },
+  heroRightWide: {
+    minWidth: 0,
+  },
+  heroImageWrap: {
+    position: 'relative',
+  },
+  heroImage: {
+    width: 140,
+    height: 140,
     borderRadius: BorderRadius.lg,
-    marginRight: Spacing.md,
+  },
+  heroImageLarge: {
+    width: 240,
+    height: 240,
+  },
+  heroCamera: {
+    position: 'absolute',
+    bottom: 8,
+    right: 8,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tabs: {
     flexDirection: 'row',
@@ -1338,15 +2104,16 @@ const styles = StyleSheet.create({
   },
   printModalContainer: {
     flex: 1,
-    justifyContent: 'flex-end',
+    justifyContent: 'center',
+    alignItems: 'center',
     backgroundColor: 'rgba(0,0,0,0.45)',
     padding: Spacing.lg,
   },
   modalInner: {
     borderRadius: BorderRadius.lg,
-    padding: Spacing.lg,
+    padding: Spacing.xl,
     width: '100%',
-    maxHeight: '85%'
+    maxHeight: '90%'
   },
   optionRow: {
     flexDirection: 'row',

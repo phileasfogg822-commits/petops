@@ -1,5 +1,6 @@
 import * as Print from 'expo-print';
 import { Alert } from 'react-native';
+import { formatTimeTo12Hour } from '@/lib/clinicTimings';
 
 export interface PrintData {
   title: string;
@@ -45,7 +46,7 @@ export async function generateProfessionalPrint(data: PrintData): Promise<void> 
     const totalHtml = data.totalAmount ? `
       <div style="margin-top: 20px; padding-top: 16px; border-top: 2px solid #007AFF;">
         <p style="font-size: 18px; font-weight: bold; color: #007AFF;">
-          Total Amount: Rs ${data.totalAmount.toFixed(2)}
+          Total Amount: £ ${data.totalAmount.toFixed(2)}
         </p>
       </div>
     ` : '';
@@ -364,7 +365,7 @@ export function formatAppointmentForPrint(appointment: any, petName?: string, pe
         label: 'Appointment Details',
         items: [
           { key: 'Date', value: appointment.date || 'N/A' },
-          { key: 'Time', value: appointment.time || 'N/A' },
+          { key: 'Time', value: formatTimeTo12Hour(appointment.time) || 'N/A' },
           { key: 'Appointment Type', value: appointment.type || 'N/A' },
           { key: 'Assigned Staff', value: appointment.assignedStaff || 'TBD' }
         ]
@@ -399,7 +400,7 @@ export function formatBillForPrint(bill: any, petName?: string, petAge?: string,
   
   const itemsData = items.map((item: any) => ({
     key: item.description || 'Item',
-    value: `Qty: ${item.quantity || 1} × Rs ${(item.unitPrice || 0).toFixed(2)}${item.discountAmount ? ` - Discount: Rs ${item.discountAmount.toFixed(2)}` : ''} = Rs ${(((item.quantity || 1) * (item.unitPrice || 0)) - (item.discountAmount || 0)).toFixed(2)}`
+    value: `Qty: ${item.quantity || 1} × £ ${(item.unitPrice || 0).toFixed(2)}${item.discountAmount ? ` - Discount: £ ${item.discountAmount.toFixed(2)}` : ''} = £ ${(((item.quantity || 1) * (item.unitPrice || 0)) - (item.discountAmount || 0)).toFixed(2)}`
   }));
 
   return {
@@ -417,14 +418,14 @@ export function formatBillForPrint(bill: any, petName?: string, petAge?: string,
       {
         label: 'Summary',
         items: [
-          { key: 'Subtotal', value: `Rs ${(bill.subtotal || 0).toFixed(2)}` },
+          { key: 'Subtotal', value: `£ ${(bill.subtotal || 0).toFixed(2)}` },
           ...(discountAmount > 0 ? [
-            { key: 'Discount', value: `Rs ${discountAmount.toFixed(2)}` }
+            { key: 'Discount', value: `£ ${discountAmount.toFixed(2)}` }
           ] : []),
           ...(taxAmount > 0 ? [
-            { key: 'Tax', value: `Rs ${taxAmount.toFixed(2)}` }
+            { key: 'Tax', value: `£ ${taxAmount.toFixed(2)}` }
           ] : []),
-          { key: 'Total', value: `Rs ${(bill.total || 0).toFixed(2)}` }
+          { key: 'Total', value: `£ ${(bill.total || 0).toFixed(2)}` }
         ]
       }
     ],
@@ -453,7 +454,7 @@ export function formatDewormingForPrint(deworming: any, petName?: string, petAge
       },
       ...(deworming.cost || deworming.cost === 0 ? [{
         label: 'Cost',
-        items: [{ key: 'Deworming Cost', value: `Rs ${deworming.cost}` }]
+        items: [{ key: 'Deworming Cost', value: `£ ${deworming.cost}` }]
       }] : []),
       ...(deworming.notes ? [{
         label: 'Notes',

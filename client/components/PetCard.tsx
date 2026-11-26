@@ -1,6 +1,5 @@
 import React from 'react';
 import { View, StyleSheet, Pressable, Image } from 'react-native';
-import { Feather } from '@expo/vector-icons';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -55,96 +54,59 @@ export function PetCard({ pet, onPress }: PetCardProps) {
       onPressOut={handlePressOut}
       style={[styles.card, { backgroundColor: theme.backgroundDefault }, animatedStyle]}
     >
-      {/* ✅ FIXED AVATAR */}
-      <Image
-        source={pet.photoUrl ? { uri: pet.photoUrl } : getSpeciesImage()}
-        style={styles.avatar}
-      />
-
-      <View style={styles.content}>
-        <View style={styles.header}>
-          <ThemedText type="body" style={styles.name}>
+      <View style={styles.photoContainer}>
+        <Image
+          source={pet.photoUrl ? { uri: pet.photoUrl } : getSpeciesImage()}
+          style={styles.photo}
+        />
+        <View style={styles.overlay}>
+          <ThemedText type="body" style={styles.overlayName} numberOfLines={1}>
             {pet.name}
           </ThemedText>
-          <View style={[styles.badge, { backgroundColor: theme.primaryLight }]}>
-            <ThemedText type="small" style={{ color: theme.primary, fontSize: 11 }}>
-              {pet.number}
-            </ThemedText>
-          </View>
-        </View>
-
-        <ThemedText type="small" style={{ color: theme.textSecondary }}>
-          {pet.species.charAt(0).toUpperCase() + pet.species.slice(1)} - {pet.breed}
-        </ThemedText>
-
-        <View style={styles.footer}>
-          <Feather name="user" size={12} color={theme.textSecondary} />
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4 }}>
-            {pet.owner}
+          <ThemedText type="small" style={styles.overlayMeta} numberOfLines={1}>
+            {pet.owner || "Owner"}
+          </ThemedText>
+          <ThemedText type="small" style={styles.overlayMeta} numberOfLines={1}>
+            {(pet.species || "Species") + " • " + (pet.breed || "Breed")}
           </ThemedText>
         </View>
-
-        {pet.medicalAlerts && pet.medicalAlerts.length > 0 && (
-          <View style={[styles.alertBadge, { backgroundColor: theme.dangerLight }]}>
-            <Feather name="alert-circle" size={12} color={theme.danger} />
-            <ThemedText
-              type="small"
-              style={{ color: theme.danger, marginLeft: 4, fontSize: 11 }}
-            >
-              Medical Alert
-            </ThemedText>
-          </View>
-        )}
       </View>
-
-      <Feather name="chevron-right" size={20} color={theme.textSecondary} />
     </AnimatedPressable>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: Spacing.lg,
-    borderRadius: BorderRadius.lg,
-    marginBottom: Spacing.md,
-  },
-  avatar: {
-    width: 56,
-    height: 56,
     borderRadius: BorderRadius.md,
-    marginRight: Spacing.lg,
-  },
-  content: {
+    overflow: 'hidden',
+    marginBottom: Spacing.md,
     flex: 1,
   },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: Spacing.xs,
+  photoContainer: {
+    width: '100%',
+    aspectRatio: 1,
   },
-  name: {
+  photo: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  overlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    padding: Spacing.sm,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+  },
+  overlayName: {
     fontWeight: '600',
-    marginRight: Spacing.sm,
+    fontSize: 13,
+    color: '#FFFFFF',
+    marginBottom: 2,
   },
-  badge: {
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 2,
-    borderRadius: BorderRadius.xs,
-  },
-  footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: Spacing.xs,
-  },
-  alertBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 4,
-    borderRadius: BorderRadius.xs,
-    marginTop: Spacing.sm,
-    alignSelf: 'flex-start',
+  overlayMeta: {
+    color: '#E2E8F0',
+    fontSize: 11,
   },
 });

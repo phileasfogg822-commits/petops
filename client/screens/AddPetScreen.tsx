@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { View, StyleSheet, Pressable, Alert } from "react-native";
+import { View, StyleSheet, Pressable, Alert, ScrollView, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useNavigation } from "@react-navigation/native";
@@ -10,6 +10,7 @@ import { KeyboardAwareScrollViewCompat } from "@/components/KeyboardAwareScrollV
 import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
 import { ThemedTextInput } from "@/components/ThemedTextInput";
+import { DateInput } from "@/components/DateInput";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
@@ -29,14 +30,52 @@ export default function AddPetScreen() {
   const [species, setSpecies] = useState<Pet["species"]>("dog");
   const [breed, setBreed] = useState("");
   const [age, setAge] = useState("");
+  const [dob, setDob] = useState("");
   const [gender, setGender] = useState<Pet["gender"]>("male");
   const [ownerName, setOwnerName] = useState("");
   const [ownerPhone, setOwnerPhone] = useState("");
   const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerAddressStreet, setOwnerAddressStreet] = useState("");
+  const [ownerAddressCity, setOwnerAddressCity] = useState("");
+  const [microchipId, setMicrochipId] = useState("");
+  const [neutered, setNeutered] = useState(false);
+  const [vaccinated, setVaccinated] = useState<boolean | undefined>(undefined);
+  const [isWalkIn, setIsWalkIn] = useState(false);
+  const [allergies, setAllergies] = useState("");
+  const [chronicConditions, setChronicConditions] = useState("");
+  const [behavioralWarnings, setBehavioralWarnings] = useState("");
   const [medicalAlerts, setMedicalAlerts] = useState("");
   const { token } = useAuth();
   const [assignedStaffId, setAssignedStaffId] = useState<string>('');
   const [staffOptions, setStaffOptions] = useState<Array<{ id: string; name: string }>>([]);
+
+  const calculateAgeFromDob = (dobValue: string) => {
+    if (!dobValue) return "";
+    const birthDate = new Date(dobValue);
+    if (Number.isNaN(birthDate.getTime())) return "";
+
+    const today = new Date();
+    let years = today.getFullYear() - birthDate.getFullYear();
+    let months = today.getMonth() - birthDate.getMonth();
+
+    if (today.getDate() < birthDate.getDate()) {
+      months -= 1;
+    }
+    if (months < 0) {
+      years -= 1;
+      months += 12;
+    }
+
+    if (years < 0) return "";
+    if (years === 0) return `${months} month${months === 1 ? "" : "s"}`;
+    if (months === 0) return `${years} year${years === 1 ? "" : "s"}`;
+    return `${years} year${years === 1 ? "" : "s"} ${months} month${months === 1 ? "" : "s"}`;
+  };
+
+  const handleDobChange = (value: string) => {
+    setDob(value);
+    setAge(calculateAgeFromDob(value));
+  };
 
   React.useEffect(() => {
     (async () => {
@@ -73,20 +112,33 @@ export default function AddPetScreen() {
 
     try {
       // Build new pet object (without id, let server assign)
+      const today = new Date().toISOString().split("T")[0];
       const newPet: Omit<Pet, 'id'> & Partial<Pick<Pet, 'id'>> = {
-        number: undefined, // let server assign if needed
+        number: '', // let server assign if needed
         name: name.trim(),
         species,
         breed: breed.trim(),
-        age: age.trim() || "Unknown",
+        age: calculateAgeFromDob(dob.trim()) || "Unknown",
+        dob: dob.trim() || undefined,
         gender,
         owner: ownerName.trim(),
         ownerPhone: ownerPhone.trim(),
         ownerEmail: ownerEmail.trim(),
-        lastVisit: new Date().toISOString().split("T")[0],
+        ownerAddressStructured: {
+          street: ownerAddressStreet.trim(),
+          city: ownerAddressCity.trim(),
+        },
+        microchipId: microchipId.trim() || undefined,
+        neutered,
+        vaccinated,
+        lastVisit: today,
+        registrationDate: today, // Auto-fill registration date
+        allergies: allergies.trim() ? [allergies.trim()] : [],
+        chronicConditions: chronicConditions.trim() ? [chronicConditions.trim()] : [],
+        behavioralWarnings: behavioralWarnings.trim() ? [behavioralWarnings.trim()] : [],
         medicalAlerts: medicalAlerts.trim() ? [medicalAlerts.trim()] : [],
         assignedVet: { id: assignedStaffId },
-        assignedStaffId,
+        isWalkIn,
       };
 
       // Server-first: POST to server via storage (adds clinicId)
@@ -104,12 +156,20 @@ export default function AddPetScreen() {
     onChange: (text: string) => void,
     placeholder: string,
     required = false,
-    keyboardType: "default" | "email-address" | "phone-pad" = "default"
+    keyboardType: "default" | "email-address" | "phone-pad" = "default",
+    inReport = false
   ) => (
     <View style={styles.inputGroup}>
-      <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-        {label} {required ? "*" : ""}
-      </ThemedText>
+      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+        <ThemedText type="small" style={{ color: theme.textSecondary }}>
+          {label} {required ? "* " : ""}
+        </ThemedText>
+        {inReport && (
+          <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+          </ThemedText>
+        )}
+      </View>
       <ThemedTextInput
         style={[
           styles.input,
@@ -129,12 +189,20 @@ export default function AddPetScreen() {
     label: string,
     options: string[],
     selected: string,
-    onSelect: (value: any) => void
+    onSelect: (value: any) => void,
+    inReport = false
   ) => (
     <View style={styles.inputGroup}>
-      <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
-        {label}
-      </ThemedText>
+      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+        <ThemedText type="small" style={{ color: theme.textSecondary }}>
+          {label}
+        </ThemedText>
+        {inReport && (
+          <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+            {' '}*
+          </ThemedText>
+        )}
+      </View>
       <View style={styles.selectorContainer}>
         {options.map((option) => (
           <Pressable
@@ -193,50 +261,250 @@ export default function AddPetScreen() {
   );
 
   return (
-    <KeyboardAwareScrollViewCompat
-      style={{ flex: 1, backgroundColor: theme.backgroundRoot }}
-      contentContainerStyle={{
-        paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
-        paddingBottom: insets.bottom + Spacing.xl,
-        paddingHorizontal: Spacing.lg,
-      }}
-    >
-      <View style={styles.section}>
-        <ThemedText type="h4" style={styles.sectionTitle}>
-          Pet Information
-        </ThemedText>
-        {renderInput("Pet Name", name, setName, "Enter pet name", true)}
-        {renderSelector("Species", speciesOptions, species, setSpecies)}
-        {renderInput("Breed", breed, setBreed, "Enter breed", true)}
-        {renderInput("Age", age, setAge, "e.g., 2 years")}
-        {renderSelector("Gender", genderOptions, gender, setGender)}
-      </View>
+    <View style={{ flex: 1, backgroundColor: theme.backgroundRoot }}>
+      <KeyboardAwareScrollViewCompat
+        style={{ flex: 1 }}
+        contentContainerStyle={{
+          paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
+          paddingBottom: insets.bottom + Spacing.xl,
+          paddingHorizontal: Spacing.lg,
+          minHeight: '100%',
+        }}
+      >
+        {/* Two Column Layout */}
+        <View style={styles.twoColumnContainer}>
+          {/* LEFT COLUMN: Pet Information */}
+          <View style={styles.leftColumn}>
+            <View style={styles.section}>
+              <ThemedText type="h4" style={styles.sectionTitle}>
+                Pet Information
+              </ThemedText>
+              {renderInput("Pet Name", name, setName, "Enter pet name", true, "default", true)}
+              {renderSelector("Species", speciesOptions, species, setSpecies, true)}
+              {renderInput("Breed", breed, setBreed, "Enter breed", true, "default", true)}
+              <View style={styles.inputGroup}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Age
+                  </ThemedText>
+                </View>
+                <ThemedTextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: theme.backgroundSecondary, color: theme.textSecondary },
+                  ]}
+                  value={age}
+                  editable={false}
+                  placeholder="Auto-calculated from DOB"
+                  placeholderTextColor={theme.textSecondary}
+                />
+              </View>
 
-      <View style={styles.section}>
-        <ThemedText type="h4" style={styles.sectionTitle}>
-          Owner Information
-        </ThemedText>
-        {renderInput("Owner Name", ownerName, setOwnerName, "Enter owner name", true)}
-        {renderInput("Phone", ownerPhone, setOwnerPhone, "Enter phone number", false, "phone-pad")}
-        {renderInput("Email", ownerEmail, setOwnerEmail, "Enter email", false, "email-address")}
-        {renderStaffSelector()}
-      </View>
+              <View style={styles.inputGroup}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Date of Birth
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                    *
+                  </ThemedText>
+                </View>
+                <DateInput
+                  value={dob}
+                  onChangeText={handleDobChange}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor={theme.textSecondary}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    borderRadius: BorderRadius.md,
+                    padding: Spacing.md,
+                    color: theme.text,
+                    backgroundColor: theme.backgroundDefault,
+                  }}
+                />
+              </View>
+              {renderSelector("Gender", genderOptions, gender, setGender, true)}
+              {renderInput("Microchip ID", microchipId, setMicrochipId, "Enter microchip ID", false, "default", true)}
+              
+              <View style={styles.inputGroup}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Neutered / Spayed{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                  </ThemedText>
+                </View>
+                <View style={styles.selectorContainer}>
+                  <Pressable
+                    style={[
+                      styles.selectorOption,
+                      { backgroundColor: theme.backgroundDefault },
+                      neutered && { backgroundColor: theme.primary },
+                    ]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setNeutered(true);
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: neutered ? "#FFFFFF" : theme.text }}>
+                      Yes
+                    </ThemedText>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.selectorOption,
+                      { backgroundColor: theme.backgroundDefault },
+                      !neutered && { backgroundColor: theme.primary },
+                    ]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setNeutered(false);
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: !neutered ? "#FFFFFF" : theme.text }}>
+                      No
+                    </ThemedText>
+                  </Pressable>
+                </View>
+              </View>
 
-      <View style={styles.section}>
-        <ThemedText type="h4" style={styles.sectionTitle}>
-          Medical Information
-        </ThemedText>
-        {renderInput("Medical Alerts", medicalAlerts, setMedicalAlerts, "e.g., Allergic to penicillin")}
-      </View>
+              <View style={styles.inputGroup}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
+                  Vaccination Status
+                </ThemedText>
+                <View style={styles.selectorContainer}>
+                  <Pressable
+                    style={[
+                      styles.selectorOption,
+                      { backgroundColor: theme.backgroundDefault },
+                      vaccinated === true && { backgroundColor: theme.primary },
+                    ]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setVaccinated(true);
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: vaccinated === true ? "#FFFFFF" : theme.text }}>
+                      Yes
+                    </ThemedText>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.selectorOption,
+                      { backgroundColor: theme.backgroundDefault },
+                      vaccinated === false && { backgroundColor: theme.primary },
+                    ]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setVaccinated(false);
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: vaccinated === false ? "#FFFFFF" : theme.text }}>
+                      No
+                    </ThemedText>
+                  </Pressable>
+                </View>
+              </View>
 
-      <Button onPress={handleSave} style={styles.saveButton}>
-        Add Patient
-      </Button>
-    </KeyboardAwareScrollViewCompat>
+              <View style={styles.inputGroup}>
+                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>
+                  Walk-In Customer
+                </ThemedText>
+                <View style={styles.selectorContainer}>
+                  <Pressable
+                    style={[
+                      styles.selectorOption,
+                      { backgroundColor: theme.backgroundDefault },
+                      isWalkIn && { backgroundColor: theme.primary },
+                    ]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setIsWalkIn(true);
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: isWalkIn ? "#FFFFFF" : theme.text }}>
+                      Yes
+                    </ThemedText>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.selectorOption,
+                      { backgroundColor: theme.backgroundDefault },
+                      !isWalkIn && { backgroundColor: theme.primary },
+                    ]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setIsWalkIn(false);
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: !isWalkIn ? "#FFFFFF" : theme.text }}>
+                      No
+                    </ThemedText>
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          </View>
+
+          {/* RIGHT COLUMN: Owner Information & Medical Information */}
+          <View style={styles.rightColumn}>
+            <View style={styles.section}>
+              <ThemedText type="h4" style={styles.sectionTitle}>
+                Owner Information
+              </ThemedText>
+              {renderInput("Owner Name", ownerName, setOwnerName, "Enter owner name", true, "default", true)}
+              {renderInput("Phone", ownerPhone, setOwnerPhone, "Enter phone number", false, "phone-pad", true)}
+              {renderInput("Email", ownerEmail, setOwnerEmail, "Enter email", false, "email-address", true)}
+              {renderInput("Address (Street)", ownerAddressStreet, setOwnerAddressStreet, "Enter street address")}
+              {renderInput("Address (City)", ownerAddressCity, setOwnerAddressCity, "Enter city")}
+              {renderStaffSelector()}
+            </View>
+
+            <View style={styles.section}>
+              <ThemedText type="h4" style={styles.sectionTitle}>
+                Medical Information
+              </ThemedText>
+              {renderInput("Allergies", allergies, setAllergies, "e.g., Penicillin, Dust")}
+              {renderInput("Chronic Conditions", chronicConditions, setChronicConditions, "e.g., Diabetes, Arthritis")}
+              {renderInput("Behavioral Warnings", behavioralWarnings, setBehavioralWarnings, "e.g., Nervous around strangers")}
+              {renderInput("Medical Alerts", medicalAlerts, setMedicalAlerts, "Other medical alerts")}
+            </View>
+          </View>
+        </View>
+
+        {/* Full Width Button */}
+        <Button onPress={handleSave} style={styles.saveButton}>
+          Add Patient
+        </Button>
+      </KeyboardAwareScrollViewCompat>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  twoColumnContainer: {
+    flexDirection: "row",
+    gap: Spacing.xl,
+    marginBottom: Spacing.xl,
+    ...Platform.select({
+      web: {
+        minHeight: "auto",
+      },
+      default: {
+        minHeight: 200,
+      },
+    }),
+  },
+  leftColumn: {
+    flex: 1,
+    minWidth: 300,
+  },
+  rightColumn: {
+    flex: 1,
+    minWidth: 300,
+  },
   section: {
     marginBottom: Spacing["2xl"],
   },

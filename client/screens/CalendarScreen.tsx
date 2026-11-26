@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { View, FlatList, StyleSheet, RefreshControl, Pressable } from "react-native";
+import { View, FlatList, StyleSheet, RefreshControl, Pressable, Alert, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
@@ -11,9 +11,10 @@ import { ThemedText } from "@/components/ThemedText";
 import { AppointmentCard } from "@/components/AppointmentCard";
 import { EmptyState } from "@/components/EmptyState";
 import { useTheme } from "@/hooks/useTheme";
+import { useTab } from "@/contexts/TabContext";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
-import type { Appointment } from "@/types";
+import type { Appointment, Pet } from "@/types";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -24,15 +25,21 @@ export default function CalendarScreen() {
   const tabBarHeight = useBottomTabBarHeight();
   const { theme } = useTheme();
   const navigation = useNavigation<any>();
+  const { openTab } = useTab();
 
   const [refreshing, setRefreshing] = useState(false);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [pets, setPets] = useState<Pet[]>([]);
   const [selectedDate, setSelectedDate] = useState(new Date());
 
   const loadAppointments = async () => {
     try {
-      const appointmentData = await storage.getAppointments();
+      const [appointmentData, petsData] = await Promise.all([
+        storage.getAppointments(),
+        storage.getPets(),
+      ]);
       setAppointments(appointmentData);
+      setPets(petsData || []);
     } catch (error) {
       console.error('Error loading appointments:', error);
       const storedAppointments = await storage.getAppointments();
@@ -88,6 +95,41 @@ export default function CalendarScreen() {
   const handleAddAppointment = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     navigation.navigate("AddAppointment", { date: selectedDateKey });
+  };
+
+  const handleDeleteAppointment = async (appointmentId: string) => {
+    if (Platform.OS === 'web') {
+      const confirmed = confirm('Delete Appointment?\n\nThis action cannot be undone.');
+      if (!confirmed) return;
+      try {
+        await storage.deleteAppointment(appointmentId);
+        await loadAppointments();
+      } catch (error) {
+        console.error('Error deleting appointment:', error);
+        alert('Failed to delete appointment. Please try again.');
+      }
+    } else {
+      Alert.alert(
+        'Delete Appointment',
+        'This action cannot be undone. This appointment will be permanently removed.',
+        [
+          { text: 'Cancel', onPress: () => {} },
+          {
+            text: 'Delete',
+            onPress: async () => {
+              try {
+                await storage.deleteAppointment(appointmentId);
+                await loadAppointments();
+              } catch (error) {
+                console.error('Error deleting appointment:', error);
+                alert('Failed to delete appointment. Please try again.');
+              }
+            },
+            style: 'destructive',
+          },
+        ]
+      );
+    }
   };
 
   const goToPrevWeek = () => {
@@ -192,18 +234,22 @@ export default function CalendarScreen() {
               </ThemedText>
             </View>
             {filteredAppointments.length > 0 ? (
-              filteredAppointments.map((apt) => (
-                <AppointmentCard 
-                  key={apt.id} 
-                  appointment={apt} 
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    if (apt.petId) {
-                      navigation.navigate("PetDetail", { petId: apt.petId });
-                    }
-                  }}
-                />
-              ))
+              filteredAppointments.map((apt) => {
+                const pet = apt.petId ? pets.find(p => p.id === apt.petId) : undefined;
+                return (
+                  <AppointmentCard 
+                    key={apt.id} 
+                    appointment={apt} 
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      if (pet) {
+                        openTab({ type: 'pet', title: pet.name, data: pet });
+                      }
+                    }}
+                    onDelete={() => handleDeleteAppointment(apt.id)}
+                  />
+                );
+              })
             ) : (
               <EmptyState
                 image={require("../../assets/images/empty-calendar.png")}

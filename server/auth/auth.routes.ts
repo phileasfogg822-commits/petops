@@ -6,6 +6,36 @@ import { eq } from "drizzle-orm";
 import bcrypt from "bcrypt";
 import pg from "pg";
 
+interface ConnectionConfig {
+  user: string;
+  password: string;
+  host: string;
+  port: number;
+  database: string;
+}
+
+function parseConnectionString(connStr: string): ConnectionConfig {
+  const url = new URL(connStr);
+  return {
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    host: url.hostname || "localhost",
+    port: parseInt(url.port || "5432", 10),
+    database: url.pathname.replace(/^\//, "") || "postgres",
+  };
+}
+
+function createPoolFromConnString(connStr: string): pg.Pool {
+  const config = parseConnectionString(connStr);
+  return new pg.Pool({
+    user: config.user,
+    password: config.password,
+    host: config.host,
+    port: config.port,
+    database: config.database,
+  });
+}
+
 const router = Router();
 
 // 🔑 ENSURE JSON BODY PARSING AT ROUTER LEVEL
@@ -19,62 +49,105 @@ router.post("/login", async (req: Request, res: Response) => {
       return res.status(400).json({ error: "Missing credentials" });
     }
 
-    // Find tenant DB for this username from the central `tenants` table
-    const adminPool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+    // Map username to clinic id
+    // Supported formats:
+    // - admin@clinic-002 -> clinic-002
+    // - THEPETOPS-002 / thepetops-002 -> clinic-002
+    // - clinic-002 -> clinic-002
+    const rawClinicIdentifier = username.includes("@") ? username.split("@").pop()! : username;
+    const normalizedIdentifier = String(rawClinicIdentifier).trim().toLowerCase();
+    const thePetOpsMatch = normalizedIdentifier.match(/^thepetops-(\d{3})$/);
+    const clinicId = thePetOpsMatch ? `clinic-${thePetOpsMatch[1]}` : normalizedIdentifier;
+
+    // Find tenant DB for this clinic from the central `tenants` table
+    const adminConnStr = process.env.DATABASE_URL || "";
+    const adminPool = createPoolFromConnString(adminConnStr);
     const adminClient = await adminPool.connect();
     try {
+      const clinicCandidates = Array.from(
+        new Set([clinicId, normalizedIdentifier, String(rawClinicIdentifier).trim()])
+      ).map((value) => String(value).toLowerCase());
+
       const tenantRes = await adminClient.query(
-        "SELECT db_name FROM tenants WHERE username = $1 LIMIT 1",
-        [username]
+        "SELECT clinic_id, db_name FROM tenants WHERE lower(clinic_id) = ANY($1::text[]) LIMIT 1",
+        [clinicCandidates]
       );
 
-      if (!tenantRes.rows.length) {
-        return res.status(401).json({ error: "Invalid credentials" });
-      }
-
-      const tenantDb = tenantRes.rows[0].db_name;
-
-      // Build tenant connection string by replacing database name in main DATABASE_URL
       const mainUrl = process.env.DATABASE_URL || "";
-      const tenantConn = mainUrl.includes("/")
-        ? mainUrl.replace(/\/[^\/]+$/, `/${tenantDb}`)
-        : `postgresql://clinic_user:clinic_pass@postgres:5432/${tenantDb}`;
 
-      const tenantPool = new pg.Pool({ connectionString: tenantConn });
-      const tenantClient = await tenantPool.connect();
-      try {
-        const r = await tenantClient.query(
-          "SELECT * FROM clinics WHERE username = $1 LIMIT 1",
-          [username]
-        );
+      const authenticateInTenant = async (tenantDbName: string, resolvedClinicId: string) => {
+        const tenantConn = mainUrl.includes("/")
+          ? mainUrl.replace(/\/[^\/]+$/, `/${tenantDbName}`)
+          : `postgresql://clinic_user:clinic_pass@postgres:5432/${tenantDbName}`;
 
-        const clinic = r.rows[0];
-        if (!clinic) {
-          return res.status(401).json({ error: "Invalid credentials" });
-        }
+        const tenantPool = createPoolFromConnString(tenantConn);
+        const tenantClient = await tenantPool.connect();
+        try {
+          const r = await tenantClient.query(
+            "SELECT * FROM clinics WHERE lower(username) = lower($1) LIMIT 1",
+            [username]
+          );
 
-        const passwordMatch = await bcrypt.compare(password, clinic.password);
-        if (!passwordMatch) {
-          return res.status(401).json({ error: "Invalid credentials" });
-        }
+          const clinic = r.rows[0];
+          if (!clinic) {
+            return null;
+          }
 
-        if (!clinic.is_active && clinic.isActive !== undefined) {
-          return res.status(403).json({ error: "Account is deactivated" });
-        }
+          const passwordMatch = await bcrypt.compare(password, clinic.password);
+          if (!passwordMatch) {
+            return null;
+          }
 
-        const { password: _, ...clinicData } = clinic;
-        const doctorPayload = { ...clinicData, clinicId: clinic.id };
+          if (!clinic.is_active && clinic.isActive !== undefined) {
+            return { status: 403, payload: { error: "Account is deactivated" } };
+          }
 
-            res.json({
+          const { password: _, ...clinicData } = clinic;
+          const doctorPayload = { ...clinicData, clinicId: resolvedClinicId };
+          return {
+            status: 200,
+            payload: {
               success: true,
               doctor: doctorPayload,
               token: `session_${clinic.id}_${Date.now()}`,
-            });
-            return;
-      } finally {
-        tenantClient.release();
-        await tenantPool.end();
+            },
+          };
+        } finally {
+          tenantClient.release();
+          await tenantPool.end();
+        }
+      };
+
+      // First try: direct clinicId match from username mapping
+      if (tenantRes.rows.length) {
+        const resolved = await authenticateInTenant(
+          tenantRes.rows[0].db_name,
+          tenantRes.rows[0].clinic_id
+        );
+        if (resolved?.status === 403) {
+          return res.status(403).json(resolved.payload);
+        }
+        if (resolved?.status === 200) {
+          return res.json(resolved.payload);
+        }
       }
+
+      // Fallback: scan all tenant DBs by username (supports aliases like DPH)
+      const allTenantsRes = await adminClient.query(
+        "SELECT clinic_id, db_name FROM tenants ORDER BY clinic_id"
+      );
+
+      for (const tenant of allTenantsRes.rows) {
+        const resolved = await authenticateInTenant(tenant.db_name, tenant.clinic_id);
+        if (resolved?.status === 403) {
+          return res.status(403).json(resolved.payload);
+        }
+        if (resolved?.status === 200) {
+          return res.json(resolved.payload);
+        }
+      }
+
+      return res.status(401).json({ error: "Invalid credentials" });
     } finally {
       adminClient.release();
       await adminPool.end();

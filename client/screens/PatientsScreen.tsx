@@ -16,6 +16,7 @@ import { Spacing, BorderRadius } from '@/constants/theme';
 import { storage } from '@/lib/storage';
 import { api } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { useTab } from '@/contexts/TabContext';
 import { getEstimateByReference } from '@/lib/estimateBillUtils';
 import type { Pet } from '@/types';
 
@@ -27,6 +28,7 @@ export default function PatientsScreen() {
   const { authToken, doctor } = useAuth();
   const clinicId = doctor?.clinicId || doctor?.id;
   const navigation = useNavigation<any>();
+  const { openTab } = useTab();
 
   const [refreshing, setRefreshing] = useState(false);
   const [pets, setPets] = useState<Pet[]>([]);
@@ -61,7 +63,7 @@ export default function PatientsScreen() {
   useFocusEffect(
     useCallback(() => {
       loadPets();
-    }, [authToken]),
+    }, [authToken])
   );
 
   const onRefresh = async () => {
@@ -69,6 +71,27 @@ export default function PatientsScreen() {
     await loadPets();
     setRefreshing(false);
   };
+
+  const filteredPets = pets.filter((pet) =>
+    pet.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    pet.owner.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    pet.number.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    pet.breed.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  // Split pets into registered and walk-in customers
+  const registeredPets = filteredPets.filter((pet) => !pet.isWalkIn);
+  const walkinPets = filteredPets.filter((pet) => pet.isWalkIn);
+
+  // Pad registered pets array to always fill 3 columns per row
+  const registeredColumns = 3;
+  const registeredRemainder = registeredPets.length % registeredColumns;
+  const paddedRegisteredPets = registeredRemainder === 0 ? registeredPets : [...registeredPets, ...Array(registeredColumns - registeredRemainder).fill(null)];
+
+  // Pad walk-in pets array to always fill 2 columns per row
+  const walkinColumns = 2;
+  const walkinRemainder = walkinPets.length % walkinColumns;
+  const paddedWalkinPets = walkinRemainder === 0 ? walkinPets : [...walkinPets, ...Array(walkinColumns - walkinRemainder).fill(null)];
 
   const handleSearchChange = async (text: string) => {
     setSearchQuery(text);
@@ -90,16 +113,13 @@ export default function PatientsScreen() {
     }
   };
 
-  const filteredPets = pets.filter(
-    (pet) =>
-      pet.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      pet.owner.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      pet.number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      pet.breed.toLowerCase().includes(searchQuery.toLowerCase()),
-  );
-
   const handlePetPress = (pet: Pet) => {
-    navigation.navigate('PetDetail', { petId: pet.id });
+    // Open pet details in a new tab instead of navigating
+    openTab({
+      type: 'pet',
+      title: pet.name,
+      data: pet,
+    });
   };
 
   const handleAddPet = () => {
@@ -107,9 +127,16 @@ export default function PatientsScreen() {
     navigation.navigate('AddPet');
   };
 
-  const renderPet = ({ item }: { item: Pet }) => (
-    <PetCard pet={item} onPress={() => handlePetPress(item)} />
-  );
+  const renderPet = ({ item }: { item: Pet | null }) => {
+    if (!item) {
+      return <View style={[styles.gridItem, { opacity: 0 }]} />;
+    }
+    return (
+      <View style={styles.gridItem}>
+        <PetCard pet={item} onPress={() => handlePetPress(item)} />
+      </View>
+    );
+  };
 
   const renderEstimateResult = () => {
     if (!showEstimateCard || !estimateBillResult) return null;
@@ -167,7 +194,7 @@ export default function PatientsScreen() {
               Total:
             </ThemedText>
             <ThemedText type="h4" style={{ color: theme.primary }}>
-              Rs {total.toFixed(2)}
+              £ {total.toFixed(2)}
             </ThemedText>
           </View>
         </View>
@@ -185,7 +212,7 @@ export default function PatientsScreen() {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
             Alert.alert(
               'Estimate Bill Details',
-              `Reference: ${estimateBillResult.ref}\n\nTotal Items: ${items.length}\nTotal Amount: Rs ${total.toFixed(2)}\n\nThis estimate can be converted to an invoice in the Billing Tab.`,
+              `Reference: ${estimateBillResult.ref}\n\nTotal Items: ${items.length}\nTotal Amount: £ ${total.toFixed(2)}\n\nThis estimate can be converted to an invoice in the Billing Tab.`,
               [{ text: 'Close', onPress: () => {} }]
             );
           }}
@@ -197,6 +224,7 @@ export default function PatientsScreen() {
       </View>
     );
   };
+
 
   if (loading) {
     return (
@@ -213,44 +241,113 @@ export default function PatientsScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.backgroundRoot }}>
-      <FlatList
+      <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{
           paddingTop: Math.max(headerHeight, insets.top) + Spacing.xl,
           paddingBottom: tabBarHeight + Spacing.xl,
-          paddingHorizontal: Spacing.lg,
           flexGrow: 1,
         }}
-        scrollIndicatorInsets={{ bottom: insets.bottom }}
-        data={filteredPets}
-        renderItem={renderPet}
-        keyExtractor={(item) => item.id}
-        ListHeaderComponent={
-          <>
-            <SearchInput
-              value={searchQuery}
-              onChangeText={handleSearchChange}
-              placeholder="Search patients or enter bill ref (e.g., PETP-JAN-EST-001)..."
-            />
-            {renderEstimateResult()}
-          </>
-        }
-        ListEmptyComponent={
-          <EmptyState
-            image={require('../../assets/images/empty-patients.png')}
-            title="No Patients Found"
-            description={
-              searchQuery
-                ? 'No patients match your search criteria'
-                : 'Start by adding your first patient'
-            }
-            buttonText={searchQuery && !showEstimateCard ? undefined : !searchQuery ? 'Add Patient' : undefined}
-            onButtonPress={!searchQuery ? handleAddPet : undefined}
-          />
-        }
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         showsVerticalScrollIndicator={false}
-      />
+      >
+        {/* Search Header */}
+        <View style={{ paddingHorizontal: Spacing.lg, marginBottom: Spacing.lg }}>
+          <SearchInput
+            value={searchQuery}
+            onChangeText={handleSearchChange}
+            placeholder="Search patients or enter bill ref (e.g., PETP-JAN-EST-001)..."
+          />
+          {renderEstimateResult()}
+        </View>
+
+        {/* Two-column layout: 60% Registered | 40% Walk-in */}
+        <View style={styles.splitContainer}>
+          {/* Left Section: Registered Patients (60%) */}
+          <View style={styles.registeredSection}>
+            <View style={styles.sectionHeader}>
+              <ThemedText type="h4" style={{ color: theme.textPrimary }}>
+                Registered Patients
+              </ThemedText>
+              <View style={styles.badge}>
+                <ThemedText type="small" style={{ color: theme.primary, fontWeight: '600' }}>
+                  {registeredPets.length}
+                </ThemedText>
+              </View>
+            </View>
+            
+            {registeredPets.length === 0 ? (
+              <View style={styles.emptySection}>
+                <Feather name="users" size={40} color={theme.textSecondary} />
+                <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.md, textAlign: 'center' }}>
+                  {searchQuery ? 'No registered patients found' : 'No registered patients yet'}
+                </ThemedText>
+              </View>
+            ) : (
+              <FlatList
+                data={paddedRegisteredPets}
+                renderItem={renderPet}
+                keyExtractor={(item, index) => (item ? item.id : `reg-empty-${index}`)}
+                numColumns={3}
+                columnWrapperStyle={styles.gridRow}
+                scrollEnabled={false}
+                showsVerticalScrollIndicator={false}
+              />
+            )}
+          </View>
+
+          {/* Right Section: Walk-in Customers (40%) */}
+          <View style={styles.walkinSection}>
+            <View style={styles.sectionHeader}>
+              <ThemedText type="h4" style={{ color: theme.textPrimary }}>
+                Walk-in Customers
+              </ThemedText>
+              <View style={[styles.badge, { backgroundColor: theme.backgroundSecondary }]}>
+                <ThemedText type="small" style={{ color: theme.primary, fontWeight: '600' }}>
+                  {walkinPets.length}
+                </ThemedText>
+              </View>
+            </View>
+            
+            {walkinPets.length === 0 ? (
+              <View style={styles.emptySection}>
+                <Feather name="user-check" size={40} color={theme.textSecondary} />
+                <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.md, textAlign: 'center' }}>
+                  {searchQuery ? 'No walk-in customers found' : 'No walk-in customers yet'}
+                </ThemedText>
+              </View>
+            ) : (
+              <FlatList
+                data={paddedWalkinPets}
+                renderItem={renderPet}
+                keyExtractor={(item, index) => (item ? item.id : `walkin-empty-${index}`)}
+                numColumns={2}
+                columnWrapperStyle={styles.gridRow}
+                scrollEnabled={false}
+                showsVerticalScrollIndicator={false}
+              />
+            )}
+          </View>
+        </View>
+
+        {/* Show empty state only when both sections are empty */}
+        {registeredPets.length === 0 && walkinPets.length === 0 && (
+          <View style={{ paddingHorizontal: Spacing.lg }}>
+            <EmptyState
+              image={require('../../assets/images/empty-patients.png')}
+              title="No Patients Found"
+              description={
+                searchQuery
+                  ? 'No patients match your search criteria'
+                  : 'Start by adding your first patient'
+              }
+              buttonText={searchQuery && !showEstimateCard ? undefined : !searchQuery ? 'Add Patient' : undefined}
+              onButtonPress={!searchQuery ? handleAddPet : undefined}
+            />
+          </View>
+        )}
+      </ScrollView>
+      
       <Pressable
         style={[styles.fab, { backgroundColor: theme.primary }]}
         onPress={handleAddPet}
@@ -283,5 +380,40 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     boxShadow: '0 4px 8px rgba(0, 0, 0, 0.2)',
     elevation: 8,
+  },
+  gridRow: {
+    justifyContent: 'space-between',
+  },
+  gridItem: {
+    flex: 1,
+    paddingHorizontal: Spacing.xs,
+  },
+  splitContainer: {
+    flexDirection: 'row',
+    paddingHorizontal: Spacing.lg,
+    gap: Spacing.lg,
+  },
+  registeredSection: {
+    flex: 6, // 60% width
+  },
+  walkinSection: {
+    flex: 4, // 40% width
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: Spacing.md,
+    gap: Spacing.sm,
+  },
+  badge: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.xs,
+    borderRadius: BorderRadius.full,
+    backgroundColor: 'rgba(59, 130, 246, 0.1)',
+  },
+  emptySection: {
+    paddingVertical: Spacing.xxl,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { View, Pressable, Modal, ScrollView, Alert, Platform } from 'react-native';
+import { View, Pressable, ScrollView, Alert, Platform, useWindowDimensions } from 'react-native';
 import { ThemedText } from '@/components/ThemedText';
 import { ThemedTextInput } from '@/components/ThemedTextInput';
+import { DateInput } from '@/components/DateInput';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { Feather } from '@expo/vector-icons';
 import { Button } from '@/components/Button';
+import { ActionPill } from '@/components/ActionPill';
 import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { useAuth } from '@/contexts/AuthContext';
@@ -36,32 +38,35 @@ type DewormingItemDetail = {
   passage?: string;
 };
 
+type TreatmentStatus = 'given' | 'pending' | 'scheduled';
+const statusOptions: TreatmentStatus[] = ['given', 'pending', 'scheduled'];
+
 export default function PetVaccinationsTab({ petId }: Props) {
   const { theme } = useTheme();
+  const { width } = useWindowDimensions();
+  const isWide = width >= 768;
+
   const [vaccinations, setVaccinations] = useState<Vaccination[]>([]);
   const [dewormings, setDewormings] = useState<any[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [vaccineItems, setVaccineItems] = useState<InventoryItem[]>([]);
   const [dewormingItems, setDewormingItems] = useState<InventoryItem[]>([]);
   const [staff, setStaff] = useState<string[]>([]);
-  const [showModal, setShowModal] = useState(false);
-  const [showVaccineDropdown, setShowVaccineDropdown] = useState(false);
-  const [showDewormModal, setShowDewormModal] = useState(false);
-  const [showDewormingDropdown, setShowDewormingDropdown] = useState(false);
   const [editing, setEditing] = useState<Vaccination | null>(null);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
-  const [showDeleteDewormConfirm, setShowDeleteDewormConfirm] = useState(false);
-  const [deleteDewormTargetId, setDeleteDewormTargetId] = useState<string | null>(null);
+  const [dewormEditing, setDewormEditing] = useState<any | null>(null);
+  const [expandedVaccinationId, setExpandedVaccinationId] = useState<string | null>(null);
+  const [expandedDewormingId, setExpandedDewormingId] = useState<string | null>(null);
 
   // form state
   const [vaccineId, setVaccineId] = useState<string>('');
   const [vaccineName, setVaccineName] = useState<string>('');
   const [category, setCategory] = useState<'Core' | 'Non-Core' | 'Optional'>('Core');
-  const [adminDate, setAdminDate] = useState<string>('');
+  const [adminDate, setAdminDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [adminBy, setAdminBy] = useState<string>('');
+  const [adminByQuery, setAdminByQuery] = useState<string>('');
   const [batch, setBatch] = useState<string>('');
   const [expiryDate, setExpiryDate] = useState<string>('');
+  const [direction, setDirection] = useState<string>('');
   const [injectionSite, setInjectionSite] = useState<string>('Left shoulder');
   const [notes, setNotes] = useState<string>('');
   const [nextDueDate, setNextDueDate] = useState<string>('');
@@ -71,26 +76,22 @@ export default function PetVaccinationsTab({ petId }: Props) {
   const [billable, setBillable] = useState<boolean>(true);
   const [cost, setCost] = useState<number>(0);
   const [adminFee, setAdminFee] = useState<number>(0);
+  const [vaccinationStatus, setVaccinationStatus] = useState<TreatmentStatus>('given');
   const [selectedVaccineIds, setSelectedVaccineIds] = useState<string[]>([]);
   const [selectedVaccineQuantities, setSelectedVaccineQuantities] = useState<Record<string, number>>({});
   const [selectedDewormingIds, setSelectedDewormingIds] = useState<string[]>([]);
   const [selectedDewormingQuantities, setSelectedDewormingQuantities] = useState<Record<string, number>>({});
-  const [dewormEditing, setDewormEditing] = useState<any | null>(null);
-  const [modalMode, setModalMode] = useState<'add' | 'view' | 'edit'>('add');
+  const [vaccineSearch, setVaccineSearch] = useState('');
+  const [dewormingSearch, setDewormingSearch] = useState('');
   const [vaccinationItemsState, setVaccinationItemsState] = useState<VaccinationItemDetail[]>([]);
-  const [dewormModalMode, setDewormModalMode] = useState<'add' | 'view' | 'edit'>('add');
   const [dewormingItemsState, setDewormingItemsState] = useState<DewormingItemDetail[]>([]);
   const { token } = useAuth();
-  const [dewormDate, setDewormDate] = useState<string>('');
+  const [dewormDate, setDewormDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [dewormAdminBy, setDewormAdminBy] = useState<string>('');
+  const [dewormAdminByQuery, setDewormAdminByQuery] = useState<string>('');
+  const [dewormDirection, setDewormDirection] = useState<string>('');
   const [dewormNotesState, setDewormNotesState] = useState<string>('');
-
-  const isAddMode = modalMode === 'add';
-  const isViewMode = modalMode === 'view';
-  const isEditMode = modalMode === 'edit';
-  const isDewormAddMode = dewormModalMode === 'add';
-  const isDewormViewMode = dewormModalMode === 'view';
-  const isDewormEditMode = dewormModalMode === 'edit';
+  const [dewormingStatus, setDewormingStatus] = useState<TreatmentStatus>('given');
 
   const normalizeItemsFromRecord = (v: Vaccination): VaccinationItemDetail[] => {
     if (Array.isArray(v.items) && v.items.length) {
@@ -105,7 +106,6 @@ export default function PetVaccinationsTab({ petId }: Props) {
         passage: item.passage || '',
       }));
     }
-
     return [{
       vaccineId: v.vaccineId || '',
       vaccineName: v.vaccineName || 'Vaccine',
@@ -124,6 +124,42 @@ export default function PetVaccinationsTab({ petId }: Props) {
     )));
   };
 
+  const addVaccinationItem = (inventoryItem: InventoryItem) => {
+    const newItem: VaccinationItemDetail = {
+      vaccineId: inventoryItem.id,
+      vaccineName: inventoryItem.name,
+      quantity: 1,
+      cost: inventoryItem.price || 0,
+      description: '',
+      dosage: '',
+      process: '',
+      passage: '',
+    };
+    setVaccinationItemsState((prev) => [...prev, newItem]);
+  };
+
+  const removeVaccinationItem = (vaccineId: string) => {
+    setVaccinationItemsState((prev) => prev.filter((item) => item.vaccineId !== vaccineId));
+  };
+
+  const addDewormingItem = (inventoryItem: InventoryItem) => {
+    const newItem: DewormingItemDetail = {
+      productId: inventoryItem.id,
+      productName: inventoryItem.name,
+      quantity: 1,
+      cost: inventoryItem.price || 0,
+      description: '',
+      dosage: '',
+      process: '',
+      passage: '',
+    };
+    setDewormingItemsState((prev) => [...prev, newItem]);
+  };
+
+  const removeDewormingItem = (productId: string) => {
+    setDewormingItemsState((prev) => prev.filter((item) => item.productId !== productId));
+  };
+
   const normalizeDewormingItemsFromRecord = (d: any): DewormingItemDetail[] => {
     if (Array.isArray(d.items) && d.items.length) {
       return d.items.map((item: any) => ({
@@ -137,7 +173,6 @@ export default function PetVaccinationsTab({ petId }: Props) {
         passage: item.passage || '',
       }));
     }
-
     return [{
       productId: d.productId || d.dewormingId || '',
       productName: d.productName || d.dewormingName || 'Deworming Product',
@@ -162,14 +197,12 @@ export default function PetVaccinationsTab({ petId }: Props) {
       const invList = Array.isArray(inv) ? inv : [];
       const safeInv = (invList as InventoryItem[]).filter((i: any) => i && (i as any).id);
       setInventory(safeInv as InventoryItem[]);
-    // prepare deduplicated vaccine list for selector (no duplicates by name)
-    const vacInv = safeInv.filter(i => i && (i.type === 'vaccine' || (i as any).category === 'vaccine'));
-    const uniqueVacs = Array.from(new Map(vacInv.map(v => [v.name, v])).values()) as InventoryItem[];
-    setVaccineItems(uniqueVacs);
-    // prepare deduplicated deworming list for selector (no duplicates by name)
-    const dewInv = safeInv.filter(i => i && (i.type === 'deworming' || (i as any).category === 'deworming'));
-    const uniqueDews = Array.from(new Map(dewInv.map(d => [d.name, d])).values()) as InventoryItem[];
-    setDewormingItems(uniqueDews);
+      const vacInv = safeInv.filter(i => i && (i.type === 'vaccine' || (i as any).category === 'vaccine'));
+      const uniqueVacs = Array.from(new Map(vacInv.map(v => [v.name, v])).values()) as InventoryItem[];
+      setVaccineItems(uniqueVacs);
+      const dewInv = safeInv.filter(i => i && (i.type === 'deworming' || (i as any).category === 'deworming'));
+      const uniqueDews = Array.from(new Map(dewInv.map(d => [d.name, d])).values()) as InventoryItem[];
+      setDewormingItems(uniqueDews);
       const vacs = await storage.getVaccinations(petId);
       const vacList = Array.isArray(vacs) ? vacs : [];
       const safeVacs = (vacList as Vaccination[]).filter((v: any) => v && v.id);
@@ -195,29 +228,62 @@ export default function PetVaccinationsTab({ petId }: Props) {
 
   useEffect(() => { load(); }, []);
 
-  const openAdd = () => {
+  const adminByMatches = adminByQuery.trim().length >= 2
+    ? staff
+        .filter((s) => s.toLowerCase().includes(adminByQuery.trim().toLowerCase()))
+        .slice(0, 8)
+    : [];
+
+  const dewormAdminByMatches = dewormAdminByQuery.trim().length >= 2
+    ? staff
+        .filter((s) => s.toLowerCase().includes(dewormAdminByQuery.trim().toLowerCase()))
+        .slice(0, 8)
+    : [];
+
+  const openAddVaccine = () => {
+    console.log('openAddVaccine CLICKED!');
     setEditing(null);
-    setModalMode('add');
-    setVaccineId(''); setVaccineName(''); setSelectedVaccineIds([]); setSelectedVaccineQuantities({}); setCategory('Core'); setAdminDate(new Date().toISOString().split('T')[0]); setAdminBy(staff[0] || ''); setBatch(''); setExpiryDate(''); setInjectionSite('Left shoulder'); setNotes(''); setNextDueDate(''); setBillable(true); setCost(0); setAdminFee(0);
+    setVaccineId('');
+    setVaccineName('');
+    setSelectedVaccineIds([]);
+    setSelectedVaccineQuantities({});
+    setCategory('Core');
+    setAdminDate(new Date().toISOString().split('T')[0]);
+    setAdminBy(staff[0] || '');
+    setAdminByQuery('');
+    setBatch('');
+    setExpiryDate('');
+    setDirection('');
+    setInjectionSite('Left shoulder');
+    setNotes('');
+    setNextDueDate('');
+    setReminderEnabled(true);
+    setReminderInterval('1y');
+    setCustomInterval('');
+    setBillable(true);
+    setCost(0);
+    setAdminFee(0);
+    setVaccinationStatus('given');
     setVaccinationItemsState([]);
-    setShowModal(true);
+    setVaccineSearch('');
   };
 
   const openAddDeworm = () => {
     setDewormEditing(null);
-    setDewormModalMode('add');
     setDewormDate(new Date().toISOString().split('T')[0]);
     setDewormAdminBy(staff[0] || '');
+    setDewormAdminByQuery('');
+    setDewormDirection('');
     setDewormNotesState('');
+    setDewormingStatus('given');
     setSelectedDewormingIds([]);
     setSelectedDewormingQuantities({});
     setDewormingItemsState([]);
-    setShowDewormModal(true);
+    setDewormingSearch('');
   };
 
-  const handleSave = async () => {
-    // If editing an existing record, update it (single-item edit)
-    if (editing && isEditMode) {
+  const handleSaveVaccination = async () => {
+    if (editing) {
       if (vaccinationItemsState.length === 0) {
         Alert.alert('Validation', 'Please add at least one vaccine item');
         return;
@@ -246,19 +312,25 @@ export default function PetVaccinationsTab({ petId }: Props) {
         injectionSite,
         notes,
         nextDueDate,
+        reminderEnabled,
+        reminderInterval,
+        customInterval,
         billable,
         cost,
         adminFee,
+        total: (cost || 0) + (adminFee || 0),
+        quantity: updatedItems.reduce((s, it) => s + (it.quantity || 1), 0),
+        billRef: editing?.billRef,
+        status: vaccinationStatus,
       };
 
       await storage.updateVaccination(editing.id, payload);
       setVaccinations((prev) => prev.map((v) => (v.id === editing.id ? { ...v, ...payload } : v)));
-      setShowModal(false);
+      setEditing(null);
       load();
       return;
     }
 
-    // Multi-select add flow -> create a single grouped vaccination record
     if (vaccinationItemsState.length === 0) {
       Alert.alert('Validation', 'Please select one or more vaccines from inventory');
       return;
@@ -269,7 +341,6 @@ export default function PetVaccinationsTab({ petId }: Props) {
       return;
     }
 
-    // Validate selected items first
     const items = [] as VaccinationItemDetail[];
     for (const item of vaccinationItemsState) {
       const invItem = inventory.find((i) => i.id === item.vaccineId) as InventoryItem | undefined;
@@ -304,27 +375,30 @@ export default function PetVaccinationsTab({ petId }: Props) {
       species: 'other',
       administeredDate: adminDate,
       staffId: adminBy,
+      batchNumber: batch,
+      expiryDate,
+      direction,
       injectionSite,
       notes,
       nextDueDate,
       reminderEnabled,
+      reminderInterval,
+      customInterval,
       billable,
       cost: totalCost,
       adminFee,
       total: totalCost + (adminFee || 0),
       quantity: items.reduce((s, it) => s + (it.quantity || 1), 0),
       billRef,
-      status: adminDate ? 'given' : 'scheduled',
+      status: vaccinationStatus,
     } as any;
 
     try {
-      // Server-first: POST to server via storage (adds clinicId)
       const savedVaccination = await storage.addVaccination(obj);
       if (!savedVaccination || !(savedVaccination as any).id) {
         Alert.alert('Error', 'Failed to save vaccination. Please try again.');
         return;
       }
-      // create reminders for each item if needed
       const adate = new Date(adminDate);
       adate.setHours(0,0,0,0);
       const nowDate = new Date();
@@ -347,43 +421,25 @@ export default function PetVaccinationsTab({ petId }: Props) {
         await storage.decrementInventoryStock(it.vaccineId, it.quantity || 1);
       }
       setVaccinations((prev) => [savedVaccination as any, ...prev].filter(Boolean));
-      setShowModal(false);
+      setEditing(null);
+      openAddVaccine();
       load();
     } catch (error: any) {
-      console.error('Error saving vaccination:', error);
       Alert.alert('Error', error?.message || 'Failed to save vaccination. Please try again.');
     }
   };
 
-  const handleMarkGiven = async (v: Vaccination) => {
-    if (v.status === 'given') return;
-    const updates = { status: 'given', administeredDate: new Date().toISOString().split('T')[0] };
-    await storage.updateVaccination(v.id, updates);
-    try { await sync.enqueueUpdate('vaccinations', v.id, updates); } catch (e) { console.warn('enqueue vaccination markGiven failed', e); }
-    setVaccinations((p) => p.map((x) => (x.id === v.id ? { ...x, status: 'given', administeredDate: new Date().toISOString().split('T')[0] } : x)));
-  };
-
-  const handlePrint = async (v: Vaccination) => {
-    try {
-      const pet = await storage.getPet(petId);
-      const printData = formatVaccinationForPrint(v, pet?.name, pet?.age, pet?.species, pet?.owner);
-      await generateProfessionalPrint(printData);
-    } catch (error) {
-      Alert.alert('Print Error', 'Could not print vaccination record');
-    }
-  };
-
-  // Deworming handlers
-  const handleSaveDeworm = async () => {
-    // validate date (no past)
+  const handleSaveDeworming = async () => {
     const today = new Date();
     const d = new Date(dewormDate);
     today.setHours(0,0,0,0);
     d.setHours(0,0,0,0);
-    if (isDewormAddMode && d < today) { Alert.alert('Validation', 'Deworming date cannot be in the past'); return; }
+    if (!dewormEditing && d < today) { 
+      Alert.alert('Validation', 'Deworming date cannot be in the past');
+      return;
+    }
 
-    // If editing, update single record
-    if (dewormEditing && isDewormEditMode) {
+    if (dewormEditing) {
       if (dewormingItemsState.length === 0) {
         Alert.alert('Validation', 'Please add at least one deworming item');
         return;
@@ -406,20 +462,22 @@ export default function PetVaccinationsTab({ petId }: Props) {
         items: updatedItems,
         productId: updatedItems[0]?.productId,
         productName: updatedItems[0]?.productName,
+        administeredDate: dewormDate,
         date: dewormDate,
         staffId: dewormAdminBy,
+        direction: dewormDirection,
         notes: dewormNotesState,
         cost: totalCost,
+        status: dewormingStatus,
       };
 
       await storage.updateDeworming(dewormEditing.id, payload);
       setDewormings((p) => p.map((x) => x.id === dewormEditing.id ? { ...x, ...payload } : x));
-      setShowDewormModal(false);
+      setDewormEditing(null);
       load();
       return;
     }
 
-    // Multi-select add flow from inventory
     if (dewormingItemsState.length === 0) {
       Alert.alert('Validation', 'Please select one or more deworming products from inventory');
       return;
@@ -430,7 +488,6 @@ export default function PetVaccinationsTab({ petId }: Props) {
       return;
     }
 
-    // Validate and build items
     const items = [] as DewormingItemDetail[];
     for (const item of dewormingItemsState) {
       const invItem = inventory.find((i) => i.id === item.productId) as InventoryItem | undefined;
@@ -463,16 +520,17 @@ export default function PetVaccinationsTab({ petId }: Props) {
       id: Date.now().toString(),
       petId: petId || 'unknown',
       items,
+      administeredDate: dewormDate,
       date: dewormDate,
       staffId: dewormAdminBy,
+      direction: dewormDirection,
       notes: dewormNotesState,
       quantity: items.reduce((s, it) => s + (it.quantity || 1), 0),
       billRef,
       cost: totalCost,
-      status: 'given',
+      status: dewormingStatus,
     } as any;
 
-    // create reminders if date in future
     const adate = new Date(dewormDate);
     adate.setHours(0,0,0,0);
     const nowDate = new Date();
@@ -491,7 +549,6 @@ export default function PetVaccinationsTab({ petId }: Props) {
       }
     }
 
-    // Persist grouped record and decrement stock
     const savedDeworming = await storage.addDeworming(obj as any);
     try { await sync.enqueueCreate('dewormings', obj); } catch (e) { console.warn('enqueue deworming failed', e); }
     for (const it of items) {
@@ -500,8 +557,27 @@ export default function PetVaccinationsTab({ petId }: Props) {
 
     const record = savedDeworming && (savedDeworming as any).id ? savedDeworming : obj;
     setDewormings((p) => [record as any, ...p]);
-    setShowDewormModal(false);
+    setDewormEditing(null);
+    openAddDeworm();
     load();
+  };
+
+  const handleMarkGiven = async (v: Vaccination) => {
+    if (v.status === 'given') return;
+    const updates = { status: 'given', administeredDate: new Date().toISOString().split('T')[0] };
+    await storage.updateVaccination(v.id, updates);
+    try { await sync.enqueueUpdate('vaccinations', v.id, updates); } catch (e) { console.warn('enqueue vaccination markGiven failed', e); }
+    setVaccinations((p) => p.map((x) => (x.id === v.id ? { ...x, status: 'given', administeredDate: new Date().toISOString().split('T')[0] } : x)));
+  };
+
+  const handlePrint = async (v: Vaccination) => {
+    try {
+      const pet = await storage.getPet(petId);
+      const printData = formatVaccinationForPrint(v, pet?.name, pet?.age, pet?.species, pet?.owner);
+      await generateProfessionalPrint(printData);
+    } catch (error) {
+      Alert.alert('Print Error', 'Could not print vaccination record');
+    }
   };
 
   const handlePrintDeworm = async (d: any) => {
@@ -514,632 +590,783 @@ export default function PetVaccinationsTab({ petId }: Props) {
     }
   };
 
-  const [dewormingLastDate, setDewormingLastDate] = useState<string>('');
-  const [dewormingNotes, setDewormingNotes] = useState<string>('');
-  const [pet, setPet] = useState<any>(null);
-
-  useEffect(() => {
-    const loadPet = async () => {
-      if (petId) {
-        try {
-          const pets = await storage.getPets();
-          const petList = Array.isArray(pets) ? pets : [];
-          const found = petList.find((p: any) => p.id === petId);
-          if (found) {
-            setPet(found);
-            setDewormingLastDate(found.dewormingLastDate || '');
-            setDewormingNotes(found.dewormingNotes || '');
-          }
-        } catch (error) {
-          console.error('Vaccinations tab loadPet failed', error);
-        }
+  const handleDeleteVaccination = async (id: string) => {
+    if (Platform.OS === 'web') {
+      const confirmed = confirm('Delete Vaccination?\n\nThis action cannot be undone. This vaccination record will be permanently removed.');
+      if (!confirmed) return;
+      try {
+        await storage.deleteVaccination(id);
+        const updated = vaccinations.filter(v => v.id !== id);
+        setVaccinations(updated);
+        try { await sync.enqueueDelete('vaccinations', id); } catch (e) { console.warn('enqueue vaccination delete failed', e); }
+      } catch (error) {
+        console.error('Error deleting vaccination:', error);
+        alert('Failed to delete vaccination. Please try again.');
       }
-    };
-    loadPet();
-  }, [petId]);
-
-  const handleSaveDewormingData = async () => {
-    if (petId && pet) {
-      await storage.updatePet(petId, { dewormingLastDate, dewormingNotes });
-      setPet({ ...pet, dewormingLastDate, dewormingNotes });
-      Alert.alert('Success', 'Deworming data saved successfully');
+    } else {
+      Alert.alert(
+        'Delete Vaccination',
+        'This action cannot be undone. This vaccination record will be permanently removed.',
+        [
+          { text: 'Cancel', onPress: () => {} },
+          {
+            text: 'Delete',
+            onPress: async () => {
+              try {
+                await storage.deleteVaccination(id);
+                const updated = vaccinations.filter(v => v.id !== id);
+                setVaccinations(updated);
+                try { await sync.enqueueDelete('vaccinations', id); } catch (e) { console.warn('enqueue vaccination delete failed', e); }
+              } catch (error) {
+                console.error('Error deleting vaccination:', error);
+                alert('Failed to delete vaccination. Please try again.');
+              }
+            },
+            style: 'destructive',
+          },
+        ]
+      );
     }
   };
 
-  const handleDeleteVaccination = (id: string) => {
-    setDeleteTargetId(id);
-    setShowDeleteConfirm(true);
-  };
-
-  const performDeleteVaccination = async () => {
-    if (!deleteTargetId) return;
-    try {
-      await storage.deleteVaccination(deleteTargetId);
-      const updated = vaccinations.filter(v => v.id !== deleteTargetId);
-      setVaccinations(updated);
-      try { await sync.enqueueDelete('vaccinations', deleteTargetId); } catch (e) { console.warn('enqueue vaccination delete failed', e); }
-
-      setShowDeleteConfirm(false);
-      setDeleteTargetId(null);
-    } catch (error) {
-      console.error('Error deleting vaccination:', error);
-      alert('Failed to delete vaccination. Please try again.');
-      setShowDeleteConfirm(false);
-      setDeleteTargetId(null);
+  const handleDeleteDeworming = async (id: string) => {
+    if (Platform.OS === 'web') {
+      const confirmed = confirm('Delete Deworming?\n\nThis action cannot be undone. This deworming record will be permanently removed.');
+      if (!confirmed) return;
+      try {
+        await storage.deleteDeworming(id);
+        const updated = dewormings.filter(d => d.id !== id);
+        setDewormings(updated);
+        try { await sync.enqueueDelete('dewormings', id); } catch (e) { console.warn('enqueue deworming delete failed', e); }
+      } catch (error) {
+        console.error('Error deleting deworming record:', error);
+        alert('Failed to delete deworming record. Please try again.');
+      }
+    } else {
+      Alert.alert(
+        'Delete Deworming',
+        'This action cannot be undone. This deworming record will be permanently removed.',
+        [
+          { text: 'Cancel', onPress: () => {} },
+          {
+            text: 'Delete',
+            onPress: async () => {
+              try {
+                await storage.deleteDeworming(id);
+                const updated = dewormings.filter(d => d.id !== id);
+                setDewormings(updated);
+                try { await sync.enqueueDelete('dewormings', id); } catch (e) { console.warn('enqueue deworming delete failed', e); }
+              } catch (error) {
+                console.error('Error deleting deworming record:', error);
+                alert('Failed to delete deworming record. Please try again.');
+              }
+            },
+            style: 'destructive',
+          },
+        ]
+      );
     }
   };
 
-  const handleDeleteDeworming = (id: string) => {
-    setDeleteDewormTargetId(id);
-    setShowDeleteDewormConfirm(true);
+  // Clear vaccination form state
+  const clearVaccinationForm = () => {
+    setVaccineId('');
+    setVaccineName('');
+    setCategory('Core');
+    setAdminDate(new Date().toISOString().split('T')[0]);
+    setAdminBy('');
+    setAdminByQuery('');
+    setBatch('');
+    setExpiryDate('');
+    setInjectionSite('Left shoulder');
+    setNotes('');
+    setNextDueDate('');
+    setReminderEnabled(true);
+    setReminderInterval('1y');
+    setCustomInterval('');
+    setBillable(true);
+    setCost(0);
+    setAdminFee(0);
+    setVaccinationStatus('given');
+    setSelectedVaccineIds([]);
+    setSelectedVaccineQuantities({});
+    setVaccinationItemsState([]);
+    setVaccineSearch('');
+    setEditing(null);
   };
 
-  const performDeleteDeworming = async () => {
-    if (!deleteDewormTargetId) return;
-    try {
-      await storage.deleteDeworming(deleteDewormTargetId);
-      const updated = dewormings.filter(d => d.id !== deleteDewormTargetId);
-      setDewormings(updated);
-      try { await sync.enqueueDelete('dewormings', deleteDewormTargetId); } catch (e) { console.warn('enqueue deworming delete failed', e); }
-
-      setShowDeleteDewormConfirm(false);
-      setDeleteDewormTargetId(null);
-    } catch (error) {
-      console.error('Error deleting deworming record:', error);
-      alert('Failed to delete deworming record. Please try again.');
-      setShowDeleteDewormConfirm(false);
-      setDeleteDewormTargetId(null);
-    }
+  // Clear deworming form state
+  const clearDewormingForm = () => {
+    setDewormDate(new Date().toISOString().split('T')[0]);
+    setDewormAdminBy('');
+    setDewormAdminByQuery('');
+    setDewormNotesState('');
+    setDewormingStatus('given');
+    setSelectedDewormingIds([]);
+    setSelectedDewormingQuantities({});
+    setDewormingItemsState([]);
+    setDewormingSearch('');
+    setDewormEditing(null);
   };
+
+  // Render vaccination details in inline view
+  const renderVaccinationInlineDetails = (v: Vaccination) => {
+    const items = normalizeItemsFromRecord(v);
+    const adminDate = (v as any).adminDate || (v as any).administeredDate || '';
+    const hasItems = items.length > 0;
+    const staffName = staff.find(s => s === (v as any).staffId);
+    
+    return (
+      <View style={{ marginVertical: Spacing.lg, padding: Spacing.lg, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.lg }}>
+        <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.md }}>Vaccination Details:</ThemedText>
+        
+        {/* Vaccines */}
+        {hasItems && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small" style={{ fontWeight: '600', marginBottom: Spacing.sm }}>Vaccines</ThemedText>
+            {items.map((item, idx) => (
+              <View key={idx} style={{ marginLeft: Spacing.md, marginBottom: Spacing.sm }}>
+                <ThemedText type="small">{item.vaccineName} (Qty: {item.quantity})</ThemedText>
+              </View>
+            ))}
+          </View>
+        )}
+        
+        {/* Admin Date */}
+        {adminDate && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small">Date: <ThemedText style={{ fontWeight: '600' }}>{adminDate}</ThemedText></ThemedText>
+          </View>
+        )}
+        
+        {/* Admin By (Staff) */}
+        {(v as any).staffId && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small">Administered By: <ThemedText style={{ fontWeight: '600' }}>{staffName || (v as any).staffId}</ThemedText></ThemedText>
+          </View>
+        )}
+        
+        {/* Batch */}
+        {(v as any).batchNumber && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small">Batch: <ThemedText style={{ fontWeight: '600' }}>{(v as any).batchNumber}</ThemedText></ThemedText>
+          </View>
+        )}
+        
+        {/* Expiry Date */}
+        {(v as any).expiryDate && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small">Expiry Date: <ThemedText style={{ fontWeight: '600' }}>{(v as any).expiryDate}</ThemedText></ThemedText>
+          </View>
+        )}
+        
+        {/* Direction */}
+        {(v as any).direction && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small">Direction: <ThemedText style={{ fontWeight: '600' }}>{(v as any).direction}</ThemedText></ThemedText>
+          </View>
+        )}
+        
+        {/* Notes */}
+        {(v as any).notes && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small" style={{ fontWeight: '600', marginBottom: Spacing.xs }}>Notes:</ThemedText>
+            <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: Spacing.md }}>{(v as any).notes}</ThemedText>
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  // Render deworming details in inline view
+  const renderDewormingInlineDetails = (d: any) => {
+    const items = normalizeDewormingItemsFromRecord(d);
+    const adminDate = d.adminDate || d.administeredDate || d.date || '';
+    const hasItems = items.length > 0;
+    const staffName = staff.find(s => s === d.staffId);
+    
+    return (
+      <View style={{ marginVertical: Spacing.lg, padding: Spacing.lg, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.lg }}>
+        <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.md }}>Deworming Details:</ThemedText>
+        
+        {/* Deworming Products */}
+        {hasItems && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small" style={{ fontWeight: '600', marginBottom: Spacing.sm }}>Products</ThemedText>
+            {items.map((item, idx) => (
+              <View key={idx} style={{ marginLeft: Spacing.md, marginBottom: Spacing.sm }}>
+                <ThemedText type="small">{item.productName} (Qty: {item.quantity})</ThemedText>
+              </View>
+            ))}
+          </View>
+        )}
+        
+        {/* Admin Date */}
+        {adminDate && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small">Date: <ThemedText style={{ fontWeight: '600' }}>{adminDate}</ThemedText></ThemedText>
+          </View>
+        )}
+        
+        {/* Admin By (Staff) */}
+        {d.staffId && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small">Administered By: <ThemedText style={{ fontWeight: '600' }}>{staffName || d.staffId}</ThemedText></ThemedText>
+          </View>
+        )}
+        
+        {/* Direction */}
+        {d.direction && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small">Direction: <ThemedText style={{ fontWeight: '600' }}>{d.direction}</ThemedText></ThemedText>
+          </View>
+        )}
+        
+        {/* Notes */}
+        {d.notes && (
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="small" style={{ fontWeight: '600', marginBottom: Spacing.xs }}>Notes:</ThemedText>
+            <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: Spacing.md }}>{d.notes}</ThemedText>
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  const filteredVaccineItems = vaccineSearch.trim().length >= 2
+    ? vaccineItems.filter((inv) => inv.name.toLowerCase().includes(vaccineSearch.trim().toLowerCase()))
+    : [];
+
+  const filteredDewormingItems = dewormingSearch.trim().length >= 2
+    ? dewormingItems.filter((inv) => inv.name.toLowerCase().includes(dewormingSearch.trim().toLowerCase()))
+    : [];
 
   return (
     <View style={{ marginTop: Spacing.lg }}>
-      {/* ACTION BUTTONS */}
-      <View style={{ flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.lg }}>
-        <Button onPress={openAdd} style={{ flex: 1 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-            <Feather name="plus" size={14} color={theme.buttonText} style={{ marginRight: 6 }} />
-            <ThemedText type="body" style={{ color: theme.buttonText }}>Add Vaccination</ThemedText>
-          </View>
-        </Button>
-        <Button onPress={openAddDeworm} style={{ flex: 1 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-            <Feather name="plus" size={14} color={theme.buttonText} style={{ marginRight: 6 }} />
-            <ThemedText type="body" style={{ color: theme.buttonText }}>Add Deworming</ThemedText>
-          </View>
-        </Button>
-      </View>
-
-      {/* VACCINATION SECTION */}
-
-      {/* Combined history list: vaccinations + dewormings */}
-      {(() => {
-        const vacs = vaccinations.map((v) => {
-          const title = v.items && v.items.length > 1 ? `${v.items.length} vaccines` : (v.vaccineName || (v.items && v.items[0]?.vaccineName) || 'Vaccination');
-          const date = (v as any).administeredDate || (v as any).nextDueDate || (v as any).date || '';
-          return ({ type: 'vaccine' as const, id: v.id, title, date, raw: v });
-        });
-        const dews = dewormings.map((d) => {
-          const title = d.items && d.items.length > 1 ? `${d.items.length} dewormings` : (d.productName || (d.items && d.items[0]?.productName) || 'Deworming');
-          const date = d.date || d.administeredDate || '';
-          return ({ type: 'deworm' as const, id: d.id, title, date, raw: d });
-        });
-        const combined = [...vacs, ...dews].sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        if (combined.length === 0) {
-          return (
-            <View style={{ alignItems: 'center', paddingVertical: Spacing['5xl'] }}>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>No records</ThemedText>
-            </View>
-          );
-        }
-
-        return combined.map((item) => (
-          <View key={item.type + '-' + item.id} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <ThemedText type="body" style={{ fontWeight: '600' }}>{item.title}</ThemedText>
-              <ThemedText type="small" style={{ color: theme.textSecondary }}>{item.type === 'vaccine' ? 'VACCINATION' : 'DEWORMING'}</ThemedText>
-            </View>
-            <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>{item.date || '—'}</ThemedText>
-            <View style={{ flexDirection: 'row', marginTop: Spacing.md, alignItems: 'center' }}>
-              {item.type === 'vaccine' ? (
-                <>
-                  <Pressable onPress={() => {
-                    const v = (item.raw as Vaccination);
-                            setModalMode('view');
-                    setEditing(v);
-                            setVaccinationItemsState(normalizeItemsFromRecord(v));
-                            setSelectedVaccineIds([]);
-                            setSelectedVaccineQuantities({});
-                    // Populate modal with first item if grouped
-                    const first = v.items && v.items.length ? v.items[0] : undefined;
-                    setVaccineId((v as any).vaccineId || first?.vaccineId || '');
-                    setVaccineName((v as any).vaccineName || first?.vaccineName || '');
-                    setCategory(v.category);
-                    setAdminDate((v as any).administeredDate || '');
-                    setAdminBy((v as any).staffId || '');
-                    setBatch((v as any).batchNumber || '');
-                    setExpiryDate((v as any).expiryDate || (first && (first as any).expiryDate) || '');
-                    setInjectionSite((v as any).injectionSite || 'Left shoulder');
-                    setNotes((v as any).notes || '');
-                    setNextDueDate((v as any).nextDueDate || '');
-                    setBillable(!!(v as any).billable);
-                    setCost((v as any).cost || first?.cost || 0);
-                    setAdminFee((v as any).adminFee || 0);
-                    setShowModal(true);
-                  }} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="eye" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText></Pressable>
-                  <Pressable onPress={() => {
-                    const v = (item.raw as Vaccination);
-                    setModalMode('edit');
-                    setEditing(v);
-                    setVaccinationItemsState(normalizeItemsFromRecord(v));
-                    setSelectedVaccineIds([]);
-                    setSelectedVaccineQuantities({});
-                    const first = v.items && v.items.length ? v.items[0] : undefined;
-                    setVaccineId((v as any).vaccineId || first?.vaccineId || '');
-                    setVaccineName((v as any).vaccineName || first?.vaccineName || '');
-                    setCategory(v.category);
-                    setAdminDate((v as any).administeredDate || '');
-                    setAdminBy((v as any).staffId || '');
-                    setBatch((v as any).batchNumber || '');
-                    setExpiryDate((v as any).expiryDate || (first && (first as any).expiryDate) || '');
-                    setInjectionSite((v as any).injectionSite || 'Left shoulder');
-                    setNotes((v as any).notes || '');
-                    setNextDueDate((v as any).nextDueDate || '');
-                    setBillable(!!(v as any).billable);
-                    setCost((v as any).cost || first?.cost || 0);
-                    setAdminFee((v as any).adminFee || 0);
-                    setShowModal(true);
-                  }} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="edit-2" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText></Pressable>
-                  <Pressable onPress={() => handleDeleteVaccination((item.raw as Vaccination).id)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="trash-2" size={14} color={theme.danger} /><ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>Delete</ThemedText></Pressable>
-                  {(item.raw as Vaccination).status !== 'given' && <Pressable onPress={() => handleMarkGiven(item.raw)} style={{ flexDirection: 'row', alignItems: 'center' }}><Feather name="check" size={14} color={theme.success} /><ThemedText type="small" style={{ color: theme.success, marginLeft: 6 }}>Mark Given</ThemedText></Pressable>}
-                </>
-              ) : (
-                <>
-                  <Pressable onPress={() => {
-                    const d = item.raw;
-                    setDewormModalMode('view');
-                    setDewormEditing(d);
-                    setDewormingItemsState(normalizeDewormingItemsFromRecord(d));
-                    setSelectedDewormingIds([]);
-                    setSelectedDewormingQuantities({});
-                    setDewormDate(d.date || d.adminDate || '');
-                    setDewormAdminBy(d.staffId || '');
-                    setDewormNotesState(d.notes || '');
-                    setShowDewormModal(true);
-                  }} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="eye" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText></Pressable>
-                  <Pressable onPress={() => {
-                    const d = item.raw;
-                    setDewormModalMode('edit');
-                    setDewormEditing(d);
-                    setDewormingItemsState(normalizeDewormingItemsFromRecord(d));
-                    setSelectedDewormingIds([]);
-                    setSelectedDewormingQuantities({});
-                    setDewormDate(d.date || d.adminDate || '');
-                    setDewormAdminBy(d.staffId || '');
-                    setDewormNotesState(d.notes || '');
-                    setShowDewormModal(true);
-                  }} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="edit-2" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText></Pressable>
-                  <Pressable onPress={() => handleDeleteDeworming((item.raw).id)} style={{ flexDirection: 'row', alignItems: 'center' }}><Feather name="trash-2" size={14} color={theme.danger} /><ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>Delete</ThemedText></Pressable>
-                </>
+      {/* ============ VACCINATION SECTION ============ */}
+      
+      <View style={{ flexDirection: isWide ? 'row' : 'column', gap: Spacing.lg, alignItems: 'flex-start' }}>
+        {/* LEFT COLUMN - ALWAYS SHOW FORMS */}
+        <View style={{ width: isWide ? '50%' : '100%', minWidth: 280 }}>
+          {/* VACCINATION FORM */}
+          <View style={{ marginBottom: Spacing.xl, paddingBottom: Spacing.xl, borderBottomWidth: 1, borderBottomColor: theme.border }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md }}>
+              <ThemedText type="h3">Add/Edit Vaccination</ThemedText>
+              {editing && (
+                <Pressable onPress={() => clearVaccinationForm()}>
+                  <ThemedText type="small" style={{ color: theme.primary }}>Clear</ThemedText>
+                </Pressable>
               )}
             </View>
-          </View>
-        ));
-      })()}
 
-      <Modal visible={showModal} animationType="slide" transparent={true} onRequestClose={() => setShowModal(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={() => setShowModal(false)} />
-          <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight: '90%', paddingBottom: Spacing.lg }}>
-            <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
-              <ThemedText type="h3">{isAddMode ? 'Add Vaccination' : isViewMode ? 'View Vaccination' : 'Edit Vaccination'}</ThemedText>
-
-              {isAddMode && (
-                <>
-                  <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Vaccine (from inventory)</ThemedText>
-                  <Pressable
-                    onPress={() => setShowVaccineDropdown(true)}
-                    style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, marginTop: Spacing.sm }}
-                  >
-                    <ThemedText type="small" style={{ color: theme.text }}>
-                      {selectedVaccineIds.length ? `Selected: ${selectedVaccineIds.length}` : 'Select vaccines...'}
-                    </ThemedText>
-                  </Pressable>
-                  {selectedVaccineIds.length > 0 && (
-                    <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>
-                      {selectedVaccineIds.map(id => (vaccineItems.find(v => v.id === id)?.name || id)).join(', ')}
-                    </ThemedText>
-                  )}
-                </>
-              )}
+            <ScrollView style={{ maxHeight: 500 }}>
+              {/* VACCINE PRODUCT SELECTION */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Select Vaccines *{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={vaccineSearch}
+                onChangeText={setVaccineSearch}
+                placeholder="Search vaccines..."
+                placeholderTextColor={theme.textSecondary}
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginBottom: Spacing.md }}
+              />
+              
+              <ScrollView style={{ maxHeight: 200, marginBottom: Spacing.md, borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm }}>
+                {filteredVaccineItems.length > 0 ? (
+                  filteredVaccineItems.map((item) => (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => {
+                        const isSelected = selectedVaccineIds.includes(item.id);
+                        if (isSelected) {
+                          setSelectedVaccineIds(selectedVaccineIds.filter(id => id !== item.id));
+                          removeVaccinationItem(item.id);
+                        } else {
+                          setSelectedVaccineIds([...selectedVaccineIds, item.id]);
+                          addVaccinationItem(item);
+                        }
+                      }}
+                      style={{ paddingVertical: Spacing.md, paddingHorizontal: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.backgroundSecondary, backgroundColor: selectedVaccineIds.includes(item.id) ? theme.primaryLight : 'transparent' }}
+                    >
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <View style={{ flex: 1 }}>
+                          <ThemedText type="body" style={{ fontWeight: selectedVaccineIds.includes(item.id) ? 'bold' : 'normal' }}>{item.name}</ThemedText>
+                          <ThemedText type="small" style={{ color: theme.textSecondary }}>Stock: {item.stock || 0} | Price: ${(item.price || 0).toFixed(2)}</ThemedText>
+                        </View>
+                        <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 2, borderColor: selectedVaccineIds.includes(item.id) ? theme.primary : theme.border, backgroundColor: selectedVaccineIds.includes(item.id) ? theme.primary : 'transparent', justifyContent: 'center', alignItems: 'center' }}>
+                          {selectedVaccineIds.includes(item.id) && <ThemedText type="small" style={{ color: 'white', fontWeight: 'bold' }}>✓</ThemedText>}
+                        </View>
+                      </View>
+                    </Pressable>
+                  ))
+                ) : (
+                  <ThemedText type="small" style={{ color: theme.textSecondary, padding: Spacing.md }}>No vaccines found</ThemedText>
+                )}
+              </ScrollView>
 
               {vaccinationItemsState.length > 0 && (
-                <View style={{ marginTop: Spacing.md }}>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Vaccine details</ThemedText>
+                <View style={{ marginBottom: Spacing.md }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm }}>Vaccine details</ThemedText>
                   {vaccinationItemsState.map((item) => (
                     <View key={item.vaccineId} style={{ marginTop: Spacing.sm, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, padding: Spacing.md, backgroundColor: theme.backgroundSecondary }}>
                       <ThemedText type="body" style={{ fontWeight: '600' }}>{item.vaccineName}</ThemedText>
+                      
+                      <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Quantity</ThemedText>
                       <ThemedTextInput
                         value={String(item.quantity || 1)}
-                        editable={!isViewMode}
                         keyboardType="numeric"
-                        onChangeText={(t) => {
-                          const n = Math.max(1, Number(t) || 1);
-                          updateVaccinationItem(item.vaccineId, { quantity: n });
-                        }}
-                        placeholder="Quantity"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
+                        onChangeText={(t) => updateVaccinationItem(item.vaccineId, { quantity: Math.max(1, Number(t) || 1) })}
+                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.xs }}
                       />
-                      <ThemedTextInput
-                        value={item.description || ''}
-                        editable={!isViewMode}
-                        onChangeText={(t) => updateVaccinationItem(item.vaccineId, { description: t })}
-                        placeholder="Description"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
-                      />
+                      
+                      <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Dosage</ThemedText>
                       <ThemedTextInput
                         value={item.dosage || ''}
-                        editable={!isViewMode}
                         onChangeText={(t) => updateVaccinationItem(item.vaccineId, { dosage: t })}
-                        placeholder="Dosage"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
-                      />
-                      <ThemedTextInput
-                        value={item.process || ''}
-                        editable={!isViewMode}
-                        onChangeText={(t) => updateVaccinationItem(item.vaccineId, { process: t })}
-                        placeholder="Process"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
-                      />
-                      <ThemedTextInput
-                        value={item.passage || ''}
-                        editable={!isViewMode}
-                        onChangeText={(t) => updateVaccinationItem(item.vaccineId, { passage: t })}
-                        placeholder="Passage"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
+                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.xs }}
                       />
                     </View>
                   ))}
                 </View>
               )}
 
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Administered date *{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: Spacing.md }}>
+                <DateInput
+                  value={adminDate}
+                  onChangeText={setAdminDate}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor={theme.textSecondary}
+                  style={{ flexGrow: 1, minWidth: 220, borderWidth: 1, borderColor: adminDate ? theme.primary : theme.border, borderRadius: BorderRadius.md, padding: Spacing.md }}
+                />
+              </View>
 
-              {/* Administered date - HTML date input */}
-              <ThemedTextInput
-                value={adminDate}
-                onChangeText={setAdminDate}
-                editable={!isViewMode}
-                placeholder="Administered date"
-                placeholderTextColor={theme.textSecondary}
-                {...(Platform.OS === 'web' ? { type: 'date' as any } : {})}
-                style={{ borderWidth: 1, borderColor: adminDate ? theme.primary : theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }}
-              />
-
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Administered by</ThemedText>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
-                {staff.map((s) => (
-                  <Pressable key={s} onPress={isViewMode ? undefined : () => setAdminBy(s)} style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: BorderRadius.md, marginRight: Spacing.sm, backgroundColor: adminBy === s ? theme.primary : theme.backgroundSecondary, opacity: isViewMode ? 0.6 : 1 }}>
-                    <ThemedText type="small" style={{ color: adminBy === s ? theme.buttonText : theme.text }}>{s}</ThemedText>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Status{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <View style={{ flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.md }}>
+                {statusOptions.map((status) => (
+                  <Pressable
+                    key={status}
+                    onPress={() => setVaccinationStatus(status)}
+                    style={{
+                      paddingVertical: Spacing.xs,
+                      paddingHorizontal: Spacing.md,
+                      borderRadius: BorderRadius.md,
+                      borderWidth: 1,
+                      borderColor: vaccinationStatus === status ? theme.primary : theme.border,
+                      backgroundColor: vaccinationStatus === status ? theme.primary + '20' : theme.backgroundSecondary,
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: vaccinationStatus === status ? theme.primary : theme.textSecondary, fontWeight: '600', textTransform: 'capitalize' }}>
+                      {status}
+                    </ThemedText>
                   </Pressable>
                 ))}
-              </ScrollView>
-              {adminBy ? <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 4 }}>Selected: {adminBy}</ThemedText> : null}
-
-              <ThemedTextInput value={notes} onChangeText={setNotes} editable={!isViewMode} placeholder="Notes / reactions" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, height: 80 }} />
-
-
-              <View style={{ flexDirection: 'row', marginTop: Spacing.md, gap: Spacing.md }}>
-                {!isViewMode && <Button onPress={handleSave} style={{ flex: 1 }}>Save</Button>}
-                <Button onPress={() => setShowModal(false)}>Cancel</Button>
               </View>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
 
-      {/* Deworming modal */}
-      <Modal visible={showDewormModal} animationType="slide" transparent={true} onRequestClose={() => setShowDewormModal(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={() => setShowDewormModal(false)} />
-          <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight: '90%', paddingBottom: Spacing.lg }}>
-            <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
-              <ThemedText type="h3">{isDewormAddMode ? 'Add Deworming' : isDewormViewMode ? 'View Deworming' : 'Edit Deworming'}</ThemedText>
-
-              {isDewormAddMode && (
-                <>
-                  <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Deworming product (from inventory)</ThemedText>
-                  <Pressable
-                    onPress={() => setShowDewormingDropdown(true)}
-                    style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, marginTop: Spacing.sm }}
-                  >
-                    <ThemedText type="small" style={{ color: theme.text }}>
-                      {selectedDewormingIds.length ? `Selected: ${selectedDewormingIds.length}` : 'Select products...'}
-                    </ThemedText>
-                  </Pressable>
-                  {selectedDewormingIds.length > 0 && (
-                    <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>
-                      {selectedDewormingIds.map(id => (dewormingItems.find(d => d.id === id)?.name || id)).join(', ')}
-                    </ThemedText>
-                  )}
-                </>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Administered by{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={adminByQuery}
+                onChangeText={(text) => {
+                  setAdminByQuery(text);
+                  setAdminBy(text);
+                }}
+                placeholder="Search staff name"
+                placeholderTextColor={theme.textSecondary}
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.md }}
+              />
+              {adminByMatches.length > 0 && (
+                <View style={{ marginTop: -Spacing.md, marginBottom: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                  {adminByMatches.map((name) => (
+                    <Pressable
+                      key={name}
+                      onPress={() => {
+                        setAdminBy(name);
+                        setAdminByQuery(name);
+                      }}
+                      style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                    >
+                      <ThemedText type="small">{name}</ThemedText>
+                    </Pressable>
+                  ))}
+                </View>
               )}
 
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Direction (e.g., IM, SC, oral){' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={direction}
+                onChangeText={setDirection}
+                placeholder="e.g., IM, SC, oral"
+                placeholderTextColor={theme.textSecondary}
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginBottom: Spacing.md }}
+              />
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Notes{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={notes}
+                onChangeText={setNotes}
+                placeholder="Notes / reactions"
+                placeholderTextColor={theme.textSecondary}
+                multiline
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginBottom: Spacing.md, minHeight: 80 }}
+              />
+
+              <Button onPress={handleSaveVaccination} style={{ marginBottom: Spacing.md }}>
+                <ThemedText type="body" style={{ color: theme.buttonText }}>Save Vaccination</ThemedText>
+              </Button>
+            </ScrollView>
+          </View>
+
+          {/* DEWORMING FORM */}
+          <View>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md }}>
+              <ThemedText type="h3">Add/Edit Deworming</ThemedText>
+              {dewormEditing && (
+                <Pressable onPress={() => clearDewormingForm()}>
+                  <ThemedText type="small" style={{ color: theme.primary }}>Clear</ThemedText>
+                </Pressable>
+              )}
+            </View>
+
+            <ScrollView style={{ maxHeight: 500 }}>
+              {/* DEWORMING PRODUCT SELECTION */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Select Deworming Products *{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={dewormingSearch}
+                onChangeText={setDewormingSearch}
+                placeholder="Search deworming products..."
+                placeholderTextColor={theme.textSecondary}
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginBottom: Spacing.md }}
+              />
+              
+              <ScrollView style={{ maxHeight: 200, marginBottom: Spacing.md, borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm }}>
+                {filteredDewormingItems.length > 0 ? (
+                  filteredDewormingItems.map((item) => (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => {
+                        const isSelected = selectedDewormingIds.includes(item.id);
+                        if (isSelected) {
+                          setSelectedDewormingIds(selectedDewormingIds.filter(id => id !== item.id));
+                          removeDewormingItem(item.id);
+                        } else {
+                          setSelectedDewormingIds([...selectedDewormingIds, item.id]);
+                          addDewormingItem(item);
+                        }
+                      }}
+                      style={{ paddingVertical: Spacing.md, paddingHorizontal: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.backgroundSecondary, backgroundColor: selectedDewormingIds.includes(item.id) ? theme.primaryLight : 'transparent' }}
+                    >
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <View style={{ flex: 1 }}>
+                          <ThemedText type="body" style={{ fontWeight: selectedDewormingIds.includes(item.id) ? 'bold' : 'normal' }}>{item.name}</ThemedText>
+                          <ThemedText type="small" style={{ color: theme.textSecondary }}>Stock: {item.stock || 0} | Price: ${(item.price || 0).toFixed(2)}</ThemedText>
+                        </View>
+                        <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 2, borderColor: selectedDewormingIds.includes(item.id) ? theme.primary : theme.border, backgroundColor: selectedDewormingIds.includes(item.id) ? theme.primary : 'transparent', justifyContent: 'center', alignItems: 'center' }}>
+                          {selectedDewormingIds.includes(item.id) && <ThemedText type="small" style={{ color: 'white', fontWeight: 'bold' }}>✓</ThemedText>}
+                        </View>
+                      </View>
+                    </Pressable>
+                  ))
+                ) : (
+                  <ThemedText type="small" style={{ color: theme.textSecondary, padding: Spacing.md }}>No deworming products found</ThemedText>
+                )}
+              </ScrollView>
+
               {dewormingItemsState.length > 0 && (
-                <View style={{ marginTop: Spacing.md }}>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Deworming details</ThemedText>
+                <View style={{ marginBottom: Spacing.md }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm }}>Deworming details</ThemedText>
                   {dewormingItemsState.map((item) => (
                     <View key={item.productId} style={{ marginTop: Spacing.sm, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, padding: Spacing.md, backgroundColor: theme.backgroundSecondary }}>
                       <ThemedText type="body" style={{ fontWeight: '600' }}>{item.productName}</ThemedText>
+                      
+                      <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Quantity</ThemedText>
                       <ThemedTextInput
                         value={String(item.quantity || 1)}
-                        editable={!isDewormViewMode}
                         keyboardType="numeric"
-                        onChangeText={(t) => {
-                          const n = Math.max(1, Number(t) || 1);
-                          updateDewormingItem(item.productId, { quantity: n });
-                        }}
-                        placeholder="Quantity"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
+                        onChangeText={(t) => updateDewormingItem(item.productId, { quantity: Math.max(1, Number(t) || 1) })}
+                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.xs }}
                       />
-                      <ThemedTextInput
-                        value={item.description || ''}
-                        editable={!isDewormViewMode}
-                        onChangeText={(t) => updateDewormingItem(item.productId, { description: t })}
-                        placeholder="Description"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
-                      />
+                      
+                      <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Dosage</ThemedText>
                       <ThemedTextInput
                         value={item.dosage || ''}
-                        editable={!isDewormViewMode}
                         onChangeText={(t) => updateDewormingItem(item.productId, { dosage: t })}
-                        placeholder="Dosage"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
-                      />
-                      <ThemedTextInput
-                        value={item.process || ''}
-                        editable={!isDewormViewMode}
-                        onChangeText={(t) => updateDewormingItem(item.productId, { process: t })}
-                        placeholder="Process"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
-                      />
-                      <ThemedTextInput
-                        value={item.passage || ''}
-                        editable={!isDewormViewMode}
-                        onChangeText={(t) => updateDewormingItem(item.productId, { passage: t })}
-                        placeholder="Passage"
-                        placeholderTextColor={theme.textSecondary}
-                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.sm }}
+                        style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, marginTop: Spacing.xs }}
                       />
                     </View>
                   ))}
                 </View>
               )}
 
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Deworming date</ThemedText>
-              <ThemedTextInput value={dewormDate} editable={!isDewormViewMode} onChangeText={setDewormDate} {...(Platform.OS === 'web' ? { type: 'date' as any } : {})} style={{ borderWidth: 1, borderColor: dewormDate ? theme.primary : theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Deworming date *{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: Spacing.md }}>
+                <DateInput
+                  value={dewormDate}
+                  onChangeText={setDewormDate}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor={theme.textSecondary}
+                  style={{ flexGrow: 1, minWidth: 220, borderWidth: 1, borderColor: dewormDate ? theme.primary : theme.border, borderRadius: BorderRadius.md, padding: Spacing.md }}
+                />
+              </View>
 
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Administered by</ThemedText>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
-                {staff.map((s) => (
-                  <Pressable key={s} onPress={isDewormViewMode ? undefined : () => setDewormAdminBy(s)} style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: BorderRadius.md, marginRight: Spacing.sm, backgroundColor: dewormAdminBy === s ? theme.primary : theme.backgroundSecondary, opacity: isDewormViewMode ? 0.6 : 1 }}>
-                    <ThemedText type="small" style={{ color: dewormAdminBy === s ? theme.buttonText : theme.text }}>{s}</ThemedText>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Status{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <View style={{ flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.md }}>
+                {statusOptions.map((status) => (
+                  <Pressable
+                    key={status}
+                    onPress={() => setDewormingStatus(status)}
+                    style={{
+                      paddingVertical: Spacing.xs,
+                      paddingHorizontal: Spacing.md,
+                      borderRadius: BorderRadius.md,
+                      borderWidth: 1,
+                      borderColor: dewormingStatus === status ? theme.primary : theme.border,
+                      backgroundColor: dewormingStatus === status ? theme.primary + '20' : theme.backgroundSecondary,
+                    }}
+                  >
+                    <ThemedText type="small" style={{ color: dewormingStatus === status ? theme.primary : theme.textSecondary, fontWeight: '600', textTransform: 'capitalize' }}>
+                      {status}
+                    </ThemedText>
                   </Pressable>
                 ))}
-              </ScrollView>
-              {dewormAdminBy ? <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 4 }}>Selected: {dewormAdminBy}</ThemedText> : null}
-
-              <ThemedTextInput value={dewormNotesState} editable={!isDewormViewMode} onChangeText={setDewormNotesState} placeholder="Notes" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, height: 80 }} />
-
-              <View style={{ flexDirection: 'row', marginTop: Spacing.md, gap: Spacing.md }}>
-                {!isDewormViewMode && <Button onPress={handleSaveDeworm} style={{ flex: 1 }}>Save</Button>}
-                <Button onPress={() => setShowDewormModal(false)}>Cancel</Button>
               </View>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-      <Modal visible={showDeleteConfirm} animationType="fade" transparent={true} onRequestClose={() => setShowDeleteConfirm(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400 }}>
-            <View style={{ marginBottom: Spacing.lg }}>
-              <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.dangerLight, justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.md }}>
-                <Feather name="trash-2" size={24} color={theme.danger} />
-              </View>
-              <ThemedText type="h3" style={{ marginBottom: Spacing.sm }}>Delete Vaccination?</ThemedText>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>This action cannot be undone. This vaccination record will be permanently removed.</ThemedText>
-            </View>
-            <View style={{ flexDirection: 'row', gap: Spacing.md }}>
-              <Pressable onPress={() => setShowDeleteConfirm(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
-              </Pressable>
-              <Pressable onPress={performDeleteVaccination} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
 
-      <Modal visible={showDeleteDewormConfirm} animationType="fade" transparent={true} onRequestClose={() => setShowDeleteDewormConfirm(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400 }}>
-            <View style={{ marginBottom: Spacing.lg }}>
-              <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.dangerLight, justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.md }}>
-                <Feather name="trash-2" size={24} color={theme.danger} />
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Administered by{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
               </View>
-              <ThemedText type="h3" style={{ marginBottom: Spacing.sm }}>Delete Deworming?</ThemedText>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>This action cannot be undone. This deworming record will be permanently removed.</ThemedText>
-            </View>
-            <View style={{ flexDirection: 'row', gap: Spacing.md }}>
-              <Pressable onPress={() => setShowDeleteDewormConfirm(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
-              </Pressable>
-              <Pressable onPress={performDeleteDeworming} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Vaccine Selection Dropdown Modal */}
-      <Modal visible={showVaccineDropdown} animationType="fade" transparent={true} onRequestClose={() => setShowVaccineDropdown(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 480, maxHeight: '80%' }}>
-            <View style={{ marginBottom: Spacing.md }}>
-              <ThemedText type="h3">Select Vaccine</ThemedText>
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>Choose vaccine(s) from inventory</ThemedText>
-            </View>
-            <ScrollView style={{ maxHeight: 320, marginBottom: Spacing.lg }}>
-              {vaccineItems.map((inv) => {
-                const selected = selectedVaccineIds.includes(inv.id) || (editing && vaccineId === inv.id);
-                return (
-                  <View key={inv.id} style={{ marginBottom: Spacing.sm, borderRadius: BorderRadius.md, overflow: 'hidden' }}>
+              <ThemedTextInput
+                value={dewormAdminByQuery}
+                onChangeText={(text) => {
+                  setDewormAdminByQuery(text);
+                  setDewormAdminBy(text);
+                }}
+                placeholder="Search staff name"
+                placeholderTextColor={theme.textSecondary}
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.md }}
+              />
+              {dewormAdminByMatches.length > 0 && (
+                <View style={{ marginTop: -Spacing.md, marginBottom: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                  {dewormAdminByMatches.map((name) => (
                     <Pressable
+                      key={name}
                       onPress={() => {
-                        if (editing) {
-                          setVaccineId(inv.id);
-                          setVaccineName(inv.name);
-                          setCost(inv.price || 0);
-                          setExpiryDate(inv.expiryDate || '');
-                          setShowVaccineDropdown(false);
-                          return;
-                        }
-                        setSelectedVaccineIds((prev) => {
-                          if (prev.includes(inv.id)) {
-                            setSelectedVaccineQuantities(q => { const copy = { ...q }; delete copy[inv.id]; return copy; });
-                            setVaccinationItemsState(items => items.filter((item) => item.vaccineId !== inv.id));
-                            return prev.filter(x => x !== inv.id);
-                          }
-                          setSelectedVaccineQuantities(q => ({ ...q, [inv.id]: q[inv.id] || 1 }));
-                          setVaccinationItemsState(items => (
-                            items.some((item) => item.vaccineId === inv.id)
-                              ? items
-                              : [...items, {
-                                vaccineId: inv.id,
-                                vaccineName: inv.name,
-                                quantity: 1,
-                                cost: inv.price || 0,
-                                description: '',
-                                dosage: '',
-                                process: '',
-                                passage: '',
-                              }]
-                          ));
-                          return [...prev, inv.id];
-                        });
+                        setDewormAdminBy(name);
+                        setDewormAdminByQuery(name);
                       }}
-                      style={{ paddingVertical: Spacing.md, paddingHorizontal: Spacing.md, borderBottomWidth: 1, borderBottomColor: theme.border, backgroundColor: selected ? theme.primaryLight : theme.backgroundDefault, borderRadius: BorderRadius.md }}
+                      style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
                     >
-                      <ThemedText type="body" style={{ color: selected ? theme.primary : theme.text }}>{inv.name}</ThemedText>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>Stock: {inv.stock ?? inv.stockQty ?? 0} • ${Number(inv.price || 0).toFixed(2)}</ThemedText>
+                      <ThemedText type="small">{name}</ThemedText>
                     </Pressable>
-                    {!editing && selected && (
-                      <View style={{ padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                        <ThemedText type="small" style={{ color: theme.textSecondary }}>Quantity</ThemedText>
-                        <ThemedTextInput
-                          keyboardType="numeric"
-                          value={String(selectedVaccineQuantities[inv.id] || 1)}
-                          onChangeText={(t) => {
-                            const n = Math.max(1, Number(t) || 1);
-                            setSelectedVaccineQuantities(q => ({ ...q, [inv.id]: n }));
-                            updateVaccinationItem(inv.id, { quantity: n });
-                          }}
-                          style={{ width: 64, borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, backgroundColor: theme.backgroundDefault }}
-                        />
-                        <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 'auto' }}>Available: {inv.stock || 0}</ThemedText>
-                      </View>
-                    )}
-                  </View>
-                );
-              })}
-            </ScrollView>
-            <Pressable onPress={() => setShowVaccineDropdown(false)} style={{ paddingVertical: Spacing.md, paddingHorizontal: Spacing.lg, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-              <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Close</ThemedText>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
+                  ))}
+                </View>
+              )}
 
-      {/* Deworming Selection Dropdown Modal */}
-      <Modal visible={showDewormingDropdown} animationType="fade" transparent={true} onRequestClose={() => setShowDewormingDropdown(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 480, maxHeight: '80%' }}>
-            <View style={{ marginBottom: Spacing.md }}>
-              <ThemedText type="h3">Select Deworming Product</ThemedText>
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>Choose product(s) from inventory</ThemedText>
-            </View>
-            <ScrollView style={{ maxHeight: 320, marginBottom: Spacing.lg }}>
-              {dewormingItems.map((inv) => {
-                const selected = selectedDewormingIds.includes(inv.id);
-                return (
-                  <View key={inv.id} style={{ marginBottom: Spacing.sm, borderRadius: BorderRadius.md, overflow: 'hidden' }}>
-                    <Pressable
-                      onPress={() => {
-                        setSelectedDewormingIds((prev) => {
-                          if (prev.includes(inv.id)) {
-                            setSelectedDewormingQuantities(q => { const copy = { ...q }; delete copy[inv.id]; return copy; });
-                            setDewormingItemsState(items => items.filter((item) => item.productId !== inv.id));
-                            return prev.filter(x => x !== inv.id);
-                          }
-                          setSelectedDewormingQuantities(q => ({ ...q, [inv.id]: q[inv.id] || 1 }));
-                          setDewormingItemsState(items => (
-                            items.some((item) => item.productId === inv.id)
-                              ? items
-                              : [...items, {
-                                productId: inv.id,
-                                productName: inv.name,
-                                quantity: 1,
-                                cost: inv.price || 0,
-                                description: '',
-                                dosage: '',
-                                process: '',
-                                passage: '',
-                              }]
-                          ));
-                          return [...prev, inv.id];
-                        });
-                      }}
-                      style={{ paddingVertical: Spacing.md, paddingHorizontal: Spacing.md, borderBottomWidth: 1, borderBottomColor: theme.border, backgroundColor: selected ? theme.primaryLight : theme.backgroundDefault, borderRadius: BorderRadius.md }}
-                    >
-                      <ThemedText type="body" style={{ color: selected ? theme.primary : theme.text }}>{inv.name}</ThemedText>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.xs }}>Stock: {inv.stock ?? inv.stockQty ?? 0} • ${Number(inv.price || 0).toFixed(2)}</ThemedText>
-                    </Pressable>
-                    {selected && (
-                      <View style={{ padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                        <ThemedText type="small" style={{ color: theme.textSecondary }}>Quantity</ThemedText>
-                        <ThemedTextInput
-                          keyboardType="numeric"
-                          value={String(selectedDewormingQuantities[inv.id] || 1)}
-                          onChangeText={(t) => {
-                            const n = Math.max(1, Number(t) || 1);
-                            setSelectedDewormingQuantities(q => ({ ...q, [inv.id]: n }));
-                            updateDewormingItem(inv.id, { quantity: n });
-                          }}
-                          style={{ width: 64, borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.sm, backgroundColor: theme.backgroundDefault }}
-                        />
-                        <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 'auto' }}>Available: {inv.stock ?? inv.stockQty ?? 0}</ThemedText>
-                      </View>
-                    )}
-                  </View>
-                );
-              })}
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Direction (e.g., oral, topical){' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={dewormDirection}
+                onChangeText={setDewormDirection}
+                placeholder="e.g., oral, topical"
+                placeholderTextColor={theme.textSecondary}
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginBottom: Spacing.md }}
+              />
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Notes{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={dewormNotesState}
+                onChangeText={setDewormNotesState}
+                placeholder="Notes"
+                placeholderTextColor={theme.textSecondary}
+                multiline
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginBottom: Spacing.md, minHeight: 80 }}
+              />
+
+              <Button onPress={handleSaveDeworming} style={{ marginBottom: Spacing.md }}>
+                <ThemedText type="body" style={{ color: theme.buttonText }}>Save Deworming</ThemedText>
+              </Button>
             </ScrollView>
-            <Pressable onPress={() => setShowDewormingDropdown(false)} style={{ paddingVertical: Spacing.md, paddingHorizontal: Spacing.lg, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-              <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Close</ThemedText>
-            </Pressable>
           </View>
         </View>
-      </Modal>
+
+        {/* RIGHT COLUMN - HISTORY LIST (50% WIDTH) */}
+        <View style={{ width: isWide ? '50%' : '100%', minWidth: 280 }}>
+          <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>History</ThemedText>
+
+          <ScrollView>
+            {vaccinations.length === 0 && dewormings.length === 0 ? (
+              <View style={{ alignItems: 'center', paddingVertical: Spacing['4xl'] }}>
+                <Feather name="activity" size={40} color={theme.textSecondary} />
+                <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.md }}>
+                  No records yet
+                </ThemedText>
+              </View>
+            ) : (
+              <>
+                {vaccinations.map((v) => {
+                  const title = v.items && v.items.length > 1 ? `${v.items.length} vaccines` : (v.vaccineName || (v.items && v.items[0]?.vaccineName) || 'Vaccination');
+                  const date = (v as any).adminDate || (v as any).administeredDate || (v as any).nextDueDate || '';
+                  return (
+                    <View key={'vac-' + v.id} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
+                        <View style={{ flex: 1 }}>
+                          <ThemedText type="body" style={{ fontWeight: '600', marginBottom: Spacing.xs }}>{title}</ThemedText>
+                          <ThemedText type="small" style={{ color: theme.textSecondary }}>{date || '—'}</ThemedText>
+                        </View>
+                        <View style={{ paddingHorizontal: Spacing.sm, paddingVertical: 4, borderRadius: BorderRadius.sm, backgroundColor: v.status === 'given' ? theme.success + '20' : theme.primary + '20' }}>
+                          <ThemedText type="small" style={{ color: v.status === 'given' ? theme.success : theme.primary, fontWeight: '600', textTransform: 'capitalize' }}>{v.status || 'scheduled'}</ThemedText>
+                        </View>
+                      </View>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
+                        <ActionPill label="View" icon="eye" onPress={() => setExpandedVaccinationId(expandedVaccinationId === v.id ? null : v.id)} />
+                        <ActionPill label="Edit" icon="edit-2" onPress={() => {
+                          setEditing(v);
+                          setVaccinationItemsState(normalizeItemsFromRecord(v));
+                          setSelectedVaccineIds((v.items || []).map(it => it.vaccineId));
+                          setCategory(v.category);
+                          const existingAdminDate = (v as any).adminDate || (v as any).administeredDate || '';
+                          setAdminDate(existingAdminDate);
+                          setAdminBy((v as any).staffId || '');
+                          setBatch((v as any).batchNumber || '');
+                          setExpiryDate((v as any).expiryDate || '');
+                          setDirection((v as any).direction || '');
+                          setInjectionSite((v as any).injectionSite || 'Left shoulder');
+                          setNotes((v as any).notes || '');
+                          setNextDueDate((v as any).nextDueDate || '');
+                          setReminderEnabled((v as any).reminderEnabled !== undefined ? !!(v as any).reminderEnabled : true);
+                          setReminderInterval((v as any).reminderInterval || '1y');
+                          setCustomInterval((v as any).customInterval || '');
+                          setBillable(!!(v as any).billable);
+                          setCost((v as any).cost || 0);
+                          setAdminFee((v as any).adminFee || 0);
+                          setVaccinationStatus((v as any).status || (existingAdminDate ? 'given' : 'scheduled'));
+                        }} />
+                        <ActionPill label="Delete" icon="trash-2" tone="danger" onPress={() => handleDeleteVaccination(v.id)} />
+                        {v.status !== 'given' && (
+                          <ActionPill label="Mark Given" icon="check" tone="success" onPress={() => handleMarkGiven(v)} />
+                        )}
+                      </View>
+                      {expandedVaccinationId === v.id && renderVaccinationInlineDetails(v)}
+                    </View>
+                  );
+                })}
+
+                {dewormings.map((d) => {
+                  const title = d.items && d.items.length > 1 ? `${d.items.length} dewormings` : (d.productName || (d.items && d.items[0]?.productName) || 'Deworming');
+                  const date = d.adminDate || d.administeredDate || d.date || '';
+                  return (
+                    <View key={'dew-' + d.id} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
+                        <View style={{ flex: 1 }}>
+                          <ThemedText type="body" style={{ fontWeight: '600', marginBottom: Spacing.xs }}>{title}</ThemedText>
+                          <ThemedText type="small" style={{ color: theme.textSecondary }}>{date || '—'}</ThemedText>
+                        </View>
+                        <View style={{ paddingHorizontal: Spacing.sm, paddingVertical: 4, borderRadius: BorderRadius.sm, backgroundColor: d.status === 'given' ? theme.success + '20' : theme.primary + '20' }}>
+                          <ThemedText type="small" style={{ color: d.status === 'given' ? theme.success : theme.primary, fontWeight: '600', textTransform: 'capitalize' }}>{d.status || 'scheduled'}</ThemedText>
+                        </View>
+                      </View>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm }}>
+                        <ActionPill label="View" icon="eye" onPress={() => setExpandedDewormingId(expandedDewormingId === d.id ? null : d.id)} />
+                        <ActionPill label="Edit" icon="edit-2" onPress={() => {
+                          setDewormEditing(d);
+                          setDewormingItemsState(normalizeDewormingItemsFromRecord(d));
+                          setSelectedDewormingIds((d.items || []).map((it: any) => it.productId));
+                          const existingDewormDate = d.adminDate || d.administeredDate || d.date || '';
+                          setDewormDate(existingDewormDate);
+                          setDewormAdminBy(d.staffId || '');
+                          setDewormDirection(d.direction || '');
+                          setDewormNotesState(d.notes || '');
+                          setDewormingStatus(d.status || (existingDewormDate ? 'given' : 'scheduled'));
+                        }} />
+                        <ActionPill label="Delete" icon="trash-2" tone="danger" onPress={() => handleDeleteDeworming(d.id)} />
+                      </View>
+                      {expandedDewormingId === d.id && renderDewormingInlineDetails(d)}
+                    </View>
+                  );
+                })}
+              </>
+            )}
+          </ScrollView>
+        </View>
+      </View>
     </View>
   );
 }

@@ -1,12 +1,16 @@
 export interface Doctor {
   id: string;
+  username?: string;
   name: string;
   email: string;
+  phone?: string;
+  phoneNumber?: string;
   specialization: string;
   clinicName: string;
   workingHours: string;
   contactInfo: string;
   photoUrl?: string;
+  avatarUrl?: string;
   clinicId?: string;
 }
 
@@ -55,6 +59,47 @@ export interface Pet {
   clinic?: string;
   assignedVet?: { id?: string; name?: string };
   status?: 'active' | 'inactive' | 'archived' | 'deceased';
+  isWalkIn?: boolean; // Walk-in customer flag
+}
+
+export interface InsurancePolicy {
+  id: string;
+  petId: string;
+  providerName: string;
+  policyNumber: string;
+  coverageType?: string;
+  startDate?: string;
+  endDate?: string;
+  claimContactEmail?: string;
+  policyDocumentUrl?: string;
+  attachments?: InsuranceAttachment[];
+  notes?: string;
+  deductibleAmount?: number;
+  annualLimit?: number;
+  coPayPercentage?: number;
+  activeStatus?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface InsuranceAttachment {
+  id: string;
+  type: 'image' | 'document';
+  uri: string;
+  name: string;
+}
+
+export interface InsuranceClaim {
+  id: string;
+  petId: string;
+  visitId?: string;
+  insuranceId?: string;
+  billId?: string;
+  claimDate?: string;
+  claimAmount?: number;
+  claimStatus?: 'Draft' | 'Submitted' | 'Approved' | 'Rejected' | 'Paid' | string;
+  claimDocumentUrl?: string;
+  createdAt?: string;
 }
 
 export interface Appointment {
@@ -81,6 +126,7 @@ export interface BillLineItem {
   notes?: string;
   discountPercent?: number; // per-item discount percentage (0-100)
   discountAmount?: number; // per-item fixed discount amount
+  inventoryItemId?: string; // optional link to inventory for stock tracking
 }
 
 export interface PaymentEntry {
@@ -95,24 +141,35 @@ export interface PaymentEntry {
 export interface Bill {
   id: string;
   petId: string;
+  patientName?: string;
+  ownerName?: string;
   ref?: string;
   date: string; // invoice/billing date
+  time?: string; // invoice/billing time (HH:MM format)
   status: 'draft' | 'issued' | 'paid' | 'partially_paid' | 'cancelled' | string;
   type?: 'invoice' | 'estimate' | string;
-  responsible?: string; // staff
+  staffId?: string; // staff ID (UUID)
+  responsible?: string; // staff name (legacy, kept for backwards compatibility)
   items: BillLineItem[];
   subtotal?: number;
+  discount?: number; // fixed discount (legacy)
   discountAmount?: number; // fixed discount
   discountPercent?: number; // percent discount (0-100)
+  tax?: number; // tax amount (legacy)
   taxPercent?: number; // percent
   total?: number;
   payments?: PaymentEntry[];
   
   // Payment tracking fields
-  paymentStatus?: 'paid' | 'partially_paid' | 'due'; // payment status
+  paymentStatus?: 'issued' | 'paid' | 'partially_paid' | 'due'; // payment status
   paidAmount?: number; // total amount paid
   balanceAmount?: number; // remaining balance (total - paidAmount)
-  paymentMode?: 'Cash' | 'Easypaisa' | 'JazzCash' | 'Bank Transfer' | 'Card' | 'Other' | string;
+  paymentMode?: 'Cash' | 'PayPal' | 'Bank Transfer' | 'Card' | 'Other' | string;
+  isInsuranceClaim?: boolean;
+  insurancePolicyId?: string;
+  insuranceProviderName?: string;
+  insuranceCoveragePercent?: number;
+  insuranceClaimAmount?: number;
   
   notes?: string;
 }
@@ -150,6 +207,7 @@ export interface Prescription {
   duration: string;
   instructions: string;
   date: string;
+  time?: string; // HH:MM format
   attachments?: PrescriptionAttachment[];
   prescribedBy?: string;
   linkedDiagnosisId?: string;
@@ -162,12 +220,16 @@ export interface Medication {
   form?: 'tablet' | 'syrup' | 'injection' | 'topical' | 'other';
   strength?: string;
   dosage?: string; // e.g. '1 tablet'
+  qty?: string; // e.g. 'quantity prescribed'
   frequency?: string; // e.g. 'twice daily'
   durationDays?: number;
   route?: string; // oral, IM, SC, topical
   instructions?: string;
+  clinicalNotes?: string;
   // Optional link to an `InventoryItem` (id) for stock tracking
   inventoryId?: string;
+  // Optional captured inventory price at prescription time
+  price?: number;
 }
 
 // Backwards-compatible: Prescription.medications is optional; older records may have simple medicine field
@@ -181,15 +243,19 @@ export interface InventoryItem {
   category: string;
   species?: string[];
   manufacturer?: string;
+  barcode?: string;
   price?: number;
   stock?: number;
+  stockQty?: number;
+  minStock?: number;
   expiryDate?: string;
-  type?: 'medicine' | 'procedure' | 'vaccine' | 'deworming' | 'supply' | 'other';
+  type?: 'medicine' | 'procedure' | 'vaccine' | 'deworming' | 'store' | 'supply' | 'other';
 }
 
 export interface Vaccination {
   id: string;
   petId: string;
+  name?: string;
   // Backwards-compatible single-item fields
   vaccineId?: string;
   vaccineName?: string;
@@ -211,10 +277,13 @@ export interface Vaccination {
   expiryDate?: string;
   administeredDate?: string;
   staffId?: string;
+  direction?: string; // e.g., 'IM', 'SC', 'PO'
   injectionSite?: string;
   notes?: string;
   nextDueDate?: string;
   reminderEnabled?: boolean;
+  reminderInterval?: '1y' | '3y' | 'custom' | string;
+  customInterval?: string;
   billable?: boolean;
   cost?: number;
   adminFee?: number;
@@ -242,9 +311,11 @@ export interface DewormingRecord {
   productName?: string;
   date?: string;
   staffId?: string;
+  direction?: string; // e.g., 'oral', 'topical'
   notes?: string;
   quantity?: number;
   billRef?: string;
+  nextDueDate?: string;
   status?: 'given' | 'scheduled' | 'overdue';
 }
 
@@ -256,10 +327,25 @@ export interface Reminder {
   dueDate: string;
   completed: boolean;
   notificationsEnabled: boolean;
+  tomorrow?: boolean;
   responsibleStaff?: string;
   time?: string;
   details?: string;
   tasks?: string[];
+}
+
+export interface Broadcast {
+  id: string;
+  clinicId: string;
+  title: string;
+  description?: string;
+  imageUrl?: string;
+  type: 'offer' | 'announcement' | 'news' | 'emergency' | 'other';
+  startDate: string;
+  endDate?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ChatMessage {
@@ -330,6 +416,7 @@ export interface Diagnosis {
   // Objective findings from exam
   objective?: {
     examNotes?: string;
+    vitalsSummary?: string;
     vitals?: string;
     observableSigns?: string;
   };
@@ -342,6 +429,7 @@ export interface Procedure {
   id: string;
   petId: string;
   date: string; // ISO date
+  time?: string; // HH:MM format
   performedBy?: string; // staff id or name
   category?: string;
   name: string;
@@ -350,6 +438,7 @@ export interface Procedure {
   outcome?: string;
   followUpNotes?: string;
   clinicalNotes?: string;
+  procedureItems?: { id: string; name: string; inventoryId?: string; category?: string; price?: number }[];
   // Inventory items used during the procedure (inventory item ids)
   usedInventoryIds?: string[];
 }

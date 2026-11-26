@@ -1,9 +1,24 @@
 import { print3Template } from './embeddedTemplates';
+import { format24To12 } from './timeFormat';
 
 function formatDate(dateStr?: string): string {
   if (!dateStr) return 'N/A';
   try {
     return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  } catch {
+    return dateStr as any;
+  }
+}
+
+function formatDateTime(dateStr?: string, timeStr?: string): string {
+  if (!dateStr) return 'N/A';
+  try {
+    const formattedDate = new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+    if (timeStr) {
+      const formattedTime = format24To12(timeStr);
+      return `${formattedDate} • ${formattedTime}`;
+    }
+    return formattedDate;
   } catch {
     return dateStr as any;
   }
@@ -58,7 +73,34 @@ export function buildBillReportHtml(data: ReportDataBill, billType: 'invoice' | 
   const petNeutered = p.petNeutered || p.neutered || false;
   const microchipId = p.microchipId || p.chip || p.microchip || 'N/A';
   const allergies = p.allergies || p.allergyList || [];
-  const insurance = p.insurance || p.insuranceProvider || 'None';
+  
+  // Get insurance info from bill if available (for insurance claims), otherwise from patient
+  const bill = data.bill || {};
+  const insuranceFromPet = typeof p.insurance === 'object' && p.insurance !== null ? p.insurance : {};
+  const insuranceProvider =
+    bill.insuranceProviderName ||
+    bill.insuranceProvider ||
+    insuranceFromPet.provider ||
+    insuranceFromPet.providerName ||
+    p.insuranceProviderName ||
+    p.insuranceProvider ||
+    '';
+  const insurancePolicyNumber =
+    bill.insurancePolicyNumber ||
+    insuranceFromPet.policyNumber ||
+    p.insurancePolicyNumber ||
+    '';
+  const insuranceClaimEnabled = Boolean(bill.isInsuranceClaim) || Boolean(insuranceProvider);
+  
+  const patientDisplayName = petName && petName !== 'N/A'
+    ? petName
+    : (p.patientName || p.customerName || 'N/A');
+
+  const insuranceDisplay = insuranceClaimEnabled
+    ? insurancePolicyNumber
+      ? `${insuranceProvider} (Policy: ${insurancePolicyNumber})`
+      : insuranceProvider
+    : 'None';
 
   const profileGrid = `
     <div><span>Owner:</span> ${ownerName}</div>
@@ -75,16 +117,18 @@ export function buildBillReportHtml(data: ReportDataBill, billType: 'invoice' | 
 
     <div><span>Microchip:</span> ${microchipId}</div>
     <div><span>Allergies:</span> ${allergies?.length ? allergies.join(', ') : 'None'}</div>
-    <div><span>Insurance:</span> ${insurance}</div>
+    <div><span>Insurance:</span> ${insuranceDisplay}</div>
   `;
   html = safeReplace(html, /<!-- PROFILE_CONTENT -->/i, profileGrid);
 
   // Use invoice/estimate reference for header
-  html = safeReplace(html, /<div><strong>Ref:<\/strong>[^<]*<\/div>/i, `<div><strong>Ref:</strong> ${data.bill?.ref || 'N/A'}</div>`);
-  const reportDate = data.bill?.date ? formatDate(data.bill.date) : formatDate(new Date().toISOString());
-  html = safeReplace(html, /<div><strong>Date:<\/strong>[^<]*<\/div>/i, `<div><strong>Date:</strong> ${reportDate}</div>`);
-
-  const bill = data.bill;
+  html = safeReplace(html, /<div><strong>Ref:<\/strong>[^<]*<\/div>/i, `<div><strong>Ref:</strong> ${bill?.ref || 'N/A'}</div>`);
+  const reportDateTime = bill?.date ? formatDateTime(bill.date, bill.time) : formatDateTime(new Date().toISOString());
+  html = safeReplace(
+    html,
+    /<div><strong>Date:<\/strong>[^<]*<\/div>/i,
+    `<div><strong>Date:</strong> ${reportDateTime}</div><div><strong>Patient:</strong> ${patientDisplayName}</div>`,
+  );
   if (bill) {
     console.log('🔍 Bill data:', { paymentStatus: bill.paymentStatus, paidAmount: bill.paidAmount, balanceAmount: bill.balanceAmount, total: bill.total });
     const sectionTitle = billType === 'estimate' ? 'Estimate' : 'Invoice';
@@ -106,6 +150,7 @@ export function buildBillReportHtml(data: ReportDataBill, billType: 'invoice' | 
       ${bill.ref ? `<p><strong>Reference:</strong> ${bill.ref}</p>` : ''}
       ${bill.status ? `<p><strong>Status:</strong> ${bill.status}</p>` : ''}
       ${bill.type ? `<p><strong>Type:</strong> ${bill.type}</p>` : ''}
+      ${insuranceClaimEnabled ? `<p style="background-color: #f0fdf4; border-left: 4px solid #22c55e; padding: 8px; margin: 8px 0;"><strong>Insurance Claim:</strong> ${insuranceDisplay}</p>` : ''}
       <p style="margin-top: 16px;"><strong>Line Items:</strong></p>
       <table style="width: 100%; border-collapse: collapse; margin: 8px 0;">
         <tr style="border-bottom: 1px solid #e5e7eb;">
@@ -118,18 +163,18 @@ export function buildBillReportHtml(data: ReportDataBill, billType: 'invoice' | 
         <tr style="border-bottom: 1px solid #f1f5f9;">
           <td style="padding: 8px;">${item.description || ''}</td>
           <td style="text-align: right; padding: 8px;">${item._qty}</td>
-          <td style="text-align: right; padding: 8px;">Rs ${Number(item._unit || 0).toFixed(2)}</td>
-          <td style="text-align: right; padding: 8px;">Rs ${Number(item._lineTotal || 0).toFixed(2)}</td>
+          <td style="text-align: right; padding: 8px;">£ ${Number(item._unit || 0).toFixed(2)}</td>
+          <td style="text-align: right; padding: 8px;">£ ${Number(item._lineTotal || 0).toFixed(2)}</td>
         </tr>
         `).join('')}
       </table>
       <div style="margin-top: 16px; border-top: 2px solid #e5e7eb; padding-top: 12px;">
-        <p><strong>Subtotal:</strong> Rs ${Number(subtotalComputed).toFixed(2)}</p>
-        ${bill.discountPercent ? `<p><strong>Discount (${bill.discountPercent}%):</strong> -Rs ${Number(discountAmountComputed).toFixed(2)}</p>` : (bill.discountAmount ? `<p><strong>Discount:</strong> -Rs ${Number(discountAmountComputed).toFixed(2)}</p>` : '')}
-        ${bill.taxPercent ? `<p><strong>Tax (${bill.taxPercent}%):</strong> Rs ${Number(taxAmountComputed).toFixed(2)}</p>` : (bill.tax ? `<p><strong>Tax:</strong> Rs ${Number(taxAmountComputed).toFixed(2)}</p>` : '')}
-        <p style="font-size: 16px; font-weight: 700; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e5e7eb;"><strong>TOTAL AMOUNT:</strong> Rs ${Number(totalComputed).toFixed(2)}</p>
-        ${(bill.paymentStatus === 'partially_paid' || bill.status === 'partially_paid') ? `<p style="margin-top: 8px;"><strong>Paid Amount:</strong> Rs ${Number(bill.paidAmount || 0).toFixed(2)}</p>` : ''}
-        ${(bill.paymentStatus === 'partially_paid' || bill.status === 'partially_paid') ? `<p style="margin-top: 8px; font-weight: 700; color: #dc2626;"><strong>Balance Amount:</strong> Rs ${Number(bill.balanceAmount ?? Math.max(0, totalComputed - (bill.paidAmount || 0))).toFixed(2)}</p>` : ''}
+        <p><strong>Subtotal:</strong> £ ${Number(subtotalComputed).toFixed(2)}</p>
+        ${bill.discountPercent ? `<p><strong>Discount (${bill.discountPercent}%):</strong> -£ ${Number(discountAmountComputed).toFixed(2)}</p>` : (bill.discountAmount ? `<p><strong>Discount:</strong> -£ ${Number(discountAmountComputed).toFixed(2)}</p>` : '')}
+        ${bill.taxPercent ? `<p><strong>Tax (${bill.taxPercent}%):</strong> £ ${Number(taxAmountComputed).toFixed(2)}</p>` : (bill.tax ? `<p><strong>Tax:</strong> £ ${Number(taxAmountComputed).toFixed(2)}</p>` : '')}
+        <p style="font-size: 16px; font-weight: 700; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e5e7eb;"><strong>TOTAL AMOUNT:</strong> £ ${Number(totalComputed).toFixed(2)}</p>
+        ${(bill.paymentStatus === 'partially_paid' || bill.status === 'partially_paid') ? `<p style="margin-top: 8px;"><strong>Paid Amount:</strong> £ ${Number(bill.paidAmount || 0).toFixed(2)}</p>` : ''}
+        ${(bill.paymentStatus === 'partially_paid' || bill.status === 'partially_paid') ? `<p style="margin-top: 8px; font-weight: 700; color: #dc2626;"><strong>Balance Amount:</strong> £ ${Number(bill.balanceAmount ?? Math.max(0, totalComputed - (bill.paidAmount || 0))).toFixed(2)}</p>` : ''}
       </div>
 
       ${bill.notes ? `<p style="margin-top: 12px; color: #555;"><strong>Notes:</strong> ${bill.notes}</p>` : ''}

@@ -254,7 +254,7 @@ export function NetworkTestModal({ visible, onClose }: { visible: boolean; onClo
           </Pressable>
 
           <Pressable
-            style={[styles.button, { backgroundColor: theme.backgroundDefault, borderColor: theme.border, borderWidth: 1 }]}
+            style={[styles.button, { backgroundColor: theme.backgroundSecondary, borderColor: theme.border, borderWidth: 1 }]}
             onPress={onClose}
             disabled={isRunning}
           >
@@ -310,7 +310,7 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.xs,
   },
   resultEndpoint: {
-    color: '#999',
+    color: '#64748B',
   },
   resultRight: {
     marginLeft: Spacing.md,

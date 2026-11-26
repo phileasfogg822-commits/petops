@@ -1,0 +1,11 @@
+name,barcode,price,stock,expiry,manufacturer,category
+Amoxicillin 500mg,AM500001,2.50,100,2026-12-31,PharmaCorp,Antibiotics
+Ciprofloxacin 750mg,CIP750001,3.75,75,2026-11-30,MediLabs,Antibiotics
+Ibuprofen 400mg,IBU400001,1.25,200,2026-10-31,HealthPlus,Analgesics
+Paracetamol 500mg,PARA500001,1.00,150,2026-09-30,PharmaCorp,Analgesics
+Metronidazole 400mg,METRO400001,2.00,80,2026-08-31,MediLabs,Antiprotozoals
+Antacid Tabs,ANTACID001,0.75,120,2026-07-31,HealthPlus,Digestives
+Allergy Relief,ALLERGY001,3.50,60,2026-11-15,PharmaCorp,Antihistamines
+Cough Syrup,COUGH001,4.00,40,2026-10-20,MediLabs,Respiratory
+Vitamin B Complex,VITB001,5.00,90,2026-12-31,HealthPlus,Vitamins
+Zinc Supplement,ZINC001,3.25,70,2026-11-30,PharmaCorp,Supplements

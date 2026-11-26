@@ -22,7 +22,7 @@ export default function DashboardStackNavigator() {
         name="Dashboard"
         component={DashboardScreen}
         options={{
-          headerTitle: () => <HeaderTitle title="PetClinic AI" />,
+          headerTitle: () => <HeaderTitle title="ThePetOps" />,
         }}
       />
       <Stack.Screen

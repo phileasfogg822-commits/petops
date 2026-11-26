@@ -1,5 +1,5 @@
 import React from "react";
-import { View, StyleSheet } from "react-native";
+import { View, StyleSheet, useWindowDimensions } from "react-native";
 import { ThemedText } from "@/components/ThemedText";
 
 const KpiCard = ({ label, value, subValue }: { label: string; value: string; subValue?: string }) => (
@@ -19,6 +19,8 @@ const KpiCard = ({ label, value, subValue }: { label: string; value: string; sub
 );
 
 const KpiSection = ({ data }: { data?: any }) => {
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 1024;
   const summaryData = data || {
     patients: 0,
     appointments: 0,
@@ -27,14 +29,16 @@ const KpiSection = ({ data }: { data?: any }) => {
     completionRate: 0,
   };
 
+  const containerStyle = isDesktop ? styles.containerDesktop : styles.containerMobile;
+
   return (
-    <View style={styles.container}>
+    <View style={containerStyle}>
       <KpiCard label="Patients" value={summaryData.patients.toString()} />
       <KpiCard label="Appointments" value={summaryData.appointments.toString()} />
       <KpiCard
         label="Revenue"
-        value={`PKR ${summaryData.revenue.toLocaleString()}`}
-        subValue={`Receivable: PKR ${summaryData.receivable.toLocaleString()}`}
+        value={`£ ${summaryData.revenue.toLocaleString()}`}
+        subValue={`Receivable: £ ${summaryData.receivable.toLocaleString()}`}
       />
       <KpiCard label="Completion" value={`${summaryData.completionRate}%`} />
     </View>
@@ -44,19 +48,25 @@ const KpiSection = ({ data }: { data?: any }) => {
 export default KpiSection;
 
 const styles = StyleSheet.create({
-  container: {
+  containerDesktop: {
+    flexDirection: "row",
+    flexWrap: "nowrap",
+    gap: 12,
+    marginBottom: 20,
+  },
+  containerMobile: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 12,
     marginBottom: 20,
   },
   card: {
-  width: "48%",
-  padding: 14,
-  borderRadius: 12,
-  backgroundColor: "#FFFFFF", // explicit
-  borderWidth: 1,
-  borderColor: "#E5E7EB", // subtle separation
-},
-
+    flex: 1,
+    minWidth: "22%",
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
+  },
 });

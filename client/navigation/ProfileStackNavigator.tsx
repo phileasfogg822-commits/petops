@@ -2,11 +2,12 @@ import React from "react";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 
 import ProfileScreen from "@/screens/ProfileScreen";
+import SettingsScreen from "@/screens/SettingsScreen";
 import { useScreenOptions } from "@/hooks/useScreenOptions";
 
 export type ProfileStackParamList = {
-  Profile: undefined;
-  Staff: undefined;
+  Settings: undefined;
+  ProfileDetails: undefined;
 };
 
 const Stack = createNativeStackNavigator<ProfileStackParamList>();
@@ -15,18 +16,20 @@ export default function ProfileStackNavigator() {
   const screenOptions = useScreenOptions();
 
   return (
-    <Stack.Navigator screenOptions={screenOptions}>
+    <Stack.Navigator initialRouteName="Settings" screenOptions={screenOptions}>
       <Stack.Screen
-        name="Profile"
+        name="Settings"
+        component={SettingsScreen}
+        options={{
+          headerShown: false,
+        }}
+      />
+      <Stack.Screen
+        name="ProfileDetails"
         component={ProfileScreen}
         options={{
           headerTitle: "Profile",
         }}
-      />
-      <Stack.Screen
-        name="Staff"
-        component={require('@/screens/StaffScreen').default}
-        options={{ headerTitle: 'Staff' }}
       />
     </Stack.Navigator>
   );

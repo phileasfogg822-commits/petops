@@ -2,10 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   View,
   Pressable,
-  Modal,
   ScrollView,
   Alert,
-  Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { ThemedText } from '@/components/ThemedText';
 import { useTheme } from '@/hooks/useTheme';
@@ -13,6 +12,10 @@ import { Spacing, BorderRadius } from '@/constants/theme';
 import { Feather } from '@expo/vector-icons';
 import { Button } from '@/components/Button';
 import { ThemedTextInput } from '@/components/ThemedTextInput';
+import { TimeInput12Hour } from '@/components/TimeInput12Hour';
+import { useToast } from '@/components/Toast';
+import { DateInput } from '@/components/DateInput';
+import { format24To12 } from '@/lib/timeFormat';
 import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { formatPrescriptionForPrint, generateProfessionalPrint } from '@/lib/printUtils';
@@ -24,10 +27,12 @@ type Props = {
 
 export default function PetRxTab({ petId }: Props) {
   const { theme } = useTheme();
+  const { showToast } = useToast();
+  const { width } = useWindowDimensions();
+  const isWide = width >= 900;
 
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
-  const [viewRx, setViewRx] = useState<Prescription | null>(null);
-  const [showEditModal, setShowEditModal] = useState(false);
+  const [selectedRx, setSelectedRx] = useState<Prescription | null>(null);
   const [editingRx, setEditingRx] = useState<Prescription | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -41,20 +46,31 @@ export default function PetRxTab({ petId }: Props) {
 
   // form
   const [prescriptionDate, setPrescriptionDate] = useState<string>('');
+  const [prescriptionTime, setPrescriptionTime] = useState<string>('');
   const [prescribedBy, setPrescribedBy] = useState<string>('');
+  const [prescribedByQuery, setPrescribedByQuery] = useState<string>('');
   const [linkedDiagnosisId, setLinkedDiagnosisId] = useState<string | undefined>(undefined);
   const [medications, setMedications] = useState<Medication[]>([]);
   const [clinicalNotes, setClinicalNotes] = useState<string>('');
+  const [medicineSearch, setMedicineSearch] = useState<Record<string, string>>({}); // Search state per medicine
+  const [showMedicineDropdown, setShowMedicineDropdown] = useState<string | null>(null); // Which medicine's dropdown is open
+  const [dropdownMedicines, setDropdownMedicines] = useState<InventoryItem[]>([]); // Filtered list for modal
 
   const makeId = (prefix = '') => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
   const resetForm = () => {
     setPrescriptionDate(new Date().toISOString().split('T')[0]);
+    const now = new Date();
+    const pad = (value: number) => String(value).padStart(2, '0');
+    setPrescriptionTime(`${pad(now.getHours())}:${pad(now.getMinutes())}`);
     setPrescribedBy('');
+    setPrescribedByQuery('');
     setLinkedDiagnosisId(undefined);
     setMedications([]);
     setClinicalNotes('');
     setEditingRx(null);
+    setMedicineSearch({});
+    setShowMedicineDropdown(null);
   };
 
   const load = async () => {
@@ -75,24 +91,25 @@ export default function PetRxTab({ petId }: Props) {
     load();
   }, [petId]);
 
-  const openNew = () => {
-    resetForm();
-    setShowEditModal(true);
-  };
-
-  const openEdit = (rx: Prescription) => {
-    setEditingRx(rx);
-    setPrescriptionDate(rx.date || new Date().toISOString().split('T')[0]);
-    setPrescribedBy(rx.prescribedBy || '');
-    setLinkedDiagnosisId(rx.linkedDiagnosisId);
-    setMedications((rx.medications && rx.medications.length ? rx.medications : []).map((m) => ({ ...m, id: m.id || makeId('m_') })));
-    setClinicalNotes(rx.instructions || '');
-    setShowEditModal(true);
-  };
+  useEffect(() => {
+    if (editingRx) return;
+    const now = new Date();
+    const pad = (value: number) => String(value).padStart(2, '0');
+    if (!prescriptionDate) {
+      setPrescriptionDate(now.toISOString().slice(0, 10));
+    }
+    if (!prescriptionTime) {
+      setPrescriptionTime(`${pad(now.getHours())}:${pad(now.getMinutes())}`);
+    }
+  }, [editingRx, prescriptionDate, prescriptionTime]);
 
   const savePrescription = async () => {
     if (!prescriptionDate) {
-      Alert.alert('Validation', 'Please set a date for the prescription.');
+      showToast('Missing required fields', 'warning');
+      return;
+    }
+    if (!medications.length || medications.some((m) => !m.name?.trim())) {
+      showToast('Missing required fields', 'warning');
       return;
     }
 
@@ -100,6 +117,7 @@ export default function PetRxTab({ petId }: Props) {
       id: editingRx?.id || makeId('rx_'),
       petId,
       date: prescriptionDate,
+      time: prescriptionTime || undefined,
       prescribedBy: prescribedBy || undefined,
       linkedDiagnosisId: linkedDiagnosisId || undefined,
       medications: medications.length ? medications : undefined,
@@ -107,29 +125,32 @@ export default function PetRxTab({ petId }: Props) {
       status: editingRx?.status || 'active',
     } as any;
 
-    if (editingRx) {
-      await storage.updatePrescription(editingRx.id, payload);
-      try { await sync.enqueueUpdate('prescriptions', editingRx.id, payload); } catch (e) { console.warn('enqueue prescription update failed', e); }
-      setPrescriptions((p) => p.map((x) => (x.id === editingRx.id ? payload : x)));
-    } else {
-      await storage.addPrescription(payload as any);
-      try { await sync.enqueueCreate('prescriptions', payload); } catch (e) { console.warn('enqueue prescription failed', e); }
-      setPrescriptions((p) => [payload, ...p]);
-    }
-
-    // If medications are linked to inventory, decrement stock (1 per medication)
     try {
-      for (const m of payload.medications || []) {
-        if ((m as any).inventoryId) {
-          await storage.decrementInventoryStock((m as any).inventoryId, 1);
-        }
+      if (editingRx) {
+        await storage.updatePrescription(editingRx.id, payload);
+        try { await sync.enqueueUpdate('prescriptions', editingRx.id, payload); } catch (e) { console.warn('enqueue prescription update failed', e); }
+        setPrescriptions((p) => p.map((x) => (x.id === editingRx.id ? payload : x)));
+      } else {
+        await storage.addPrescription(payload as any);
+        try { await sync.enqueueCreate('prescriptions', payload); } catch (e) { console.warn('enqueue prescription failed', e); }
+        setPrescriptions((p) => [payload, ...p]);
       }
-    } catch (e) {
-      // ignore inventory errors
-    }
 
-    setShowEditModal(false);
-    resetForm();
+      try {
+        for (const m of payload.medications || []) {
+          if ((m as any).inventoryId) {
+            await storage.decrementInventoryStock((m as any).inventoryId, 1);
+          }
+        }
+      } catch (e) {
+        // ignore inventory errors
+      }
+
+      resetForm();
+    } catch (error) {
+      console.error('Failed to save prescription:', error);
+      showToast('Failed to save prescription', 'error');
+    }
   };
 
   const addMedicationRow = () => {
@@ -142,15 +163,46 @@ export default function PetRxTab({ petId }: Props) {
 
   const removeMedication = (id: string) => setMedications((m) => m.filter((x) => x.id !== id));
 
-  const handlePrint = async (rx: Prescription) => {
-    try {
-      const pet = await storage.getPet(petId);
-      const printData = formatPrescriptionForPrint(rx, pet?.name, pet?.age, pet?.species, pet?.owner);
-      await generateProfessionalPrint(printData);
-    } catch (error) {
-      Alert.alert('Print Error', 'Could not print the prescription');
-      console.error('Print error:', error);
-    }
+  const selectMedicineFromInventory = (medId: string, inventoryItem: InventoryItem) => {
+    const current = medications.find((med) => med.id === medId);
+    const form = inventoryItem.category?.toLowerCase().includes('tablet') ? 'tablet' : 
+                  inventoryItem.category?.toLowerCase().includes('syrup') ? 'syrup' : 'other';
+    
+    updateMedication(medId, {
+      name: inventoryItem.name,
+      form,
+      inventoryId: inventoryItem.id,
+      price: Number(inventoryItem.price || 0),
+    });
+    setMedicineSearch((prev) => {
+      const next = { ...prev };
+      delete next[medId];
+      return next;
+    });
+    setShowMedicineDropdown(null);
+  };
+
+  const prescribedByMatches = prescribedByQuery.trim().length >= 2
+    ? staffList
+        .filter((s) => s.toLowerCase().includes(prescribedByQuery.trim().toLowerCase()))
+        .slice(0, 8)
+    : [];
+
+  const openNew = () => {
+    resetForm();
+    setEditingRx(null);
+  };
+
+  const openEdit = (rx: Prescription) => {
+    setEditingRx(rx);
+    setPrescriptionDate(rx.date || new Date().toISOString().split('T')[0]);
+    setPrescriptionTime(rx.time || '');
+    setPrescribedBy(rx.prescribedBy || '');
+    setPrescribedByQuery(rx.prescribedBy || '');
+    setLinkedDiagnosisId(rx.linkedDiagnosisId);
+    setMedications((rx.medications && rx.medications.length ? rx.medications : []).map((m) => ({ ...m, id: m.id || makeId('m_') })));
+    setClinicalNotes(rx.instructions || '');
+    setSelectedRx(null);
   };
 
   const handleDeletePrescription = (id: string) => {
@@ -163,20 +215,14 @@ export default function PetRxTab({ petId }: Props) {
     try {
       const updated = prescriptions.filter(p => p.id !== deleteTargetId);
       setPrescriptions(updated);
-      // persist change
-      try {
-        await storage.setPrescriptions(petId, updated as any);
-        try { await sync.enqueueDelete('prescriptions', deleteTargetId); } catch (e) { console.warn('enqueue prescription delete failed', e); }
-      } catch (e) {
-        // ignore persistence error but log
-        console.error('Failed to persist prescriptions after delete', e);
-      }
+      await storage.deletePrescription(deleteTargetId);
+      try { await sync.enqueueDelete('prescriptions', deleteTargetId); } catch (e) { console.warn('enqueue prescription delete failed', e); }
 
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     } catch (error) {
       console.error('Error deleting prescription:', error);
-      alert('Failed to delete prescription. Please try again.');
+      showToast('Failed to delete prescription', 'error');
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     }
@@ -184,177 +230,97 @@ export default function PetRxTab({ petId }: Props) {
 
   return (
     <View style={{ marginTop: Spacing.lg }}>
-      <View style={{ flexDirection: 'row', gap: Spacing.md, marginBottom: Spacing.lg }}>
-        <View style={{ flex: 1 }}>
-          <Button onPress={openNew}>Add Prescription</Button>
-        </View>
-        <Pressable 
-          style={{ 
-            paddingHorizontal: Spacing.md, 
-            paddingVertical: Spacing.sm, 
-            borderRadius: BorderRadius.md, 
-            backgroundColor: theme.backgroundSecondary,
-            justifyContent: 'center',
-            alignItems: 'center'
-          }}
-          onPress={() => {
-            // Navigate to inventory management
-            // This would be used to manage inventory items for prescriptions
-            Alert.alert('Inventory', 'Inventory management will be available here');
-          }}
-        >
-          <Feather name="package" size={18} color={theme.text} />
-        </Pressable>
-      </View>
-
-      {prescriptions.length === 0 ? (
-        <View style={{ alignItems: 'center', paddingVertical: Spacing['5xl'] }}>
-          <ThemedText type="body" style={{ color: theme.textSecondary }}>No prescriptions</ThemedText>
-        </View>
-      ) : (
-        prescriptions.map((rx) => (
-          <View key={rx.id} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
-            <ThemedText type="body" style={{ fontWeight: '600' }}>{(rx.medications && rx.medications[0]?.name) || 'Prescription'}</ThemedText>
-            <ThemedText type="small" style={{ color: theme.textSecondary }}>{rx.date} • {rx.prescribedBy || '—'}</ThemedText>
-
-            <View style={{ flexDirection: 'row', marginTop: Spacing.md, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: Spacing.md }}>
-              <Pressable onPress={() => setViewRx(rx)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}>
-                <Feather name="eye" size={14} color={theme.primary} />
-                <ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText>
-              </Pressable>
-              <Pressable onPress={() => openEdit(rx)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}>
-                <Feather name="edit-2" size={14} color={theme.primary} />
-                <ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText>
-              </Pressable>
-              <Pressable onPress={() => handleDeletePrescription(rx.id)} style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <Feather name="trash-2" size={14} color={theme.danger} />
-                <ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>Delete</ThemedText>
-              </Pressable>
-            </View>
-
-              <Modal visible={showDeleteConfirm} animationType="fade" transparent={true} onRequestClose={() => setShowDeleteConfirm(false)}>
-                <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-                  <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400 }}>
-                    <View style={{ marginBottom: Spacing.lg }}>
-                      <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.dangerLight, justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.md }}>
-                        <Feather name="trash-2" size={24} color={theme.danger} />
-                      </View>
-                      <ThemedText type="h3" style={{ marginBottom: Spacing.sm }}>Delete Prescription?</ThemedText>
-                      <ThemedText type="body" style={{ color: theme.textSecondary }}>This action cannot be undone. The prescription will be permanently removed.</ThemedText>
-                    </View>
-                    <View style={{ flexDirection: 'row', gap: Spacing.md }}>
-                      <Pressable onPress={() => setShowDeleteConfirm(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-                        <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
-                      </Pressable>
-                      <Pressable onPress={performDeletePrescription} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}>
-                        <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
-                      </Pressable>
-                    </View>
-                  </View>
+      <View style={{ flexDirection: isWide ? 'row' : 'column', gap: Spacing.lg, alignItems: 'flex-start' }}>
+        {/* LEFT COLUMN - ADD / EDIT FORM */}
+        <View style={{ flex: 1, minWidth: 280, paddingHorizontal: Spacing.md }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md }}>
+            <ThemedText type="h3">{editingRx ? 'Edit Prescription' : 'Add Prescription'}</ThemedText>
+            <Pressable
+              onPress={() => {
+                resetForm();
+                setEditingRx(null);
+              }}
+            >
+              <ThemedText type="small" style={{ color: theme.primary }}>Clear Form</ThemedText>
+            </Pressable>
+          </View>
+          <ScrollView style={{ maxHeight: isWide ? 700 : 400 }} contentContainerStyle={{ paddingBottom: Spacing.lg }}>
+            <View style={{ backgroundColor: theme.backgroundDefault, padding: Spacing.lg, borderRadius: BorderRadius.md }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Prescription Date *{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <View
+                style={{
+                  flexDirection: width >= 720 ? 'row' : 'column',
+                  gap: Spacing.sm,
+                  alignItems: width >= 720 ? 'center' : 'stretch',
+                  marginBottom: Spacing.md,
+                }}
+              >
+                <DateInput
+                  value={prescriptionDate}
+                  onChangeText={setPrescriptionDate}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor={theme.textSecondary}
+                  style={{
+                    width: '100%',
+                    maxWidth: width >= 720 ? 220 : undefined,
+                    minWidth: width >= 720 ? 180 : undefined,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    borderRadius: BorderRadius.md,
+                    paddingHorizontal: Spacing.md,
+                    paddingVertical: Spacing.sm,
+                    color: theme.text,
+                  }}
+                />
+                <View style={{ flex: 1, width: '100%', minWidth: width >= 720 ? 240 : undefined }}>
+                  <TimeInput12Hour value={prescriptionTime} onChange={setPrescriptionTime} />
                 </View>
-              </Modal>
-          </View>
-        ))
-      )}
+              </View>
 
-      {/* VIEW */}
-      <Modal visible={!!viewRx} animationType="slide" transparent={true} onRequestClose={() => setViewRx(null)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={() => setViewRx(null)} />
-          <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight: '90%', paddingBottom: Spacing.lg }}>
-            <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
-              {viewRx && (
-                <>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.lg }}>
-                    <ThemedText type="h3">Rx</ThemedText>
-                    <Pressable onPress={() => setViewRx(null)}><Feather name="x" size={24} color={theme.text} /></Pressable>
-                  </View>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Date</ThemedText>
-                  <ThemedText type="body">{viewRx.date}</ThemedText>
-                  <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Prescribed By</ThemedText>
-                  <ThemedText type="body">{viewRx.prescribedBy || '—'}</ThemedText>
-                  <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Medications</ThemedText>
-                  {(viewRx.medications || []).map((m, i) => (
-                    <View key={m.id || i} style={{ marginTop: Spacing.xs }}>
-                      <ThemedText type="body">{m.name} {m.strength ? `• ${m.strength}` : ''}</ThemedText>
-                      <ThemedText type="small" style={{ color: theme.textSecondary }}>{m.dosage || ''} {m.frequency ? `• ${m.frequency}` : ''} {m.durationDays ? `• ${m.durationDays}d` : ''}</ThemedText>
-                    </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: Spacing.md, marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Prescribed By *{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
+              </View>
+              <ThemedTextInput
+                value={prescribedByQuery}
+                onChangeText={(text) => {
+                  setPrescribedByQuery(text);
+                  setPrescribedBy(text);
+                }}
+                placeholder="Search staff name"
+                placeholderTextColor={theme.textSecondary}
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text }}
+              />
+              {prescribedByMatches.length > 0 && (
+                <View style={{ marginTop: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                  {prescribedByMatches.map((name) => (
+                    <Pressable
+                      key={name}
+                      onPress={() => {
+                        setPrescribedBy(name);
+                        setPrescribedByQuery(name);
+                      }}
+                      style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                    >
+                      <ThemedText type="small">{name}</ThemedText>
+                    </Pressable>
                   ))}
-                  <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Notes</ThemedText>
-                  <ThemedText type="body">{viewRx.instructions || '—'}</ThemedText>
-
-                  <View style={{ flexDirection: 'row', marginTop: Spacing.md }}>
-                    <Button onPress={() => setViewRx(null)}>Close</Button>
-                  </View>
-                </>
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-      {/* Inventory picker modal - embedded inside edit modal to avoid stacking issues */}
-      {showInventoryPicker && (
-      <Modal visible={showInventoryPicker} animationType="slide" transparent onRequestClose={() => { setShowInventoryPicker(false); setPickerMedId(null); setTimeout(() => setShowEditModal(true), 100); }}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={() => { setShowInventoryPicker(false); setPickerMedId(null); setTimeout(() => setShowEditModal(true), 100); }} />
-          <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight: '60%', paddingBottom: Spacing.lg }}>
-            <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
-              <ThemedText type="h4">Select Inventory Item</ThemedText>
-              {inventory.length === 0 ? (
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.md }}>No inventory available</ThemedText>
-              ) : (
-                inventory.map((it) => (
-                  <Pressable key={it.id} onPress={() => {
-                    if (!pickerMedId) return;
-                    updateMedication(pickerMedId, { inventoryId: it.id, name: it.name });
-                    setShowInventoryPicker(false);
-                    setPickerMedId(null);
-                    setTimeout(() => setShowEditModal(true), 100);
-                  }} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, marginTop: Spacing.sm }}>
-                    <ThemedText type="small">{it.name} • {it.stock ?? 0} in stock • {Number(it.price||0).toFixed(2)}</ThemedText>
-                  </Pressable>
-                ))
+                </View>
               )}
 
-              <View style={{ marginTop: Spacing.md }}>
-                <Button onPress={() => { setShowInventoryPicker(false); setPickerMedId(null); setTimeout(() => setShowEditModal(true), 100); }}>Close</Button>
-              </View>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-      )}
-
-      {/* ADD / EDIT */}
-      <Modal visible={showEditModal} animationType="slide" transparent={true} onRequestClose={() => setShowEditModal(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={() => setShowEditModal(false)} />
-          <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight: '90%', paddingBottom: Spacing.lg }}>
-            <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.lg }}>
-                <ThemedText type="h3">{editingRx ? 'Edit Rx' : 'New Rx'}</ThemedText>
-                <Pressable onPress={() => setShowEditModal(false)}><Feather name="x" size={24} color={theme.text} /></Pressable>
-              </View>
-
-              <ThemedText type="small" style={{ color: theme.textSecondary }}>Date</ThemedText>
-              <ThemedTextInput value={prescriptionDate} onChangeText={setPrescriptionDate} placeholder="YYYY-MM-DD" style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
-
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Prescribed by</ThemedText>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
-                <Pressable onPress={() => setPrescribedBy('')} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: !prescribedBy ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
-                  <ThemedText type="small" style={{ color: !prescribedBy ? theme.buttonText : theme.text }}>None</ThemedText>
-                </Pressable>
-                {staffList.map((s) => (
-                  <Pressable key={s} onPress={() => setPrescribedBy(s)} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: prescribedBy === s ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
-                    <ThemedText type="small" style={{ color: prescribedBy === s ? theme.buttonText : theme.text }}>{s}</ThemedText>
-                  </Pressable>
-                ))}
-              </ScrollView>
-              <ThemedTextInput value={prescribedBy} onChangeText={setPrescribedBy} placeholder="Or type name" style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md }} />
-              {prescribedBy ? <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 4 }}>Selected: {prescribedBy}</ThemedText> : null}
-
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Linked diagnosis (optional)</ThemedText>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.md, marginBottom: Spacing.xs }}>Linked Diagnosis (optional)</ThemedText>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: Spacing.sm }}>
                 <Pressable onPress={() => setLinkedDiagnosisId(undefined)} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: !linkedDiagnosisId ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
                   <ThemedText type="small" style={{ color: !linkedDiagnosisId ? theme.buttonText : theme.text }}>None</ThemedText>
                 </Pressable>
@@ -365,49 +331,313 @@ export default function PetRxTab({ petId }: Props) {
                 ))}
               </ScrollView>
 
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Medications</ThemedText>
-              {medications.map((m) => (
-                <View key={m.id} style={{ backgroundColor: theme.backgroundDefault, padding: Spacing.sm, borderRadius: BorderRadius.md, marginTop: Spacing.xs }}>
-                  <ThemedTextInput value={m.name} onChangeText={(t) => updateMedication(m.id!, { name: t })} placeholder="Medicine name" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md }} />
-                  <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm }}>
-                    <ThemedTextInput value={m.form || ''} onChangeText={(t) => updateMedication(m.id!, { form: t as any as import('@/types').Medication['form'] })} placeholder="Form (tablet, syrup)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, flex: 1 }} />
-                    <ThemedTextInput value={m.strength || ''} onChangeText={(t) => updateMedication(m.id!, { strength: t })} placeholder="Strength" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, width: 120 }} />
-                  </View>
-                  <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm }}>
-                    <ThemedTextInput value={m.dosage || ''} onChangeText={(t) => updateMedication(m.id!, { dosage: t })} placeholder="Dosage" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, flex: 1 }} />
-                    <ThemedTextInput value={m.frequency || ''} onChangeText={(t) => updateMedication(m.id!, { frequency: t })} placeholder="Frequency" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, width: 140 }} />
-                  </View>
-                  <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm, alignItems: 'center' }}>
-                    <ThemedTextInput value={m.durationDays ? String(m.durationDays) : ''} onChangeText={(t) => updateMedication(m.id!, { durationDays: Number(t) || undefined })} placeholder="Duration (days)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, width: 140 }} />
-                    <ThemedTextInput value={m.route || ''} onChangeText={(t) => updateMedication(m.id!, { route: t })} placeholder="Route" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, flex: 1 }} />
-                  </View>
-                  <ThemedTextInput value={m.instructions || ''} onChangeText={(t) => updateMedication(m.id!, { instructions: t })} placeholder="Special instructions" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm }} />
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: Spacing.sm }}>
-                        <View>
-                          <ThemedText type="small" style={{ color: theme.textSecondary }}>Linked inventory: {(m as any).inventoryId ? ((inventory.find(i=>i.id=== (m as any).inventoryId)?.name) || (m as any).inventoryId) : 'None'}</ThemedText>
-                        </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                          <Pressable onPress={() => { setPickerMedId(m.id!); setShowEditModal(false); setTimeout(() => setShowInventoryPicker(true), 100); }} style={{ marginRight: Spacing.sm }}>
-                            <ThemedText type="small" style={{ color: theme.link, fontWeight: '600' }}>Link</ThemedText>
-                          </Pressable>
-                        </View>
-                      </View>
-                </View>
-              ))}
-              <Button onPress={addMedicationRow} variant="secondary" style={{ marginTop: Spacing.sm }}>Add Medication</Button>
-
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Clinical Notes / Rationale</ThemedText>
-              <ThemedTextInput value={clinicalNotes} onChangeText={setClinicalNotes} placeholder="Rationale, monitoring instructions, cautions" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderRadius: BorderRadius.md, padding: Spacing.md, minHeight: 80, marginTop: Spacing.sm }} />
-
-              <View style={{ flexDirection: 'row', marginTop: Spacing.md }}>
-                <Button onPress={savePrescription} style={{ marginRight: Spacing.sm }}>{editingRx ? 'Update' : 'Save'}</Button>
-
-                <Button onPress={() => { setShowEditModal(false); resetForm(); }}>Cancel</Button>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: Spacing.md, marginBottom: Spacing.xs }}>
+                <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                  Medications *{' '}
+                </ThemedText>
+                <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                </ThemedText>
               </View>
-            </ScrollView>
+              {medications.map((m) => (
+                <View key={m.id} style={{ backgroundColor: theme.backgroundSecondary, padding: Spacing.sm, borderRadius: BorderRadius.md, marginTop: Spacing.xs, marginBottom: Spacing.xs }}>
+                  <ThemedTextInput
+                    value={medicineSearch[m.id!] !== undefined ? medicineSearch[m.id!] : m.name}
+                    onChangeText={(t) => {
+                      setMedicineSearch({ ...medicineSearch, [m.id!]: t });
+                      if (t.length >= 2) {
+                        const filtered = inventory
+                          .filter(it => it.type === 'medicine')
+                          .filter(it => it.name.toLowerCase().includes(t.toLowerCase()))
+                          .slice(0, 8);
+                        setDropdownMedicines(filtered);
+                        if (filtered.length > 0) setShowMedicineDropdown(m.id!);
+                      } else {
+                        setShowMedicineDropdown(null);
+                      }
+                    }}
+                    placeholder="Search medicine name..."
+                    placeholderTextColor={theme.textSecondary}
+                    style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, color: theme.text }}
+                  />
+                  {showMedicineDropdown === m.id && dropdownMedicines.length > 0 && (
+                    <View style={{ marginTop: Spacing.xs, backgroundColor: theme.backgroundDefault, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, maxHeight: 120, overflow: 'hidden' }}>
+                      <ScrollView>
+                        {dropdownMedicines.map((med) => (
+                          <Pressable
+                            key={med.id}
+                            onPress={() => selectMedicineFromInventory(m.id!, med)}
+                            style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                          >
+                            <ThemedText type="body" style={{ fontSize: 14 }}>{med.name}</ThemedText>
+                            <ThemedText type="small" style={{ color: theme.textSecondary, fontSize: 11 }}>Stock: {med.stockQty ?? med.stock ?? 0}</ThemedText>
+                          </Pressable>
+                        ))}
+                      </ScrollView>
+                    </View>
+                  )}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginTop: Spacing.sm }}>
+                <ThemedTextInput 
+                  value={m.form || ''} 
+                  onChangeText={(t) => updateMedication(m.id!, { form: t as any })} 
+                  placeholder="Form" 
+                  placeholderTextColor={theme.textSecondary} 
+                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, flexGrow: 1, minWidth: 150, color: theme.text }} 
+                />
+                <ThemedTextInput 
+                  value={m.strength || ''} 
+                  onChangeText={(t) => updateMedication(m.id!, { strength: t })} 
+                  placeholder="Strength" 
+                  placeholderTextColor={theme.textSecondary} 
+                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, flexGrow: 1, minWidth: 120, color: theme.text }} 
+                />
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginTop: Spacing.sm }}>
+                <ThemedTextInput 
+                  value={m.dosage || ''} 
+                  onChangeText={(t) => updateMedication(m.id!, { dosage: t })} 
+                  placeholder="Dosage" 
+                  placeholderTextColor={theme.textSecondary} 
+                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, flexGrow: 1, minWidth: 160, color: theme.text }} 
+                />
+                <ThemedTextInput 
+                  value={m.qty || ''} 
+                  onChangeText={(t) => updateMedication(m.id!, { qty: t })} 
+                  placeholder="Qty" 
+                  placeholderTextColor={theme.textSecondary} 
+                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, flexGrow: 1, minWidth: 100, color: theme.text }} 
+                />
+                <ThemedTextInput 
+                  value={m.frequency || ''} 
+                  onChangeText={(t) => updateMedication(m.id!, { frequency: t })} 
+                  placeholder="Frequency" 
+                  placeholderTextColor={theme.textSecondary} 
+                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, flexGrow: 1, minWidth: 130, color: theme.text }} 
+                />
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginTop: Spacing.sm, alignItems: 'center' }}>
+                <ThemedTextInput 
+                  value={m.durationDays ? String(m.durationDays) : ''} 
+                  onChangeText={(t) => updateMedication(m.id!, { durationDays: Number(t) || undefined })} 
+                  placeholder="Days" 
+                  placeholderTextColor={theme.textSecondary} 
+                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, flexGrow: 1, minWidth: 100, color: theme.text }} 
+                />
+                <ThemedTextInput 
+                  value={m.route || ''} 
+                  onChangeText={(t) => updateMedication(m.id!, { route: t })} 
+                  placeholder="Route" 
+                  placeholderTextColor={theme.textSecondary} 
+                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, flexGrow: 1, minWidth: 140, color: theme.text }} 
+                />
+                <Pressable onPress={() => removeMedication(m.id!)} style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: theme.dangerLight }}>
+                  <Feather name="x" size={14} color={theme.danger} />
+                </Pressable>
+              </View>
+              <ThemedTextInput
+                value={m.clinicalNotes || ''}
+                onChangeText={(t) => updateMedication(m.id!, { clinicalNotes: t })}
+                placeholder="Clinical notes"
+                placeholderTextColor={theme.textSecondary}
+                multiline
+                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, minHeight: 70, color: theme.text }}
+              />
+            </View>
+          ))}
+          <Button onPress={addMedicationRow} variant="secondary" style={{ marginTop: Spacing.md }}>Add Medication</Button>
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: Spacing.md, marginBottom: Spacing.xs }}>
+            <ThemedText type="small" style={{ color: theme.textSecondary }}>
+              Clinical Notes (optional){' '}
+            </ThemedText>
+            <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+            </ThemedText>
+          </View>
+          <ThemedTextInput 
+            value={clinicalNotes} 
+            onChangeText={setClinicalNotes} 
+            placeholder="Notes" 
+            placeholderTextColor={theme.textSecondary} 
+            multiline 
+            style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, minHeight: 80, color: theme.text }} 
+          />
+            </View>
+          </ScrollView>
+
+          {/* Form Footer Buttons */}
+          <View style={{ flexDirection: 'row', marginTop: Spacing.md, gap: Spacing.sm }}>
+            <Button onPress={savePrescription} style={{ flex: 1 }}>{editingRx ? 'Update' : 'Save'}</Button>
+            <Button onPress={() => { resetForm(); setEditingRx(null); }} variant="secondary" style={{ flex: 1 }}>Clear</Button>
           </View>
         </View>
-      </Modal>
+
+        {/* RIGHT COLUMN - HISTORY + DETAILS */}
+        <View style={{ flex: 1, minWidth: 280, paddingHorizontal: Spacing.md }}>
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="h3">History</ThemedText>
+            <ThemedText type="small" style={{ color: theme.textSecondary }}>
+              Click a record to view details inline
+            </ThemedText>
+          </View>
+
+          {prescriptions.length === 0 ? (
+            <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: Spacing['4xl'] }}>
+              <Feather name="file-text" size={40} color={theme.textSecondary} />
+              <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.md }}>
+                No prescriptions yet
+              </ThemedText>
+            </View>
+          ) : (
+            <ScrollView>
+              {prescriptions.map((rx) => {
+                const isSelected = selectedRx?.id === rx.id;
+                return (
+                  <Pressable
+                    key={rx.id}
+                    onPress={() => setSelectedRx(rx)}
+                    style={{
+                      borderRadius: BorderRadius.lg,
+                      padding: Spacing.lg,
+                      marginBottom: Spacing.lg,
+                      backgroundColor: theme.backgroundDefault,
+                      borderWidth: isSelected ? 1 : 0,
+                      borderColor: isSelected ? theme.primary : 'transparent',
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
+                      <View style={{ flex: 1 }}>
+                        <ThemedText type="body" style={{ fontWeight: '600', marginRight: Spacing.sm }}>
+                          {rx.medications?.[0]?.name || 'Prescription'}
+                        </ThemedText>
+                        <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                          {rx.date || '—'}{rx.time ? ` • ${format24To12(rx.time)}` : ''} • {rx.prescribedBy || 'Unknown'}
+                        </ThemedText>
+                      </View>
+                    </View>
+
+                    {!!rx.instructions && (
+                      <View style={{ marginTop: Spacing.sm, padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.sm }}>
+                        <ThemedText type="small" style={{ color: theme.textSecondary }}>{rx.instructions}</ThemedText>
+                      </View>
+                    )}
+
+                    <View style={{ flexDirection: 'row', marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: theme.border }}>
+                      <Pressable onPress={() => setSelectedRx(rx)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}>
+                        <Feather name="eye" size={14} color={theme.primary} />
+                        <ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText>
+                      </Pressable>
+                      <Pressable onPress={() => openEdit(rx)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}>
+                        <Feather name="edit-2" size={14} color={theme.primary} />
+                        <ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText>
+                      </Pressable>
+                      <Pressable onPress={() => handleDeletePrescription(rx.id)} style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <Feather name="trash-2" size={14} color={theme.danger} />
+                        <ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>Delete</ThemedText>
+                      </Pressable>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          {/* Details Panel */}
+          {selectedRx && (
+            <View style={{ backgroundColor: theme.backgroundDefault, padding: Spacing.md, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, marginBottom: Spacing.md }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md }}>
+                <ThemedText type="h4">Details</ThemedText>
+                <Pressable onPress={() => setSelectedRx(null)}>
+                  <Feather name="x" size={18} color={theme.text} />
+                </Pressable>
+              </View>
+              <ScrollView style={{ maxHeight: 200 }}>
+                <View style={{ marginBottom: Spacing.sm }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Date</ThemedText>
+                  <ThemedText type="body">{selectedRx.date}</ThemedText>
+                </View>
+
+                <View style={{ marginBottom: Spacing.sm }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Prescribed By</ThemedText>
+                  <ThemedText type="body">{selectedRx.prescribedBy || '—'}</ThemedText>
+                </View>
+
+                {selectedRx.linkedDiagnosisId && (
+                  <View style={{ marginBottom: Spacing.sm }}>
+                    <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Linked Diagnosis</ThemedText>
+                    <ThemedText type="body">{linkedDiagnoses.find(d => d.id === selectedRx.linkedDiagnosisId)?.diagnosis || '—'}</ThemedText>
+                  </View>
+                )}
+
+                <View style={{ marginBottom: Spacing.sm }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Medications</ThemedText>
+                  {(selectedRx.medications || []).length > 0 ? (
+                    (selectedRx.medications || []).map((m, i) => (
+                      <View key={m.id || i} style={{ marginBottom: Spacing.xs }}>
+                        <ThemedText type="body">{m.name} {m.strength ? `• ${m.strength}` : ''}</ThemedText>
+                        <ThemedText type="small" style={{ color: theme.textSecondary, fontSize: 11 }}>
+                          {m.dosage || ''} {m.qty ? `• Qty: ${m.qty}` : ''} {m.frequency ? `• ${m.frequency}` : ''} {m.durationDays ? `• ${m.durationDays}d` : ''} {m.route ? `• ${m.route}` : ''}
+                        </ThemedText>
+                      </View>
+                    ))
+                  ) : (
+                    <ThemedText type="body">—</ThemedText>
+                  )}
+                </View>
+
+                {selectedRx.instructions && (
+                  <View style={{ marginBottom: Spacing.sm }}>
+                    <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Notes</ThemedText>
+                    <ThemedText type="body">{selectedRx.instructions}</ThemedText>
+                  </View>
+                )}
+              </ScrollView>
+
+              {/* Edit/Delete Buttons */}
+              <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.md }}>
+                <Pressable 
+                  onPress={() => openEdit(selectedRx)} 
+                  style={{ flex: 1, paddingVertical: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center' }}
+                >
+                  <ThemedText type="small" style={{ color: theme.buttonText, fontWeight: '600' }}>Edit</ThemedText>
+                </Pressable>
+                <Pressable 
+                  onPress={() => handleDeletePrescription(selectedRx.id)} 
+                  style={{ flex: 1, paddingVertical: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}
+                >
+                  <ThemedText type="small" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
+                </Pressable>
+              </View>
+            </View>
+          )}
+
+          {/* No add button in history column */}
+        </View>
+      </View>
+
+      {/* Delete Confirmation Modal */}
+      {showDeleteConfirm && (
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
+          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '90%', maxWidth: 300 }}>
+            <ThemedText type="h4" style={{ marginBottom: Spacing.md }}>Delete Prescription?</ThemedText>
+            <ThemedText type="body" style={{ color: theme.textSecondary, marginBottom: Spacing.lg }}>This cannot be undone.</ThemedText>
+            <View style={{ flexDirection: 'row', gap: Spacing.md }}>
+              <Pressable 
+                onPress={() => setShowDeleteConfirm(false)} 
+                style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}
+              >
+                <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
+              </Pressable>
+              <Pressable 
+                onPress={performDeletePrescription} 
+                style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}
+              >
+                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      )}
     </View>
   );
 }

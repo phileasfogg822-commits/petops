@@ -14,9 +14,10 @@ interface StatCardProps {
   color: "primary" | "success" | "warning" | "danger";
   onPress?: () => void;
   blinkIcon?: boolean;
+  compact?: boolean;
 }
 
-export function StatCard({ title, value, icon, color, onPress, blinkIcon }: StatCardProps) {
+export function StatCard({ title, value, icon, color, onPress, blinkIcon, compact }: StatCardProps) {
   const { theme } = useTheme();
   const opacity = useRef(new Animated.Value(1)).current;
   const animation = useRef<Animated.CompositeAnimation | null>(null);
@@ -57,43 +58,66 @@ export function StatCard({ title, value, icon, color, onPress, blinkIcon }: Stat
   return (
     <Pressable 
       onPress={handlePress} 
-      style={[styles.card, { backgroundColor: theme.backgroundDefault }]}
+      style={[
+        compact ? styles.cardCompact : styles.card,
+        { backgroundColor: theme.backgroundDefault }
+      ]}
       disabled={!onPress}
     >
-      <View style={styles.content}>
-        <ThemedText type="small" style={{ color: theme.textSecondary }}>
-          {title}
-        </ThemedText>
-        <ThemedText type="h3" style={styles.value}>
+      <ThemedText 
+        type={compact ? "caption" : "small"} 
+        style={{ color: theme.textSecondary }} 
+        numberOfLines={1}
+      >
+        {title}
+      </ThemedText>
+      <View style={styles.valueRow}>
+        <ThemedText type={compact ? "h4" : "h3"}>
           {value}
         </ThemedText>
+        <Animated.View 
+          style={[
+            compact ? styles.iconContainerCompact : styles.iconContainer,
+            { backgroundColor: colors.bg, opacity }
+          ]}
+        > 
+          <Feather name={icon} size={compact ? 18 : 24} color={colors.icon} />
+        </Animated.View>
       </View>
-      <Animated.View style={[styles.iconContainer, { backgroundColor: colors.bg, opacity }]}> 
-        <Feather name={icon} size={24} color={colors.icon} />
-      </Animated.View>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
     padding: Spacing.lg,
     borderRadius: BorderRadius.lg,
     marginBottom: Spacing.md,
+    minHeight: 100,
   },
-  content: {
-    flex: 1,
+  cardCompact: {
+    padding: Spacing.md,
+    borderRadius: BorderRadius.md,
+    marginBottom: Spacing.sm,
+    minHeight: 70,
   },
-  value: {
-    marginTop: Spacing.xs,
+  valueRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: Spacing.sm,
   },
   iconContainer: {
     width: 48,
     height: 48,
     borderRadius: BorderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iconContainerCompact: {
+    width: 36,
+    height: 36,
+    borderRadius: BorderRadius.sm,
     alignItems: "center",
     justifyContent: "center",
   },

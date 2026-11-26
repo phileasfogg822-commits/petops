@@ -20,7 +20,7 @@ export function SearchInput({
   const { theme } = useTheme();
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.backgroundDefault }]}>
+    <View style={[styles.container, { backgroundColor: theme.inputBackground, borderColor: theme.cardBorder, borderWidth: 1 }]}>
       <Feather name="search" size={18} color={theme.textSecondary} />
       <ThemedTextInput
         style={[styles.input, { color: theme.text }]}

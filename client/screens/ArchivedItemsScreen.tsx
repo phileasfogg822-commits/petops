@@ -89,8 +89,8 @@ export default function ArchivedItemsScreen() {
         </Pressable>
       </View>
 
-      <FlatList
-        data={activeTab === "pets" ? archivedPets : archivedBills}
+      <FlatList<Pet | Bill>
+        data={(activeTab === "pets" ? archivedPets : archivedBills) as Array<Pet | Bill>}
         keyExtractor={(item) => item.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         contentContainerStyle={{ paddingBottom: insets.bottom + Spacing.xl }}
@@ -128,7 +128,7 @@ export default function ArchivedItemsScreen() {
               </View>
               <View style={styles.billRow}>
                 <ThemedText type="small" style={{ color: theme.textSecondary }}>Total</ThemedText>
-                <ThemedText type="body" style={{ fontWeight: "600" }}>Rs {Number(total).toFixed(2)}</ThemedText>
+                <ThemedText type="body" style={{ fontWeight: "600" }}>£ {Number(total).toFixed(2)}</ThemedText>
               </View>
               <Pressable onPress={() => restoreBill(bill)} style={[styles.restoreButton, { backgroundColor: theme.primary }]}
               >

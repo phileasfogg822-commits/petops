@@ -1,16 +1,16 @@
 {
   "expo": {
-    "name": "PetClinic AI",
-    "slug": "petclinic-ai",
+    "name": "ThePetOps",
+    "slug": "petops",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "petclinic",
+    "scheme": "petops",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.petclinic.ai"
+      "bundleIdentifier": "com.petops.app"
     },
     "android": {
       "adaptiveIcon": {
@@ -21,7 +21,7 @@
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
-      "package": "com.petclinic.ai"
+      "package": "com.petops.app"
     },
     "web": {
       "output": "single",

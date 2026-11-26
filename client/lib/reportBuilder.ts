@@ -51,6 +51,7 @@ export interface ReportData {
     performedBy?: string;
     followUpNotes?: string;
     clinicalNotes?: string;
+    findings?: string;
   }>;
   prescriptions?: Array<{
     id: string;
@@ -60,9 +61,11 @@ export interface ReportData {
       id: string;
       name: string;
       dosage?: string;
+      qty?: string;
       frequency?: string;
       durationDays?: number;
       instructions?: string;
+      clinicalNotes?: string;
     }>;
     prescribedBy?: string;
     instructions?: string;
@@ -79,15 +82,18 @@ export interface ReportData {
     }>;
     category?: string;
     name?: string;
+    direction?: string;
     manufacturer?: string;
     injectionSite?: string;
     administeredBy?: string;
     status?: string;
     total?: number;
+    notes?: string;
   }>;
   deworming?: Array<{
     id: string;
     date: string;
+    direction?: string;
     items?: Array<{
       productId: string;
       productName: string;
@@ -128,91 +134,93 @@ export function buildAppointmentReportHtml(data: ReportDataAppointment): string 
   // Add image viewer script immediately at the start
   const imageViewerScript = `<script>
     window.openImageViewer = function(imageUri, imageName) {
-      const viewerHtml = \`<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <title>Image Viewer - \${imageName}</title>
-  <style>
-    body {
-      margin: 0;
-      padding: 0;
-      background-color: #1f2937;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      min-height: 100vh;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-    }
-    .container {
-      max-width: 90vw;
-      max-height: 90vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 16px;
-    }
-    img {
-      max-width: 100%;
-      max-height: 80vh;
-      border-radius: 8px;
-      box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
-    }
-    .info {
-      color: #e5e7eb;
-      font-size: 14px;
-      text-align: center;
-    }
-    .buttons {
-      display: flex;
-      gap: 12px;
-    }
-    button {
-      padding: 10px 20px;
-      border: none;
-      border-radius: 6px;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-      color: white;
-    }
-    .download-btn {
-      background-color: #3b82f6;
-    }
-    .download-btn:hover {
-      background-color: #2563eb;
-    }
-    .close-btn {
-      background-color: #6b7280;
-    }
-    .close-btn:hover {
-      background-color: #4b5563;
-    }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <img src="\${imageUri}" alt="\${imageName}" />
-    <div class="info">
-      <p>\${imageName}</p>
-    </div>
-    <div class="buttons">
-      <button class="download-btn" onclick="downloadImage()">⬇ Download</button>
-      <button class="close-btn" onclick="window.close()">✕ Close</button>
-    </div>
-  </div>
-  <script>
-    function downloadImage() {
-      const link = document.createElement('a');
-      link.href = '\${imageUri}';
-      link.download = '\${imageName}';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    }
-  <\/script>
-</body>
-</html>\`;
+      const viewerHtml = [
+        '<!DOCTYPE html>',
+        '<html>',
+        '<head>',
+        '  <meta charset="UTF-8">',
+        '  <title>Image Viewer - ' + imageName + '</title>',
+        '  <style>',
+        '    body {',
+        '      margin: 0;',
+        '      padding: 0;',
+        '      background-color: #1f2937;',
+        '      display: flex;',
+        '      justify-content: center;',
+        '      align-items: center;',
+        '      min-height: 100vh;',
+        '      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;',
+        '    }',
+        '    .container {',
+        '      max-width: 90vw;',
+        '      max-height: 90vh;',
+        '      display: flex;',
+        '      flex-direction: column;',
+        '      align-items: center;',
+        '      gap: 16px;',
+        '    }',
+        '    img {',
+        '      max-width: 100%;',
+        '      max-height: 80vh;',
+        '      border-radius: 8px;',
+        '      box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);',
+        '    }',
+        '    .info {',
+        '      color: #e5e7eb;',
+        '      font-size: 14px;',
+        '      text-align: center;',
+        '    }',
+        '    .buttons {',
+        '      display: flex;',
+        '      gap: 12px;',
+        '    }',
+        '    button {',
+        '      padding: 10px 20px;',
+        '      border: none;',
+        '      border-radius: 6px;',
+        '      font-size: 14px;',
+        '      font-weight: 600;',
+        '      cursor: pointer;',
+        '      color: white;',
+        '    }',
+        '    .download-btn {',
+        '      background-color: #3b82f6;',
+        '    }',
+        '    .download-btn:hover {',
+        '      background-color: #2563eb;',
+        '    }',
+        '    .close-btn {',
+        '      background-color: #6b7280;',
+        '    }',
+        '    .close-btn:hover {',
+        '      background-color: #4b5563;',
+        '    }',
+        '  </style>',
+        '</head>',
+        '<body>',
+        '  <div class="container">',
+        '    <img src="' + imageUri + '" alt="' + imageName + '" />',
+        '    <div class="info">',
+        '      <p>' + imageName + '</p>',
+        '    </div>',
+        '    <div class="buttons">',
+        '      <button class="download-btn" onclick="downloadImage()">⬇ Download</button>',
+        '      <button class="close-btn" onclick="window.close()">✕ Close</button>',
+        '    </div>',
+        '  </div>',
+        '  <scr' + 'ipt>',
+        '    function downloadImage() {',
+        '      const link = document.createElement("a");',
+        '      link.href = "' + imageUri + '";',
+        '      link.download = "' + imageName + '";',
+        '      document.body.appendChild(link);',
+        '      link.click();',
+        '      document.body.removeChild(link);',
+        '    }',
+        '  </scr' + 'ipt>',
+        '</body>',
+        '</html>',
+      ].join('\n');
       const blob = new Blob([viewerHtml], { type: 'text/html' });
       const url = URL.createObjectURL(blob);
       window.open(url, '_blank', 'width=1000,height=800');
@@ -385,11 +393,15 @@ export function buildReportHtml(data: ReportData): string {
       
       diagnosisBody += `
         ${idx > 0 ? '<hr style="margin: 12px 0; border: none; border-top: 1px solid #e5e7eb;">' : ''}
+        <p style="margin-bottom: 8px;"><strong>Date:</strong> ${formatDate(d.date)}</p>
         ${d.reasonForVisit ? `<p><strong>Reason for Visit:</strong> ${d.reasonForVisit}</p>` : ''}
         ${d.subjective?.ownerReported ? `<p><strong>Owner Observations:</strong> ${d.subjective.ownerReported}</p>` : ''}
+        ${d.ownerNotes ? `<p><strong>Owner Notes:</strong> ${d.ownerNotes}</p>` : ''}
         ${d.subjective?.behavioralChanges ? `<p><strong>Behavioral Changes:</strong> ${d.subjective.behavioralChanges}</p>` : ''}
         ${d.subjective?.appetiteActivity ? `<p><strong>Appetite / Activity:</strong> ${d.subjective.appetiteActivity}</p>` : ''}
         ${d.objective?.vitals ? `<p><strong>Vitals:</strong> ${d.objective.vitals}</p>` : ''}
+        ${d.objective?.examNotes ? `<p><strong>Exam Notes:</strong> ${d.objective.examNotes}</p>` : ''}
+        ${d.objective?.observableSigns ? `<p><strong>Observable Signs:</strong> ${d.objective.observableSigns}</p>` : ''}
         <p><strong>Diagnosis:</strong> ${d.diagnosis}</p>
         ${d.differentials?.length ? `<p><strong>Differentials:</strong> ${d.differentials.join(', ')}</p>` : ''}
         ${d.notes ? `<p><strong>Notes:</strong> ${d.notes}</p>` : ''}
@@ -407,11 +419,14 @@ export function buildReportHtml(data: ReportData): string {
     data.procedures.forEach((p, idx) => {
       procedureBody += `
         ${idx > 0 ? '<hr style="margin: 12px 0; border: none; border-top: 1px solid #e5e7eb;">' : ''}
+        <p style="margin-bottom: 8px;"><strong>Date:</strong> ${formatDate(p.date)}</p>
         ${p.category ? `<p><strong>Category:</strong> ${p.category}</p>` : ''}
         <p><strong>Procedure:</strong> ${p.name}</p>
         ${p.description ? `<p><strong>Description:</strong> ${p.description}</p>` : ''}
         ${p.performedBy ? `<p><strong>Performed By:</strong> ${p.performedBy}</p>` : ''}
         ${p.followUpNotes ? `<p><strong>Follow-up Notes:</strong> ${p.followUpNotes}</p>` : ''}
+        ${p.clinicalNotes ? `<p><strong>Clinical Notes:</strong> ${p.clinicalNotes}</p>` : ''}
+        ${p.findings ? `<p><strong>Findings:</strong> ${p.findings}</p>` : ''}
       `;
     });
     html = safeReplace(html, /(<div class="section">\s*<div class="section-header">Procedure<\/div>\s*<div class="section-body">)[\s\S]*?(<\/div>\s*<\/div>)/i, `$1${procedureBody}$2`);
@@ -425,18 +440,28 @@ export function buildReportHtml(data: ReportData): string {
     data.prescriptions.forEach((rx, idx) => {
       prescriptionBody += `
         ${idx > 0 ? '<hr style="margin: 12px 0; border: none; border-top: 1px solid #e5e7eb;">' : ''}
+        <p style="margin-bottom: 8px;"><strong>Date:</strong> ${formatDate(rx.date)}</p>
       `;
 
       if (rx.medications && rx.medications.length > 0) {
-        prescriptionBody += '<p><strong>Medications:</strong></p><ul style="margin: 6px 0 0 18px;">';
+        prescriptionBody += '<p><strong>Medications:</strong></p>';
         rx.medications.forEach((med) => {
-          const parts = [med.name, med.dosage, med.frequency, med.durationDays ? `${med.durationDays} days` : ''].filter(Boolean);
-          prescriptionBody += `<li>${parts.join(' — ')}</li>`;
+          prescriptionBody += '<ul style="margin: 6px 0 0 18px; list-style: none; padding-left: 0;">';
+          prescriptionBody += `<li style="margin-bottom: 8px;">`;
+          prescriptionBody += `<div><strong>Medicine:</strong> ${med.name || 'N/A'}</div>`;
+          if (med.dosage) prescriptionBody += `<div style="margin-left: 12px;"><strong>Dosage:</strong> ${med.dosage}</div>`;
+          if (med.qty) prescriptionBody += `<div style="margin-left: 12px;"><strong>Qty:</strong> ${med.qty}</div>`;
+          if (med.frequency) prescriptionBody += `<div style="margin-left: 12px;"><strong>Frequency:</strong> ${med.frequency}</div>`;
+          if (med.durationDays) prescriptionBody += `<div style="margin-left: 12px;"><strong>Duration:</strong> ${med.durationDays} days</div>`;
+          if (med.instructions) prescriptionBody += `<div style="margin-left: 12px;"><strong>Instructions:</strong> ${med.instructions}</div>`;
+          if (med.clinicalNotes) prescriptionBody += `<div style="margin-left: 12px;"><strong>Clinical Notes:</strong> ${med.clinicalNotes}</div>`;
+          prescriptionBody += `</li>`;
+          prescriptionBody += '</ul>';
         });
-        prescriptionBody += '</ul>';
       }
 
-      prescriptionBody += `${rx.instructions ? `<p><strong>Instructions:</strong> ${rx.instructions}</p>` : ''}`;
+      prescriptionBody += `${rx.prescribedBy ? `<p><strong>Prescribed By:</strong> ${rx.prescribedBy}</p>` : ''}`;
+      prescriptionBody += `${rx.instructions ? `<p><strong>Notes:</strong> ${rx.instructions}</p>` : ''}`;
     });
     html = safeReplace(html, /(<div class="section">\s*<div class="section-header">Prescription<\/div>\s*<div class="section-body">)[\s\S]*?(<\/div>\s*<\/div>)/i, `$1${prescriptionBody}$2`);
   } else {
@@ -444,13 +469,18 @@ export function buildReportHtml(data: ReportData): string {
   }
 
   // =================== COMBINED VACCINES & DEWORMING SECTION ===================
-  const allVaccinesAndDewormings: string[] = [];
+  const allVaccinesAndDewormings: Array<{ name: string; date: string; notes?: string; direction?: string }> = [];
   
   if (data.vaccinations && data.vaccinations.length > 0) {
     data.vaccinations.forEach((v) => {
       if (v.items && v.items.length > 0) {
         v.items.forEach((item) => {
-          allVaccinesAndDewormings.push(item.vaccineName || 'Vaccine');
+          allVaccinesAndDewormings.push({
+            name: item.vaccineName || 'Vaccine',
+            date: v.date,
+            notes: v.notes || undefined,
+            direction: v.direction || undefined,
+          });
         });
       }
     });
@@ -461,7 +491,11 @@ export function buildReportHtml(data: ReportData): string {
     data.deworming.forEach((d) => {
       if (d.items && d.items.length > 0) {
         d.items.forEach((item) => {
-          allVaccinesAndDewormings.push(item.productName || 'Deworming');
+          allVaccinesAndDewormings.push({
+            name: item.productName || 'Deworming',
+            date: d.date,
+            direction: d.direction || undefined,
+          });
         });
       }
     });
@@ -470,7 +504,13 @@ export function buildReportHtml(data: ReportData): string {
   if (allVaccinesAndDewormings.length > 0) {
     const vaccinationBody = `
       <ul style="margin: 0 0 0 18px;">
-        ${allVaccinesAndDewormings.map((name) => `<li>${name}</li>`).join('')}
+        ${allVaccinesAndDewormings.map((item) => `
+          <li>
+            ${item.name} <span style="color: #6b7280; font-size: 0.9em;">(${formatDate(item.date)})</span>
+            ${item.direction ? `<div style="margin-top: 4px; color: #4b5563;"><strong>Direction:</strong> ${item.direction}</div>` : ''}
+            ${item.notes ? `<div style="margin-top: 4px; color: #4b5563;"><strong>Notes:</strong> ${item.notes}</div>` : ''}
+          </li>
+        `).join('')}
       </ul>
     `;
     html = safeReplace(html, /(<div class="section">\s*<div class="section-header">Vaccination<\/div>\s*<div class="section-body">)[\s\S]*?(<\/div>\s*<\/div>)/i, `$1${vaccinationBody}$2`);

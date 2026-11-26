@@ -1,35 +1,43 @@
 import React, { useEffect, useState } from "react";
-import { View, Pressable, Modal, ScrollView, Alert } from "react-native";
+import { View, Pressable, ScrollView, Alert, Platform, useWindowDimensions } from "react-native";
 import { ThemedText } from "@/components/ThemedText";
 import { ThemedTextInput } from "@/components/ThemedTextInput";
+import { DateInput } from "@/components/DateInput";
+import { TimeInput12Hour } from "@/components/TimeInput12Hour";
+import { useToast } from "@/components/Toast";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { Feather } from "@expo/vector-icons";
 import { Button } from "@/components/Button";
+import { ActionPill } from "@/components/ActionPill";
 import { storage } from "@/lib/storage";
 import sync from '@/lib/sync';
 import { buildAppointmentReportHtml } from "@/lib/reportBuilder";
-import type { Appointment } from "@/types";
+import { format24To12, getLocalTime, getLocalDate, formatDatetime } from "@/lib/timeFormat";
+import type { Appointment, InventoryItem } from "@/types";
 
 type Props = { petId?: string };
 
 export default function AppointmentsTab({ petId }: Props) {
   const { theme } = useTheme();
+  const { showToast } = useToast();
+  const { width } = useWindowDimensions();
+  const isWide = width >= 768;
+
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [staff, setStaff] = useState<string[]>([]);
-  const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Appointment | null>(null);
-  const [viewingAppointment, setViewingAppointment] = useState<Appointment | null>(null);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
   // form
-  const [date, setDate] = useState<string>("");
-  const [time, setTime] = useState<string>("");
+  const [date, setDate] = useState<string>(getLocalDate());
+  const [time, setTime] = useState<string>(getLocalTime());
   const [type, setType] = useState<Appointment["type"]>("checkup");
   const [status, setStatus] = useState<Appointment["status"]>("scheduled");
   const [assignedStaff, setAssignedStaff] = useState<string>("");
+  const [assignedStaffQuery, setAssignedStaffQuery] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
+  const [showReasonDropdown, setShowReasonDropdown] = useState<boolean>(false);
 
   const load = async () => {
     const all = await storage.getAppointments();
@@ -44,52 +52,87 @@ export default function AppointmentsTab({ petId }: Props) {
     const s = await storage.getStaff();
     const names = Array.isArray(s) ? s.map((x:any) => typeof x === 'string' ? x : x.name) : [];
     setStaff(names.length ? names : ["Dr. Sarah Johnson", "Dr. Michael Chen"]);
+    const inv = await storage.getInventory().catch(() => []);
+    const invList = Array.isArray(inv) ? inv : [];
+    setInventory(invList as InventoryItem[]);
   };
 
-  useEffect(() => { load(); }, [petId]);
+  useEffect(() => {
+    load();
+  }, [petId]);
+
+  useEffect(() => {
+    if (editing) return;
+    if (!date) return;
+    if (!time) {
+      setTime(getLocalTime());
+    }
+  }, [editing, date, time]);
+
+  const assignedStaffMatches = assignedStaffQuery.trim().length >= 2
+    ? staff
+        .filter((s) => s.toLowerCase().includes(assignedStaffQuery.trim().toLowerCase()))
+        .slice(0, 8)
+    : [];
+
+  const reasonMatches = notes.trim().length >= 2
+    ? inventory
+        .filter((item) => String(item.name || '').toLowerCase().includes(notes.trim().toLowerCase()))
+        .slice(0, 8)
+    : [];
 
   const openAdd = () => {
     setEditing(null);
-    setDate(new Date().toISOString().split('T')[0]);
-    setTime(new Date().toISOString().split('T')[1].slice(0,5));
+    setDate(getLocalDate());
+    setTime(getLocalTime());
     setType('checkup');
     setStatus('scheduled');
     setAssignedStaff(staff[0] || '');
+    setAssignedStaffQuery('');
     setNotes('');
-    setShowModal(true);
   };
 
   const handleSave = async () => {
-    if (!date || !time) { Alert.alert('Validation', 'Please enter date and time'); return; }
-
-    if (editing) {
-      const updates = { date, time, type, status, notes, assignedStaff };
-      await storage.updateAppointment(editing.id, updates as any);
-      try { await sync.enqueueUpdate('appointments', editing.id, updates); } catch (e) { console.warn('enqueue appointment update failed', e); }
-      setAppointments((p) => p.map((x) => x.id === editing.id ? { ...x, ...updates } as Appointment : x));
-      setShowModal(false);
+    if (!date || !time) {
+      showToast('Missing required fields', 'warning');
       return;
     }
 
-    const pet = await storage.getPets();
-    const petObj = pet.find((p) => p.id === petId);
-    const newAppt: Appointment = {
-      id: Date.now().toString(),
-      petId: petId || 'unknown',
-      petName: petObj?.name || '',
-      petSpecies: petObj?.species || 'other',
-      ownerName: petObj?.owner || '',
-      date,
-      time,
-      type,
-      status,
-      assignedStaff,
-      notes,
-    };
+    try {
+      if (editing) {
+        const updates = { date, time, type, status, notes, assignedStaff };
+        await storage.updateAppointment(editing.id, updates as any);
+        setAppointments((p) => p.map((x) => x.id === editing.id ? { ...x, ...updates } as Appointment : x));
+        setEditing(null);
+        await load(); // Reload to verify backend persistence
+        return;
+      }
 
-    const saved = await storage.addAppointment(newAppt as any);
-    setAppointments((p) => [saved, ...p]);
-    setShowModal(false);
+      const pet = await storage.getPets();
+      const petObj = pet.find((p) => p.id === petId);
+      const newAppt: Appointment = {
+        id: Date.now().toString(),
+        petId: petId || 'unknown',
+        petName: petObj?.name || '',
+        petSpecies: petObj?.species || 'other',
+        ownerName: petObj?.owner || '',
+        date,
+        time,
+        type,
+        status,
+        assignedStaff,
+        notes,
+      };
+
+      const saved = await storage.addAppointment(newAppt as any);
+      setAppointments((p) => [saved, ...p]);
+      setEditing(null);
+      openAdd();
+      await load(); // Reload to verify backend persistence
+    } catch (error) {
+      console.error('Failed to save appointment:', error);
+      showToast('Failed to save appointment', 'error');
+    }
   };
 
   const startEdit = (a: Appointment) => {
@@ -99,8 +142,8 @@ export default function AppointmentsTab({ petId }: Props) {
     setType(a.type);
     setStatus(a.status);
     setAssignedStaff(a.assignedStaff || staff[0] || '');
+    setAssignedStaffQuery(a.assignedStaff || '');
     setNotes(a.notes || '');
-    setShowModal(true);
   };
 
   const markCompleted = async (a: Appointment) => {
@@ -149,226 +192,242 @@ export default function AppointmentsTab({ petId }: Props) {
     }
   };
 
-  const handleDeleteAppointment = (id: string) => {
-    setDeleteTargetId(id);
-    setShowDeleteConfirm(true);
-  };
-
-  const performDeleteAppointment = async () => {
-    if (!deleteTargetId) return;
-    try {
-      await storage.deleteAppointment(deleteTargetId);
-      const updated = appointments.filter(a => a.id !== deleteTargetId);
-      setAppointments(updated);
-      setShowDeleteConfirm(false);
-      setDeleteTargetId(null);
-    } catch (error) {
-      console.error('Error deleting appointment:', error);
-      alert('Failed to delete appointment. Please try again.');
-      setShowDeleteConfirm(false);
-      setDeleteTargetId(null);
+  const handleDeleteAppointment = async (id: string) => {
+    if (Platform.OS === 'web') {
+      const confirmed = confirm('Delete Appointment?\n\nThis action cannot be undone. This appointment will be permanently removed.');
+      if (!confirmed) return;
+      try {
+        await storage.deleteAppointment(id);
+        await load(); // Reload to verify backend deletion
+      } catch (error) {
+        console.error('Error deleting appointment:', error);
+        alert('Failed to delete appointment. Please try again.');
+      }
+    } else {
+      Alert.alert(
+        'Delete Appointment',
+        'This action cannot be undone. This appointment will be permanently removed.',
+        [
+          { text: 'Cancel', onPress: () => {} },
+          {
+            text: 'Delete',
+            onPress: async () => {
+              try {
+                await storage.deleteAppointment(id);
+                await load(); // Reload to verify backend deletion
+              } catch (error) {
+                console.error('Error deleting appointment:', error);
+                alert('Failed to delete appointment. Please try again.');
+              }
+            },
+            style: 'destructive',
+          },
+        ]
+      );
     }
   };
 
   return (
     <View style={{ marginTop: Spacing.lg }}>
-      <Button onPress={openAdd} style={{ marginBottom: Spacing.lg }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Feather name="plus" size={16} color={theme.buttonText} style={{ marginRight: 6 }} />
-          <ThemedText type="body" style={{ color: theme.buttonText }}>Add Appointment</ThemedText>
-        </View>
-      </Button>
-
-      {appointments.length === 0 ? (
-        <View style={{ alignItems: 'center', paddingVertical: Spacing['5xl'] }}>
-          <ThemedText type="body" style={{ color: theme.textSecondary }}>No appointments recorded</ThemedText>
-        </View>
-      ) : (
-        appointments.map((a) => (
-          <View key={a.id} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <ThemedText type="body" style={{ fontWeight: '600' }}>{a.date} • {a.time}</ThemedText>
-              <ThemedText type="small" style={{ color: theme.textSecondary }}>{a.status.toUpperCase()}</ThemedText>
-            </View>
-            <View style={{ marginTop: Spacing.xs, flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-              <ThemedText type="small" style={{ color: theme.textSecondary }}>{a.type} •</ThemedText>
-              <View style={{ flexDirection: 'row', marginLeft: Spacing.sm }}>
-                {['scheduled','in_progress','completed','cancelled'].map(s => (
-                  <View key={s} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: BorderRadius.md, marginRight: Spacing.xs, backgroundColor: a.status === s ? theme.primary : theme.backgroundSecondary }}>
-                    <ThemedText type="small" style={{ color: a.status === s ? theme.buttonText : theme.textSecondary, fontWeight: a.status === s ? '700' : '400' }}>{s.replace('_',' ')}</ThemedText>
-                  </View>
-                ))}
-              </View>
-            </View>
-            {a.notes ? <ThemedText type="small" style={{ marginTop: Spacing.sm }}>{a.notes}</ThemedText> : null}
-            <View style={{ flexDirection: 'row', marginTop: Spacing.md }}>
-              <Pressable onPress={() => setViewingAppointment(a)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="eye" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText></Pressable>
-              <Pressable onPress={() => startEdit(a)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="edit-2" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText></Pressable>
-              <Pressable onPress={() => handlePrintAppointment(a)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}><Feather name="printer" size={14} color={theme.primary} /><ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Print</ThemedText></Pressable>
-              <Pressable onPress={() => handleDeleteAppointment(a.id)} style={{ flexDirection: 'row', alignItems: 'center' }}><Feather name="trash-2" size={14} color={theme.danger} /><ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>Delete</ThemedText></Pressable>
-            </View>
-          </View>
-        ))
-      )}
-
-      <Modal visible={showModal} animationType="slide" transparent={true} onRequestClose={() => setShowModal(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={() => setShowModal(false)} />
-          <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight: '90%', paddingBottom: Spacing.lg }}>
-            <ScrollView contentContainerStyle={{ padding: Spacing.lg }}>
-              <ThemedText type="h3">{editing ? 'Edit Appointment' : 'Add Appointment'}</ThemedText>
-              <ThemedTextInput value={date} onChangeText={setDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
-              <ThemedTextInput value={time} onChangeText={setTime} placeholder="Time (HH:MM)" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, color: theme.text }} />
-
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Appointment type</ThemedText>
-              <ScrollView horizontal style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
-                {['checkup','procedure','vaccination','deworming'].map(t => (
-                  <Pressable key={t} onPress={() => setType(t as any)} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: type === t ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
-                    <ThemedText type="small" style={{ color: type === t ? theme.buttonText : theme.text }}>{t}</ThemedText>
-                  </Pressable>
-                ))}
-              </ScrollView>
-
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Status</ThemedText>
-              <ScrollView horizontal style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
-                {['scheduled','in_progress','completed','cancelled'].map(s => (
-                  <Pressable key={s} onPress={() => setStatus(s as any)} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: status === s ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
-                    <ThemedText type="small" style={{ color: status === s ? theme.buttonText : theme.text }}>{s}</ThemedText>
-                  </Pressable>
-                ))}
-              </ScrollView>
-
-              <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: Spacing.sm }}>Assigned staff</ThemedText>
-              <ScrollView horizontal style={{ marginTop: Spacing.sm, marginBottom: Spacing.sm }}>
-                {staff.map(s => (
-                  <Pressable key={s} onPress={() => setAssignedStaff(s)} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: assignedStaff === s ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
-                    <ThemedText type="small" style={{ color: assignedStaff === s ? theme.buttonText : theme.text }}>{s}</ThemedText>
-                  </Pressable>
-                ))}
-              </ScrollView>
-
-              <ThemedTextInput value={notes} onChangeText={setNotes} placeholder="Notes / instructions" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginTop: Spacing.sm, height: 100, color: theme.text }} />
-
-              <View style={{ flexDirection: 'row', marginTop: Spacing.md, gap: Spacing.md }}>
-                <Button onPress={handleSave} style={{ flex: 1 }}>Save</Button>
-                <Button onPress={async () => {
-                  await handleSave();
-                  try {
-                    const pet = await storage.getPet(petId);
-                    const clinic = await storage.getDoctor();
-                    const petObj = pet || { name: '', age: '', type: '', owner: '', ref: 'N/A' };
-                    const apt: Appointment = {
-                      id: editing?.id || Date.now().toString(),
-                      petId: petId || 'unknown',
-                      petName: petObj.name,
-                      petSpecies: petObj.species || 'unknown',
-                      ownerName: petObj.owner || '',
-                      date,
-                      time,
-                      type: type as any,
-                      status: status as any,
-                      assignedStaff,
-                      notes
-                    };
-                    const reportData = {
-                      patient: {
-                        ref: (petObj as any).ref || 'N/A',
-                        ownerName: petObj.owner || 'N/A',
-                        phoneNumber: (petObj as any).ownerPhone || 'N/A',
-                        email: (petObj as any).ownerEmail || 'N/A',
-                        petName: petObj.name || 'N/A',
-                        petSpecies: petObj.species || 'N/A',
-                        petBreed: petObj.breed || 'N/A',
-                        petGender: petObj.gender || 'N/A',
-                        petDOB: petObj.dob,
-                        petWeight: petObj.weight,
-                        petNeutered: petObj.neutered || false,
-                        microchipId: petObj.microchipId || '',
-                        allergies: petObj.allergies || [],
-                        insurance: petObj.insurance || 'None',
-                      },
-                      clinic: {
-                        clinicName: clinic?.clinicName || 'Clinic Name',
-                        email: clinic?.email || '',
-                        contactInfo: clinic?.phoneNumber || '',
-                        photoUrl: clinic?.photoUrl || '',
-                      },
-                      appointments: [apt],
-                    };
-                    const html = buildAppointmentReportHtml(reportData as any);
-                    const blob = new Blob([html], { type: 'text/html' });
-                    const url = URL.createObjectURL(blob);
-                    window.open(url, '_blank');
-                  } catch (error) {
-                    console.error('Error generating appointment report:', error);
-                    Alert.alert('Error', 'Failed to generate appointment report');
-                  }
-                }} style={{ flex: 1 }}>Save & Print</Button>
-                <Button onPress={() => setShowModal(false)}>Cancel</Button>
-              </View>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal visible={!!viewingAppointment} animationType="fade" transparent={true} onRequestClose={() => setViewingAppointment(null)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400 }}>
-            {viewingAppointment && (
-              <>
-                <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>Appointment Details</ThemedText>
-                <View style={{ marginBottom: Spacing.md }}>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Date & Time</ThemedText>
-                  <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingAppointment.date} • {viewingAppointment.time}</ThemedText>
-                </View>
-                <View style={{ marginBottom: Spacing.md }}>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Type</ThemedText>
-                  <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingAppointment.type}</ThemedText>
-                </View>
-                <View style={{ marginBottom: Spacing.md }}>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Status</ThemedText>
-                  <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingAppointment.status}</ThemedText>
-                </View>
-                <View style={{ marginBottom: Spacing.md }}>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Assigned Staff / Owner</ThemedText>
-                  <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingAppointment.assignedStaff || viewingAppointment.ownerName || '—'}</ThemedText>
-                </View>
-                {viewingAppointment.notes && (
-                  <View style={{ marginBottom: Spacing.md }}>
-                    <ThemedText type="small" style={{ color: theme.textSecondary }}>Notes</ThemedText>
-                    <ThemedText type="body" style={{ marginTop: Spacing.xs }}>{viewingAppointment.notes}</ThemedText>
-                  </View>
-                )}
-                <Pressable onPress={() => setViewingAppointment(null)} style={{ paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.primary, alignItems: 'center' }}>
-                  <ThemedText type="body" style={{ color: theme.buttonText, fontWeight: '600' }}>Close</ThemedText>
-                </Pressable>
-              </>
+      <View style={{ flexDirection: isWide ? 'row' : 'column', gap: Spacing.lg, alignItems: 'flex-start' }}>
+        {/* LEFT COLUMN - FORM (ALWAYS VISIBLE, 50% WIDTH) */}
+        <View style={{ width: isWide ? '50%' : '100%', minWidth: 280, paddingHorizontal: Spacing.md }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md }}>
+            <ThemedText type="h3">{editing ? 'Edit Appointment' : 'Add Appointment'}</ThemedText>
+            {editing && (
+              <Pressable onPress={() => openAdd()}>
+                <ThemedText type="small" style={{ color: theme.primary }}>Clear</ThemedText>
+              </Pressable>
             )}
           </View>
-        </View>
-      </Modal>
 
-      <Modal visible={showDeleteConfirm} animationType="fade" transparent={true} onRequestClose={() => setShowDeleteConfirm(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg }}>
-          <View style={{ backgroundColor: theme.backgroundRoot, borderRadius: BorderRadius.lg, padding: Spacing.lg, width: '100%', maxWidth: 400 }}>
-            <View style={{ marginBottom: Spacing.lg }}>
-              <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.dangerLight, justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.md }}>
-                <Feather name="trash-2" size={24} color={theme.danger} />
+          <ScrollView style={{ maxHeight: 600 }}>
+            <View
+              style={{
+                flexDirection: width >= 720 ? 'row' : 'column',
+                gap: Spacing.sm,
+                marginBottom: Spacing.md,
+                alignItems: width >= 720 ? 'center' : 'stretch',
+              }}
+            >
+              <View style={{ width: '100%', maxWidth: width >= 720 ? 220 : undefined, minWidth: width >= 720 ? 180 : undefined }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Date *{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                    *
+                  </ThemedText>
+                </View>
+                <DateInput 
+                  value={date} 
+                  onChangeText={setDate} 
+                  placeholder="Date (YYYY-MM-DD)"
+                  placeholderTextColor={theme.textSecondary}
+                  style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md }}
+                />
               </View>
-              <ThemedText type="h3" style={{ marginBottom: Spacing.sm }}>Delete Appointment?</ThemedText>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>This action cannot be undone. This appointment will be permanently removed.</ThemedText>
+
+              <View style={{ flex: 1, width: '100%', minWidth: width >= 720 ? 240 : undefined }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Time *{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                    *
+                  </ThemedText>
+                </View>
+                <TimeInput12Hour value={time} onChange={setTime} />
+              </View>
             </View>
-            <View style={{ flexDirection: 'row', gap: Spacing.md }}>
-              <Pressable onPress={() => setShowDeleteConfirm(false)} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>Cancel</ThemedText>
-              </Pressable>
-              <Pressable onPress={performDeleteAppointment} style={{ flex: 1, paddingVertical: Spacing.md, borderRadius: BorderRadius.md, backgroundColor: theme.danger, alignItems: 'center' }}>
-                <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>Delete</ThemedText>
-              </Pressable>
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                Appointment type{' '}
+              </ThemedText>
+              <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+              </ThemedText>
             </View>
-          </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: Spacing.md }}>
+              {['checkup','procedure','vaccination','deworming'].map(t => (
+                <Pressable key={t} onPress={() => setType(t as any)} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: type === t ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
+                  <ThemedText type="small" style={{ color: type === t ? theme.buttonText : theme.text, textTransform: 'capitalize' }}>{t}</ThemedText>
+                </Pressable>
+              ))}
+            </ScrollView>
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                Reason{' '}
+              </ThemedText>
+              <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+              </ThemedText>
+            </View>
+            <ThemedTextInput
+              value={notes}
+              onChangeText={(text) => {
+                setNotes(text);
+                if (text.trim().length >= 2) {
+                  setShowReasonDropdown(true);
+                } else {
+                  setShowReasonDropdown(false);
+                }
+              }}
+              placeholder="Type reason or search inventory"
+              placeholderTextColor={theme.textSecondary}
+              style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, padding: Spacing.md, marginBottom: Spacing.sm }}
+            />
+            {showReasonDropdown && reasonMatches.length > 0 && (
+              <View style={{ marginBottom: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                <ScrollView style={{ maxHeight: 160 }}>
+                  {reasonMatches.map((item) => (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => {
+                        setNotes(item.name || '');
+                        setShowReasonDropdown(false);
+                      }}
+                      style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                    >
+                      <ThemedText type="small">{item.name}</ThemedText>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                Status{' '}
+              </ThemedText>
+              <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+              </ThemedText>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: Spacing.md }}>
+              {['scheduled','in_progress','completed','cancelled'].map(s => (
+                <Pressable key={s} onPress={() => setStatus(s as any)} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: status === s ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
+                  <ThemedText type="small" style={{ color: status === s ? theme.buttonText : theme.text, textTransform: 'capitalize' }}>{s.replace('_',' ')}</ThemedText>
+                </Pressable>
+              ))}
+            </ScrollView>
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.sm }}>
+              <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                Assigned staff{' '}
+              </ThemedText>
+              <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+              </ThemedText>
+            </View>
+            <ThemedTextInput
+              value={assignedStaffQuery}
+              onChangeText={(text) => {
+                setAssignedStaffQuery(text);
+                setAssignedStaff(text);
+              }}
+              placeholder="Search staff name"
+              placeholderTextColor={theme.textSecondary}
+              style={{ borderWidth: 1, borderColor: theme.border, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: theme.text, marginBottom: Spacing.md }}
+            />
+            {assignedStaffMatches.length > 0 && (
+              <View style={{ marginTop: -Spacing.md, marginBottom: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                {assignedStaffMatches.map((name) => (
+                  <Pressable
+                    key={name}
+                    onPress={() => {
+                      setAssignedStaff(name);
+                      setAssignedStaffQuery(name);
+                    }}
+                    style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                  >
+                    <ThemedText type="small">{name}</ThemedText>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+
+            <Button onPress={handleSave} style={{ marginBottom: Spacing.md }}>
+              <ThemedText type="body" style={{ color: theme.buttonText }}>{editing ? 'Update Appointment' : 'Save Appointment'}</ThemedText>
+            </Button>
+          </ScrollView>
         </View>
-      </Modal>
+
+        {/* RIGHT COLUMN - HISTORY LIST (50% WIDTH) */}
+        <View style={{ width: isWide ? '50%' : '100%', minWidth: 280, paddingHorizontal: Spacing.md }}>
+          <ThemedText type="h3" style={{ marginBottom: Spacing.md }}>History</ThemedText>
+
+          {appointments.length === 0 ? (
+            <View style={{ alignItems: 'center', paddingVertical: Spacing['5xl'] }}>
+              <Feather name="calendar" size={40} color={theme.textSecondary} />
+              <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.md }}>No appointments recorded</ThemedText>
+            </View>
+          ) : (
+            <ScrollView>
+              {appointments.map((a) => (
+                <View key={a.id} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.sm }}>
+                    <ThemedText type="body" style={{ fontWeight: '600' }}>{`${a.date} - ${format24To12(a.time)}`}</ThemedText>
+                    <View style={{ paddingHorizontal: Spacing.sm, paddingVertical: 4, borderRadius: BorderRadius.sm, backgroundColor: a.status === 'completed' ? theme.success + '20' : a.status === 'cancelled' ? theme.danger + '20' : theme.primary + '20' }}>
+                      <ThemedText type="small" style={{ color: a.status === 'completed' ? theme.success : a.status === 'cancelled' ? theme.danger : theme.primary, fontWeight: '600', textTransform: 'capitalize' }}>{a.status.replace('_',' ')}</ThemedText>
+                    </View>
+                  </View>
+                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm, textTransform: 'capitalize' }}>{a.type}</ThemedText>
+                  {a.notes && <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.md }}>Reason: {a.notes}</ThemedText>}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginTop: Spacing.md }}>
+                    <ActionPill label="View" icon="eye" onPress={() => startEdit(a)} />
+                    <ActionPill label="Edit" icon="edit-2" onPress={() => startEdit(a)} />
+                    <ActionPill label="Print" icon="printer" onPress={() => handlePrintAppointment(a)} />
+                    <ActionPill label="Delete" icon="trash-2" tone="danger" onPress={() => handleDeleteAppointment(a.id)} />
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+        </View>
+      </View>
     </View>
   );
 }

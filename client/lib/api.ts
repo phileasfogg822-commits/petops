@@ -9,7 +9,7 @@ function getAPIBaseUrl(): string {
   const baseUrl = getApiUrl();
   console.log('[API] getAPIBaseUrl - baseUrl:', baseUrl);
   // Append /api only if not already present
-  const finalUrl = baseUrl && !baseUrl.endsWith('/api') ? `${baseUrl}/api` : baseUrl || 'http://localhost:5000/api';
+  const finalUrl = baseUrl && !baseUrl.endsWith('/api') ? `${baseUrl}/api` : baseUrl || 'http://localhost:5002/api';
   console.log('[API] getAPIBaseUrl - final URL:', finalUrl);
   return finalUrl;
 }
@@ -32,6 +32,7 @@ async function request<T>(
   try {
     const headers: HeadersInit = {
       'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache',
       ...fetchOptions.headers,
     };
 
@@ -125,8 +126,9 @@ export const api = {
     return request<any[]>(endpoint, { token });
   },
 
-  async getPet(token: string, petId: string): Promise<any> {
-    return request(`/pets/${petId}`, { token });
+  async getPet(token: string, petId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId ? `/pets/by-id/${petId}?clinicId=${encodeURIComponent(clinicId)}` : `/pets/by-id/${petId}`;
+    return request(endpoint, { token });
   },
 
   async addPet(token: string, pet: any): Promise<any> {
@@ -196,6 +198,21 @@ export const api = {
   // Generic add methods expected by dataSync
   async addInventoryItem(token: string, item: any): Promise<any> {
     return request('/inventory', { method: 'POST', body: JSON.stringify(item), token });
+  },
+
+  async updateInventoryItem(token: string, itemId: string, updates: any): Promise<any> {
+    return request(`/inventory/${itemId}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+      token,
+    });
+  },
+
+  async deleteInventoryItem(token: string, itemId: string, clinicId?: string): Promise<any> {
+    const endpoint = clinicId
+      ? `/inventory/${itemId}?clinicId=${encodeURIComponent(clinicId)}`
+      : `/inventory/${itemId}`;
+    return request(endpoint, { method: 'DELETE', token });
   },
 
   async addPrescription(token: string, prescription: any): Promise<any> {
@@ -404,6 +421,14 @@ export const api = {
   },
 
   /**
+   * Broadcasts / Notifications
+   */
+  async getBroadcasts(token: string, clinicId?: string): Promise<any[]> {
+    const endpoint = clinicId ? `/broadcasts/${clinicId}` : '/broadcasts';
+    return request<any[]>(endpoint, { token });
+  },
+
+  /**
    * Diagnoses
    */
   async getDiagnoses(token: string, clinicId?: string): Promise<any[]> {
@@ -459,6 +484,64 @@ export const api = {
   async deleteProcedure(token: string, procedureId: string, clinicId?: string): Promise<void> {
     const endpoint = clinicId ? `/procedures/${procedureId}?clinicId=${clinicId}` : `/procedures/${procedureId}`;
     return request(endpoint, { method: 'DELETE', token });
+  },
+
+  /**
+   * Pet Insurance
+   */
+  async getInsurancePolicies(token: string, clinicId: string, petId: string): Promise<any[]> {
+    return request<any[]>(`/insurance/${clinicId}/${petId}`, { token });
+  },
+
+  async getActiveInsurancePolicy(token: string, clinicId: string, petId: string): Promise<any | null> {
+    return request<any>(`/insurance/active/${clinicId}/${petId}`, { token });
+  },
+
+  async addInsurancePolicy(token: string, payload: any): Promise<any> {
+    return request('/insurance', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      token,
+    });
+  },
+
+  async updateInsurancePolicy(token: string, insuranceId: string, payload: any): Promise<any> {
+    return request(`/insurance/${insuranceId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+      token,
+    });
+  },
+
+  async uploadInsurancePolicyDocument(token: string, insuranceId: string, payload: any): Promise<any> {
+    return request(`/insurance/${insuranceId}/upload-document`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      token,
+    });
+  },
+
+  async getInsurancePolicyDocuments(token: string, insuranceId: string, clinicId: string): Promise<any[]> {
+    return request<any[]>(`/insurance/${insuranceId}/documents?clinicId=${encodeURIComponent(clinicId)}`, { token });
+  },
+
+  async deleteInsurancePolicyDocument(token: string, insuranceId: string, documentId: string, clinicId: string): Promise<any> {
+    return request(`/insurance/${insuranceId}/documents/${documentId}?clinicId=${encodeURIComponent(clinicId)}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+
+  async getInsuranceClaims(token: string, clinicId: string, petId: string): Promise<any[]> {
+    return request<any[]>(`/insurance-claims/${clinicId}/${petId}`, { token });
+  },
+
+  async generateInsuranceClaimFromBill(token: string, payload: any): Promise<any> {
+    return request('/insurance-claims/generate-from-bill', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      token,
+    });
   },
 
   /**

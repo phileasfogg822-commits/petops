@@ -1,27 +1,41 @@
 services:
   postgres:
     image: postgres:15
-    container_name: clinic-companion-postgres
+    container_name: thepetops-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data_app2:/var/lib/postgresql/data
 
   app:
     build: .
-    container_name: clinic-companion-app
+    container_name: thepetops-app
     restart: unless-stopped
     env_file:
       - .env
     ports:
-      - "5000:5000"
+      - "5002:5000"
+    depends_on:
+      - postgres
+
+  app_replica:
+    build:
+      context: .
+      args:
+        USE_DIST: "1"
+    container_name: thepetops-app-5003
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "5003:5000"
     depends_on:
       - postgres
 
 volumes:
-  postgres_data:
+  postgres_data_app2:

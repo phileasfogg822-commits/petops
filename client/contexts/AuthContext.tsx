@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api } from "@/lib/api";
 import {
   setCurrentClinicId,
@@ -7,17 +8,7 @@ import {
   flushMissingClinicQueue,
   storage,
 } from "@/lib/storage";
-
-interface Doctor {
-  id: string;
-  username: string;
-  name: string;
-  email?: string;
-  phone?: string;
-  specialization?: string;
-  avatarUrl?: string;
-  clinicId?: string;
-}
+import type { Doctor } from "@/types";
 
 interface AuthContextType {
   isAuthenticated: boolean;
@@ -29,10 +20,14 @@ interface AuthContextType {
   authToken: string | null;
   login: (doctor: Doctor, token: string) => Promise<void>;
   logout: () => Promise<void>;
-  updateDoctor: (updates: Partial<Doctor>) => void;
+  updateDoctor: (updates: Partial<Doctor>) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+const AUTH_TOKEN_KEY = "authToken";
+const DOCTOR_KEY = "doctor";
+const AUTH_VALIDATION_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 interface AuthProviderProps {
   children: ReactNode;
@@ -47,6 +42,19 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const healthCheckIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
   const clinicIdRetryRef = React.useRef<NodeJS.Timeout | null>(null);
   const clinicIdRetryAttemptsRef = React.useRef(0);
+  const authValidationIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
+
+  const normalizeDoctor = (raw: any): Doctor => ({
+    id: String(raw?.id || ""),
+    name: String(raw?.name || raw?.username || "Unknown Doctor"),
+    email: String(raw?.email || ""),
+    specialization: String(raw?.specialization || "General"),
+    clinicName: String(raw?.clinicName || ""),
+    workingHours: String(raw?.workingHours || ""),
+    contactInfo: String(raw?.contactInfo || raw?.phone || ""),
+    photoUrl: raw?.photoUrl || raw?.avatarUrl,
+    clinicId: raw?.clinicId,
+  });
 
   // Health check - verify backend is available
   const checkBackendHealth = async () => {
@@ -58,11 +66,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
       console.error("🔴 Backend health check failed:", error);
       setIsBackendAvailable(false);
       setBackendError(error instanceof Error ? error.message : "Backend unavailable");
-
-      // Force logout if backend becomes unavailable
-      if (token && doctor) {
-        await forceLogout();
-      }
     }
   };
 
@@ -93,6 +96,36 @@ export function AuthProvider({ children }: AuthProviderProps) {
     clinicIdRetryAttemptsRef.current = 0;
   };
 
+  const stopAuthValidation = () => {
+    if (authValidationIntervalRef.current) {
+      clearInterval(authValidationIntervalRef.current);
+      authValidationIntervalRef.current = null;
+    }
+  };
+
+  const startAuthValidation = (authToken: string, doctorId: string) => {
+    if (authValidationIntervalRef.current) return;
+    authValidationIntervalRef.current = setInterval(async () => {
+      try {
+        const refreshed = await api.getDoctor(authToken, doctorId);
+        if (refreshed) {
+          const normalized = normalizeDoctor(refreshed);
+          setDoctor(normalized);
+          setDoctorContext(normalized);
+          await AsyncStorage.setItem(DOCTOR_KEY, JSON.stringify(normalized));
+        }
+      } catch (error) {
+        const status = (error as { status?: number })?.status;
+        if (status === 401 || status === 403) {
+          console.warn("🔴 Auth validation failed; clearing session.");
+          await clearAuthState();
+        } else {
+          console.warn("⚠️ Auth validation failed (non-auth error):", error);
+        }
+      }
+    }, AUTH_VALIDATION_INTERVAL_MS);
+  };
+
   const startClinicIdRetry = (authToken: string, doctorId: string) => {
     if (clinicIdRetryRef.current) return;
     clinicIdRetryAttemptsRef.current = 0;
@@ -101,12 +134,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
       clinicIdRetryAttemptsRef.current += 1;
       try {
         const refreshed = await api.getDoctor(authToken, doctorId);
-        const clinicId = refreshed?.clinicId;
+        const clinicId = refreshed?.clinicId || refreshed?.id;
         if (clinicId) {
-          setDoctor(refreshed);
-          setDoctorContext(refreshed);
+          const normalized = normalizeDoctor(refreshed);
+          setDoctor(normalized);
+          setDoctorContext(normalized);
           setCurrentClinicId(clinicId);
-          await storage.setDoctor(refreshed);
+          await storage.setDoctor(normalized);
           await flushMissingClinicQueue();
           console.info('✅ clinicId resolved after retry; queued writes sent.');
           stopClinicIdRetry();
@@ -126,16 +160,19 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }, 10000);
   };
 
-  // Force logout when backend is unavailable
-  const forceLogout = async () => {
-    console.log("🔴 Forcing logout due to backend unavailability");
+  const clearAuthState = async () => {
     setToken(null);
     setDoctor(null);
-    setIsBackendAvailable(false);
     setAuthToken(null);
     setDoctorContext(null);
     setCurrentClinicId(null);
     stopClinicIdRetry();
+    stopAuthValidation();
+    try {
+      await AsyncStorage.multiRemove([AUTH_TOKEN_KEY, DOCTOR_KEY]);
+    } catch (error) {
+      console.warn("Failed to clear auth storage:", error);
+    }
   };
 
   useEffect(() => {
@@ -143,11 +180,27 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return () => {
       stopHealthCheckInterval();
       stopClinicIdRetry();
+      stopAuthValidation();
     };
   }, []);
 
   const checkAuth = async () => {
+    let storedToken: string | null = null;
+    let storedDoctor: Doctor | null = null;
     try {
+      storedToken = await AsyncStorage.getItem(AUTH_TOKEN_KEY);
+      const doctorRaw = await AsyncStorage.getItem(DOCTOR_KEY);
+      storedDoctor = doctorRaw ? (JSON.parse(doctorRaw) as Doctor) : null;
+
+      if (storedToken && storedDoctor) {
+        setToken(storedToken);
+        setDoctor(storedDoctor);
+        setAuthToken(storedToken);
+        setDoctorContext(storedDoctor);
+        setCurrentClinicId(storedDoctor.clinicId || storedDoctor.id || null);
+        startAuthValidation(storedToken, storedDoctor.id);
+      }
+
       // Check backend first
       await api.healthCheck();
       setIsBackendAvailable(true);
@@ -156,8 +209,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
       console.error("❌ Backend unavailable or auth check failed:", error);
       setIsBackendAvailable(false);
       setBackendError(error instanceof Error ? error.message : "Backend unavailable");
-      setToken(null);
-      setDoctor(null);
     } finally {
       setIsLoading(false);
     }
@@ -171,7 +222,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setBackendError(null);
 
       // Set clinic context for storage isolation
-      const resolvedClinicId = doctorData.clinicId || null;
+      const normalizedDoctor = normalizeDoctor(doctorData);
+      const resolvedClinicId = normalizedDoctor.clinicId || normalizedDoctor.id || null;
       setCurrentClinicId(resolvedClinicId);
       if (resolvedClinicId) {
         console.log(`🏥 Switched to clinic: ${resolvedClinicId}`);
@@ -180,11 +232,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
         startClinicIdRetry(authToken, doctorData.id);
       }
 
-      setDoctor(doctorData);
+      setDoctor(normalizedDoctor);
       setToken(authToken);
       setAuthToken(authToken);
-      setDoctorContext(doctorData);
-      await storage.setDoctor(doctorData);
+      setDoctorContext(normalizedDoctor);
+      await storage.setDoctor(normalizedDoctor);
+      await AsyncStorage.setItem(AUTH_TOKEN_KEY, authToken);
+      await AsyncStorage.setItem(DOCTOR_KEY, JSON.stringify(normalizedDoctor));
+      startAuthValidation(authToken, normalizedDoctor.id);
 
       // Start health checks after successful login
       startHealthCheckInterval();
@@ -202,11 +257,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     console.log("🔴 Logout initiated");
     stopHealthCheckInterval();
     stopClinicIdRetry();
-    setToken(null);
-    setDoctor(null);
-    setAuthToken(null);
-    setDoctorContext(null);
-    setCurrentClinicId(null);
+    await clearAuthState();
   };
 
   const updateDoctor = async (updates: Partial<Doctor>) => {
@@ -215,6 +266,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setDoctor(updatedDoctor);
       setDoctorContext(updatedDoctor);
       await storage.setDoctor(updatedDoctor);
+      await AsyncStorage.setItem(DOCTOR_KEY, JSON.stringify(updatedDoctor));
     }
   };
 

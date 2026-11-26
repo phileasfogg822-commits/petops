@@ -91,10 +91,9 @@ export default function StaffScreen() {
     if (!deleteTargetId) return;
     try {
       setLoading(true);
-      const updated = staff.filter(s => s.id !== deleteTargetId);
-      setStaff(updated);
-      await storage.setStaff(updated);
+      await storage.deleteStaff(deleteTargetId);
       try { await sync.enqueueDelete('staff', deleteTargetId); } catch (e) { console.warn('enqueue staff delete failed', e); }
+      await load();
       setShowDeleteConfirm(false);
       setDeleteTargetId(null);
     } catch (error) {

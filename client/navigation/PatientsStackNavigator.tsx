@@ -21,7 +21,7 @@ export default function PatientsStackNavigator() {
         name="PatientsList"
         component={PatientsScreen}
         options={{
-          headerTitle: "Patients",
+          headerShown: false,
         }}
       />
       <Stack.Screen

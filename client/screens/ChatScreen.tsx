@@ -77,7 +77,7 @@ export default function ChatScreen() {
 
   const clearChat = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    await storage.clearChatMessages();
+    await storage.setChatMessages([]);
     setMessages([]);
   };
 

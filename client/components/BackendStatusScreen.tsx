@@ -99,10 +99,10 @@ export default function BackendStatusScreen({ onRetry, errorMessage }: BackendSt
             <Feather 
               name={isRetrying ? 'loader' : 'refresh-cw'} 
               size={20} 
-              color="#fff" 
+              color={theme.buttonText} 
               style={{ marginRight: Spacing.sm }}
             />
-            <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>
+            <ThemedText type="body" style={{ color: theme.buttonText, fontWeight: '600' }}>
               {isRetrying ? 'Retrying...' : 'Retry Connection'}
             </ThemedText>
           </View>

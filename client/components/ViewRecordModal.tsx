@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { View, Modal, Pressable, ScrollView, Alert } from 'react-native';
 import { ThemedText } from '@/components/ThemedText';
+import { Button } from '@/components/Button';
 import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { Feather } from '@expo/vector-icons';
@@ -44,7 +45,7 @@ export interface ViewRecordModalProps {
     key: string;
     type?: 'text' | 'textarea' | 'number' | 'date' | 'time';
   }[];
-  printContentGenerator: (record: any) => string;
+  printContentGenerator?: (record: any) => string;
   onClose: () => void;
   onUpdate?: (updatedRecord: any) => Promise<void>;
   onPrint?: (record: any) => Promise<void>;
@@ -109,37 +110,6 @@ export function ViewRecordModal({
     }
   };
 
-  const handlePrint = async () => {
-    try {
-      if (onPrint) {
-        await onPrint(editedRecord);
-      } else {
-        // Default professional print using template
-        const htmlContent = generateProfessionalPrintHTML(
-          {
-            title: `${title} Record`,
-            petName: petDetails.name,
-            petAge: petDetails.age,
-            petBreed: petDetails.breed,
-            petType: petDetails.type,
-            ownerName: ownerDetails?.name,
-            contactNumber: ownerDetails?.contact,
-            doctorName,
-            timestamp: formatDate(new Date(), 'yyyy-MM-dd HH:mm:ss'),
-            content: printContentGenerator(editedRecord),
-          },
-          clinicInfo
-        );
-
-        await Print.printAsync({
-          html: htmlContent
-        });
-      }
-    } catch (error) {
-      Alert.alert('Print Error', 'Failed to print record');
-      console.error(error);
-    }
-  };
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -298,48 +268,12 @@ export function ViewRecordModal({
           >
             {!isEditing ? (
               <>
-                <Pressable
-                  onPress={() => setIsEditing(true)}
-                  style={{
-                    flex: 1,
-                    paddingVertical: Spacing.md,
-                    borderRadius: BorderRadius.md,
-                    backgroundColor: theme.primary,
-                    alignItems: 'center',
-                  }}
-                >
-                  <ThemedText type="body" style={{ color: theme.buttonText, fontWeight: '600' }}>
-                    Edit
-                  </ThemedText>
-                </Pressable>
-                <Pressable
-                  onPress={handlePrint}
-                  style={{
-                    flex: 1,
-                    paddingVertical: Spacing.md,
-                    borderRadius: BorderRadius.md,
-                    backgroundColor: theme.success,
-                    alignItems: 'center',
-                  }}
-                >
-                  <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>
-                    Print
-                  </ThemedText>
-                </Pressable>
-                <Pressable
-                  onPress={onClose}
-                  style={{
-                    flex: 1,
-                    paddingVertical: Spacing.md,
-                    borderRadius: BorderRadius.md,
-                    backgroundColor: theme.backgroundSecondary,
-                    alignItems: 'center',
-                  }}
-                >
-                  <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>
-                    Close
-                  </ThemedText>
-                </Pressable>
+                <Button onPress={() => setIsEditing(true)} style={{ flex: 1 }}>
+                  Edit
+                </Button>
+                <Button onPress={onClose} variant="secondary" style={{ flex: 1 }}>
+                  Close
+                </Button>
               </>
             ) : (
               <>
@@ -347,34 +281,31 @@ export function ViewRecordModal({
                   onPress={handleUpdate}
                   style={{
                     flex: 1,
+                    minHeight: 50,
                     paddingVertical: Spacing.md,
                     borderRadius: BorderRadius.md,
                     backgroundColor: theme.success,
+                    borderWidth: 1,
+                    borderColor: theme.success,
                     alignItems: 'center',
+                    justifyContent: 'center',
                   }}
                 >
                   <ThemedText type="body" style={{ color: '#fff', fontWeight: '600' }}>
                     Update
                   </ThemedText>
                 </Pressable>
-                <Pressable
+                <Button
                   onPress={() => {
                     setIsEditing(false);
                     setEditedRecord(record);
                     setTimestamps({});
                   }}
-                  style={{
-                    flex: 1,
-                    paddingVertical: Spacing.md,
-                    borderRadius: BorderRadius.md,
-                    backgroundColor: theme.backgroundSecondary,
-                    alignItems: 'center',
-                  }}
+                  variant="secondary"
+                  style={{ flex: 1 }}
                 >
-                  <ThemedText type="body" style={{ color: theme.text, fontWeight: '600' }}>
-                    Cancel
-                  </ThemedText>
-                </Pressable>
+                  Cancel
+                </Button>
               </>
             )}
           </View>

@@ -20,7 +20,7 @@ export default function InventoryStackNavigator() {
       <Stack.Screen
         name="InventoryView"
         component={InventoryScreen}
-        options={{ headerTitle: "Inventory" }}
+        options={{ headerShown: false }}
       />
       <Stack.Screen
         name="PetDetail"

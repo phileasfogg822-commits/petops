@@ -17,9 +17,11 @@ interface ReminderCardProps {
   onEdit?: () => void;
   onArchive?: () => void;
   onView?: () => void;
+  onDelete?: () => void;
+  hideActions?: boolean;
 }
 
-export function ReminderCard({ reminder, onToggle, onPress, onComplete, onPostpone, onEdit, onArchive, onView }: ReminderCardProps) {
+export function ReminderCard({ reminder, onToggle, onPress, onComplete, onPostpone, onEdit, onArchive, onView, onDelete, hideActions }: ReminderCardProps) {
   const { theme } = useTheme();
 
   const getTypeIcon = (): keyof typeof Feather.glyphMap => {
@@ -96,48 +98,43 @@ export function ReminderCard({ reminder, onToggle, onPress, onComplete, onPostpo
       disabled={!onPress}
     >
       <View style={[styles.iconContainer, { backgroundColor: typeColor.bg }]}>
-        <Feather name={getTypeIcon()} size={20} color={typeColor.icon} />
+        <Feather name={getTypeIcon()} size={18} color={typeColor.icon} />
       </View>
       <View style={styles.content}>
-        <ThemedText type="body" style={styles.title} numberOfLines={2}>
+        <ThemedText type="body" style={styles.title} numberOfLines={1}>
           {reminder.title}
         </ThemedText>
         <View style={styles.dateRow}>
-          <Feather name="clock" size={12} color={theme.textSecondary} />
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4 }}>
-            Due: {formatDate(reminder.dueDate)}
+          <Feather name="clock" size={11} color={theme.textSecondary} />
+          <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4, fontSize: 11 }}>
+            {formatDate(reminder.dueDate)}
           </ThemedText>
-        </View>
-        <View style={styles.actionsRow}>
-          <Pressable onPress={onComplete} style={styles.actionIcon}>
-            <Feather name="check-circle" size={16} color={theme.success} />
-          </Pressable>
-          <Pressable onPress={onView} style={styles.actionIcon}>
-            <Feather name="eye" size={16} color={theme.primary} />
-          </Pressable>
-          <Pressable onPress={onPostpone} style={styles.actionIcon}>
-            <Feather name="clock" size={16} color={theme.warning} />
-          </Pressable>
-          <Pressable onPress={onEdit} style={styles.actionIcon}>
-            <Feather name="edit-2" size={16} color={theme.primary} />
-          </Pressable>
-          <Pressable onPress={onArchive} style={styles.actionIcon}>
-            <Feather name="archive" size={16} color={theme.textSecondary} />
-          </Pressable>
+          {!hideActions && (
+            <>
+              {onComplete && (
+                <Pressable onPress={onComplete} style={styles.actionIcon}>
+                  <Feather name="check-circle" size={15} color={theme.success} />
+                </Pressable>
+              )}
+              {onPostpone && (
+                <Pressable onPress={onPostpone} style={styles.actionIcon}>
+                  <Feather name="clock" size={15} color={theme.warning} />
+                </Pressable>
+              )}
+              {onArchive && (
+                <Pressable onPress={onArchive} style={styles.actionIcon}>
+                  <Feather name="archive" size={15} color={theme.textSecondary} />
+                </Pressable>
+              )}
+              {onDelete && (
+                <Pressable onPress={onDelete} style={styles.actionIcon}>
+                  <Feather name="trash-2" size={15} color={theme.danger} />
+                </Pressable>
+              )}
+            </>
+          )}
         </View>
       </View>
-      <Pressable
-        onPress={handleToggle}
-        style={[
-          styles.checkbox,
-          {
-            backgroundColor: reminder.completed ? theme.success : "transparent",
-            borderColor: reminder.completed ? theme.success : theme.border,
-          },
-        ]}
-      >
-        {reminder.completed ? <Feather name="check" size={14} color="#FFFFFF" /> : null}
-      </Pressable>
     </Pressable>
   );
 }
@@ -146,28 +143,30 @@ const styles = StyleSheet.create({
   card: {
     flexDirection: "row",
     alignItems: "center",
-    padding: Spacing.lg,
-    borderRadius: BorderRadius.lg,
-    marginBottom: Spacing.md,
+    padding: Spacing.md,
+    borderRadius: BorderRadius.md,
+    marginBottom: Spacing.sm,
   },
   iconContainer: {
-    width: 40,
-    height: 40,
+    width: 32,
+    height: 32,
     borderRadius: BorderRadius.sm,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: Spacing.md,
+    marginRight: Spacing.sm,
   },
   content: {
     flex: 1,
   },
   title: {
     fontWeight: "500",
-    marginBottom: Spacing.xs,
+    marginBottom: 2,
+    fontSize: 13,
   },
   dateRow: {
     flexDirection: "row",
     alignItems: "center",
+    gap: Spacing.xs,
   },
   actionsRow: {
     flexDirection: "row",
@@ -176,8 +175,8 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   actionIcon: {
-    padding: 4,
-    borderRadius: 6,
+    padding: 2,
+    marginLeft: 2,
   },
   checkbox: {
     width: 24,

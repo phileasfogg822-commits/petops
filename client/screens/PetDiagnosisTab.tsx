@@ -1,16 +1,15 @@
-import React from 'react';
-import { View, ScrollView, Modal, Pressable, Platform, Alert } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, ScrollView, Pressable, Platform, useWindowDimensions, Image } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { ThemedText } from '@/components/ThemedText';
 import { Button } from '@/components/Button';
 import { ThemedTextInput } from '@/components/ThemedTextInput';
+import { TimeInput12Hour } from '@/components/TimeInput12Hour';
+import { DateInput } from '@/components/DateInput';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { useTheme } from '@/hooks/useTheme';
-import { ViewRecordModal } from '@/components/ViewRecordModal';
-import { createDiagnosisContent } from '@/lib/professionalPrintTemplate';
-import { storage } from '@/lib/storage';
+import { format24To12 } from '@/lib/timeFormat';
 import type { Diagnosis, DiagnosisAttachment } from '@/types';
-import { useState } from 'react';
 
 type Props = {
   diagnoses: Diagnosis[];
@@ -18,8 +17,6 @@ type Props = {
   openEditDiagnosis: (d: Diagnosis) => void;
   handlePrintDiagnosis: (d: Diagnosis) => void;
   handleDeleteDiagnosis: (id: string) => void;
-  showDiagnosisModal: boolean;
-  closeDiagnosisModal: () => void;
   editingDiagnosis: Diagnosis | null;
   diagnosisDate: string;
   setDiagnosisDate: (s: string) => void;
@@ -63,6 +60,8 @@ type Props = {
   setVitalsTemp: (s: string) => void;
   vitalsMm: string;
   setVitalsMm: (s: string) => void;
+  vitalsTeeth: string;
+  setVitalsTeeth: (s: string) => void;
   vitalsWeight: string;
   setVitalsWeight: (s: string) => void;
   vitalsRr: string;
@@ -71,25 +70,24 @@ type Props = {
   setVitalsRespiration: (s: string) => void;
   differentials: string[];
   setDifferentials: (d: string[]) => void;
+  newDifferential: string;
+  setNewDifferential: (s: string) => void;
   diagnosticCertainty: 'low' | 'medium' | 'high' | string;
   setDiagnosticCertainty: (s: 'low' | 'medium' | 'high' | string) => void;
   staffList: string[];
-  insets: { bottom: number };
   pet?: any;
   onUpdateDiagnosis?: (d: Diagnosis) => Promise<void>;
 };
 
 export default function PetDiagnosisTab(props: Props) {
   const { theme } = useTheme();
-  const [viewDiagnosis, setViewDiagnosis] = useState<Diagnosis | null>(null);
+  const [selectedDiagnosis, setSelectedDiagnosis] = useState<Diagnosis | null>(null);
   const {
     diagnoses,
     openAddDiagnosis,
     openEditDiagnosis,
     handlePrintDiagnosis,
     handleDeleteDiagnosis,
-    showDiagnosisModal,
-    closeDiagnosisModal,
     editingDiagnosis,
     diagnosisDate,
     setDiagnosisDate,
@@ -133,6 +131,8 @@ export default function PetDiagnosisTab(props: Props) {
     setVitalsTemp,
     vitalsMm,
     setVitalsMm,
+    vitalsTeeth,
+    setVitalsTeeth,
     vitalsWeight,
     setVitalsWeight,
     vitalsRr,
@@ -141,141 +141,301 @@ export default function PetDiagnosisTab(props: Props) {
     setVitalsRespiration,
     differentials,
     setDifferentials,
+    newDifferential,
+    setNewDifferential,
     diagnosticCertainty,
     setDiagnosticCertainty,
     staffList,
-    insets,
     pet,
     onUpdateDiagnosis,
   } = props;
+  const [staffQuery, setStaffQuery] = useState(diagnosedBy || '');
+  const [showVisitTypeOptions, setShowVisitTypeOptions] = useState(false);
+  const [showIssueTypeOptions, setShowIssueTypeOptions] = useState(false);
+  const [showCertaintyOptions, setShowCertaintyOptions] = useState(false);
+
+  const { width } = useWindowDimensions();
+  const isWide = width >= 900;
+  const columns = width >= 900 ? 3 : width >= 600 ? 2 : 1;
+  const itemWidth = `${Math.floor(100 / columns)}%` as const;
+
+  const openAttachment = async (uri?: string) => {
+    if (!uri) return;
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      try {
+        // Convert data URI to Blob for proper display
+        if (uri.startsWith('data:')) {
+          const response = await fetch(uri);
+          const blob = await response.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          window.open(blobUrl, '_blank');
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+        } else {
+          window.open(uri, '_blank');
+        }
+      } catch (error) {
+        console.error('Failed to open attachment:', error);
+        // Fallback to direct URI if blob conversion fails
+        window.open(uri, '_blank');
+      }
+    }
+  };
+
+  const vitalsFields = [
+    { label: 'HR', value: vitalsHr, onChange: setVitalsHr },
+    { label: 'CRT', value: vitalsCrt, onChange: setVitalsCrt },
+    { label: 'Temp', value: vitalsTemp, onChange: setVitalsTemp },
+    { label: 'MM', value: vitalsMm, onChange: setVitalsMm },
+    { label: 'Teeth', value: vitalsTeeth, onChange: setVitalsTeeth },
+    { label: 'Weight', value: vitalsWeight, onChange: setVitalsWeight },
+    { label: 'RR', value: vitalsRr, onChange: setVitalsRr },
+    { label: 'Respiration', value: vitalsRespiration, onChange: setVitalsRespiration },
+  ];
+
+  const staffMatches = staffQuery.trim().length >= 2
+    ? staffList
+        .filter((s) => s.toLowerCase().includes(staffQuery.trim().toLowerCase()))
+        .slice(0, 8)
+    : [];
+
+  useEffect(() => {
+    if (diagnosedBy !== staffQuery) {
+      setStaffQuery(diagnosedBy || '');
+    }
+  }, [diagnosedBy]);
+
+  useEffect(() => {
+    if (editingDiagnosis) return;
+    const now = new Date();
+    const pad = (value: number) => String(value).padStart(2, '0');
+    if (!diagnosisDate) {
+      setDiagnosisDate(now.toISOString().slice(0, 10));
+    }
+    if (!diagnosisTime) {
+      setDiagnosisTime(`${pad(now.getHours())}:${pad(now.getMinutes())}`);
+    }
+  }, [editingDiagnosis, diagnosisDate, diagnosisTime, setDiagnosisDate, setDiagnosisTime]);
 
   return (
-    <View style={{ marginTop: Spacing.lg }}>
-      <Button onPress={openAddDiagnosis} style={{ marginBottom: Spacing.lg }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Feather name="plus" size={16} color={theme.buttonText} style={{ marginRight: 6 }} />
-          <ThemedText type="body" style={{ color: theme.buttonText }}>
-            Add Diagnosis
-          </ThemedText>
-        </View>
-      </Button>
-
-      {diagnoses.length === 0 ? (
-        <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: Spacing['5xl'] }}>
-          <Feather name="activity" size={48} color={theme.textSecondary} />
-          <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.md }}>
-            No diagnosis records yet
-          </ThemedText>
-        </View>
-      ) : (
-        diagnoses.map((diagnosis) => (
-          <View key={diagnosis.id} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-                  <ThemedText type="body" style={{ fontWeight: '600', marginRight: Spacing.sm }}>
-                    {diagnosis.diagnosis}
-                  </ThemedText>
-                  <View style={{ paddingHorizontal: Spacing.sm, paddingVertical: 2, borderRadius: BorderRadius.xs, backgroundColor: diagnosis.issueType === 'Acute' ? theme.dangerLight : diagnosis.issueType === 'Chronic' ? theme.warningLight : theme.primaryLight }}>
-                    <ThemedText type="small" style={{ color: diagnosis.issueType === 'Acute' ? theme.danger : diagnosis.issueType === 'Chronic' ? theme.warning : theme.primary, fontWeight: '600' }}>
-                      {diagnosis.issueType}
-                    </ThemedText>
-                  </View>
-                </View>
-                <ThemedText type="small" style={{ color: theme.textSecondary }}>
-                  {diagnosis.date ? new Date(diagnosis.date).toLocaleDateString() : '—'}{diagnosis.time ? ` • ${diagnosis.time}` : ''} • Diagnosed by: {diagnosis.diagnosedBy}
-                </ThemedText>
-              </View>
-            </View>
-
-            {diagnosis.notes && (
-              <View style={{ marginTop: Spacing.sm, padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.sm }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary }}>{diagnosis.notes}</ThemedText>
-              </View>
-            )}
-
-            {diagnosis.attachments && diagnosis.attachments.length > 0 && (
-              <View style={{ marginTop: Spacing.sm }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Attachments:</ThemedText>
-                {diagnosis.attachments.map((attachment) => (
-                  <View key={attachment.id} style={{ flexDirection: 'row', alignItems: 'center', padding: Spacing.xs, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.xs, marginTop: Spacing.xs }}>
-                    <Feather name={attachment.type === 'image' ? 'image' : 'file'} size={14} color={theme.textSecondary} style={{ marginRight: Spacing.xs }} />
-                    <ThemedText type="small" style={{ color: theme.textSecondary, flex: 1 }}>{attachment.name}</ThemedText>
-                  </View>
-                ))}
-              </View>
-            )}
-
-            <View style={{ flexDirection: 'row', marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: theme.border }}>
-              <Pressable onPress={() => setViewDiagnosis(diagnosis)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}>
-                <Feather name="eye" size={14} color={theme.primary} />
-                <ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText>
-              </Pressable>
-              <Pressable onPress={() => openEditDiagnosis(diagnosis)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}>
-                <Feather name="edit-2" size={14} color={theme.primary} />
-                <ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText>
-              </Pressable>
-              <Pressable onPress={() => handleDeleteDiagnosis(diagnosis.id)} style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <Feather name="trash-2" size={14} color={theme.danger} />
-                <ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>Delete</ThemedText>
-              </Pressable>
-            </View>
+    <View style={{ marginTop: Spacing.lg, paddingHorizontal: Spacing.md }}>
+      <View style={{ flexDirection: isWide ? 'row' : 'column', gap: Spacing.lg, alignItems: 'flex-start' }}>
+        {/* LEFT COLUMN - ADD / EDIT FORM */}
+        <ScrollView style={{ flex: 1, minWidth: isWide ? 280 : undefined, width: isWide ? undefined : '100%' }} contentContainerStyle={{ paddingBottom: Spacing.lg }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md }}>
+            <ThemedText type="h3">{editingDiagnosis ? 'Edit Diagnosis' : 'Add Diagnosis'}</ThemedText>
+            <Pressable
+              onPress={() => {
+                openAddDiagnosis();
+                setSelectedDiagnosis(null);
+              }}
+            >
+              <ThemedText type="small" style={{ color: theme.primary }}>Clear Form</ThemedText>
+            </Pressable>
           </View>
-        ))
-      )}
-
-      <Modal visible={showDiagnosisModal} animationType="slide" transparent={true} onRequestClose={closeDiagnosisModal}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={closeDiagnosisModal} />
-          <View style={{ backgroundColor: theme.backgroundRoot, borderTopLeftRadius: BorderRadius.lg, borderTopRightRadius: BorderRadius.lg, maxHeight: '90%', paddingBottom: insets.bottom }}>
-            <ScrollView style={{ maxHeight: '90%' }} contentContainerStyle={{ padding: Spacing.lg }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.lg }}>
-                <ThemedText type="h3">{editingDiagnosis ? 'Edit Diagnosis' : 'Add Diagnosis'}</ThemedText>
-                <Pressable onPress={closeDiagnosisModal}><Feather name="x" size={24} color={theme.text} /></Pressable>
-              </View>
 
               <View style={{ marginBottom: Spacing.md }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Diagnosis Date *</ThemedText>
-                <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
-                  <ThemedTextInput value={diagnosisDate} onChangeText={setDiagnosisDate} placeholder="YYYY-MM-DD" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'date' })} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
-                  <ThemedTextInput value={diagnosisTime} onChangeText={setDiagnosisTime} placeholder="HH:MM" placeholderTextColor={theme.textSecondary} {...(Platform.OS === 'web' && { type: 'time' })} style={{ width: 110, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Diagnosis Date *{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                  </ThemedText>
+                </View>
+                <View
+                  style={{
+                    flexDirection: width >= 720 ? 'row' : 'column',
+                    gap: Spacing.sm,
+                    alignItems: width >= 720 ? 'center' : 'stretch',
+                  }}
+                >
+                  <DateInput
+                    value={diagnosisDate}
+                    onChangeText={setDiagnosisDate}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={theme.textSecondary}
+                    style={{
+                      width: '100%',
+                      maxWidth: width >= 720 ? 220 : undefined,
+                      minWidth: width >= 720 ? 180 : undefined,
+                      borderWidth: 1,
+                      borderRadius: BorderRadius.md,
+                      paddingHorizontal: Spacing.md,
+                      paddingVertical: Spacing.sm,
+                    }}
+                  />
+                  <View style={{ flex: 1, width: '100%', minWidth: width >= 720 ? 240 : undefined }}>
+                    <TimeInput12Hour value={diagnosisTime} onChange={setDiagnosisTime} />
+                  </View>
                 </View>
               </View>
 
               {/* Visit Context */}
               <View style={{ marginBottom: Spacing.md }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Visit Type</ThemedText>
-                <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
-                  {(['Consult','Follow-up','Emergency','Telemedicine','Other'] as const).map((vt) => (
-                    <Pressable key={vt} onPress={() => setVisitType(vt)} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: visitType === vt ? theme.primary : theme.backgroundSecondary, marginRight: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: visitType === vt ? theme.buttonText : theme.text }}>{vt}</ThemedText>
+                <View style={{ flexDirection: 'row', gap: Spacing.sm, alignItems: 'flex-start' }}>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                        Visit Type{' '}
+                      </ThemedText>
+                      <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                      </ThemedText>
+                    </View>
+                    <Pressable onPress={() => setShowVisitTypeOptions((prev) => !prev)}>
+                      <ThemedTextInput
+                        value={visitType}
+                        editable={false}
+                        placeholder="Select"
+                        placeholderTextColor={theme.textSecondary}
+                        style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }}
+                      />
                     </Pressable>
-                  ))}
+                    {showVisitTypeOptions && (
+                      <View style={{ marginTop: Spacing.xs, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                        {(['Consult', 'Follow-up', 'Emergency', 'Telemedicine', 'Other'] as const).map((vt) => (
+                          <Pressable
+                            key={vt}
+                            onPress={() => {
+                              setVisitType(vt);
+                              setShowVisitTypeOptions(false);
+                            }}
+                            style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                          >
+                            <ThemedText type="small" style={{ color: theme.text }}>{vt}</ThemedText>
+                          </Pressable>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={{ flex: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                        Reason for Visit{' '}
+                      </ThemedText>
+                      <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                      </ThemedText>
+                    </View>
+                    <ThemedTextInput
+                      value={reasonForVisit}
+                      onChangeText={setReasonForVisit}
+                      placeholder="Reason for visit / chief complaint"
+                      placeholderTextColor={theme.textSecondary}
+                      style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }}
+                    />
+                  </View>
                 </View>
-                <ThemedTextInput value={reasonForVisit} onChangeText={setReasonForVisit} placeholder="Reason for visit / chief complaint" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, marginTop: Spacing.sm }} />
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
-                  <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Diagnosed By *</ThemedText>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: Spacing.sm }}>
-                    {staffList.map((s) => (
-                      <Pressable key={s} onPress={() => setDiagnosedBy(s)} style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: BorderRadius.md, marginRight: Spacing.sm, backgroundColor: diagnosedBy === s ? theme.primary : theme.backgroundSecondary }}>
-                        <ThemedText type="small" style={{ color: diagnosedBy === s ? theme.buttonText : theme.text }}>{s}</ThemedText>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Diagnosed By *{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                  </ThemedText>
+                </View>
+                <ThemedTextInput
+                  value={staffQuery}
+                  onChangeText={(text) => {
+                    setStaffQuery(text);
+                    setDiagnosedBy(text);
+                  }}
+                  placeholder="Search staff name"
+                  placeholderTextColor={theme.textSecondary}
+                  style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }}
+                />
+                {staffMatches.length > 0 && (
+                  <View style={{ marginTop: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                    {staffMatches.map((name) => (
+                      <Pressable
+                        key={name}
+                        onPress={() => {
+                          setDiagnosedBy(name);
+                          setStaffQuery(name);
+                        }}
+                        style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                      >
+                        <ThemedText type="small" style={{ color: theme.text }}>{name}</ThemedText>
                       </Pressable>
                     ))}
-                  </ScrollView>
-                  {diagnosedBy && <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 4 }}>Selected: {diagnosedBy}</ThemedText>}
+                  </View>
+                )}
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Issue Type *</ThemedText>
-                <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
-                  {(['Acute', 'Chronic', 'Follow-up'] as const).map((type) => (
-                    <Pressable key={type} onPress={() => setIssueType(type)} style={{ flex: 1, padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: issueType === type ? theme.primary : theme.backgroundSecondary, alignItems: 'center' }}>
-                      <ThemedText type="small" style={{ color: issueType === type ? theme.buttonText : theme.text, fontWeight: issueType === type ? '600' : '400' }}>{type}</ThemedText>
-                    </Pressable>
-                  ))}
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Issue Type *{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                  </ThemedText>
                 </View>
+                <Pressable onPress={() => setShowIssueTypeOptions((prev) => !prev)}>
+                  <ThemedTextInput
+                    value={issueType}
+                    editable={false}
+                    placeholder="Select"
+                    placeholderTextColor={theme.textSecondary}
+                    style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }}
+                  />
+                </Pressable>
+                {showIssueTypeOptions && (
+                  <View style={{ marginTop: Spacing.xs, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                    {(['Acute', 'Chronic', 'Follow-up'] as const).map((type) => (
+                      <Pressable
+                        key={type}
+                        onPress={() => {
+                          setIssueType(type);
+                          setShowIssueTypeOptions(false);
+                        }}
+                        style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                      >
+                        <ThemedText type="small" style={{ color: theme.text }}>{type}</ThemedText>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+              </View>
+
+              <View style={{ marginBottom: Spacing.md }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Diagnostic Certainty{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                  </ThemedText>
+                </View>
+                <Pressable onPress={() => setShowCertaintyOptions((prev) => !prev)}>
+                  <ThemedTextInput
+                    value={String(diagnosticCertainty || '')}
+                    editable={false}
+                    placeholder="Select"
+                    placeholderTextColor={theme.textSecondary}
+                    style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, textTransform: 'capitalize' }}
+                  />
+                </Pressable>
+                {showCertaintyOptions && (
+                  <View style={{ marginTop: Spacing.xs, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: theme.border, overflow: 'hidden' }}>
+                    {(['low', 'medium', 'high'] as const).map((level) => (
+                      <Pressable
+                        key={level}
+                        onPress={() => {
+                          setDiagnosticCertainty(level);
+                          setShowCertaintyOptions(false);
+                        }}
+                        style={{ paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                      >
+                        <ThemedText type="small" style={{ color: theme.text, textTransform: 'capitalize' }}>{level}</ThemedText>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
               </View>
 
               {/* Subjective Findings */}
@@ -290,12 +450,26 @@ export default function PetDiagnosisTab(props: Props) {
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Diagnosis *</ThemedText>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Diagnosis *{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                  </ThemedText>
+                </View>
                 <ThemedTextInput value={diagnosisText} onChangeText={setDiagnosisText} placeholder="Enter diagnosis" placeholderTextColor={theme.textSecondary} multiline style={{ height: 100, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
               </View>
 
               <View style={{ marginBottom: Spacing.md }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Notes (optional)</ThemedText>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Notes (optional){' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                  </ThemedText>
+                </View>
                 <ThemedTextInput value={diagnosisNotes} onChangeText={setDiagnosisNotes} placeholder="Additional notes" placeholderTextColor={theme.textSecondary} multiline style={{ height: 80, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm }} />
               </View>
 
@@ -305,35 +479,19 @@ export default function PetDiagnosisTab(props: Props) {
                 <ThemedTextInput value={objectiveExamNotes} onChangeText={setObjectiveExamNotes} placeholder="Physical exam notes" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, minHeight: 60 }} />
                 <View style={{ marginTop: Spacing.sm, padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md }}>
                   <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm }}>Vitals / Observations</ThemedText>
-                  <View style={{ gap: Spacing.sm }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>HR</ThemedText>
-                      <ThemedTextInput value={vitalsHr} onChangeText={setVitalsHr} placeholder="HR" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>CRT</ThemedText>
-                      <ThemedTextInput value={vitalsCrt} onChangeText={setVitalsCrt} placeholder="CRT" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>Temp</ThemedText>
-                      <ThemedTextInput value={vitalsTemp} onChangeText={setVitalsTemp} placeholder="Temp" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>MM</ThemedText>
-                      <ThemedTextInput value={vitalsMm} onChangeText={setVitalsMm} placeholder="MM" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>Weight</ThemedText>
-                      <ThemedTextInput value={vitalsWeight} onChangeText={setVitalsWeight} placeholder="Weight" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>RR</ThemedText>
-                      <ThemedTextInput value={vitalsRr} onChangeText={setVitalsRr} placeholder="RR" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                      <ThemedText type="small" style={{ color: theme.textSecondary, width: 90 }}>Respiration</ThemedText>
-                      <ThemedTextInput value={vitalsRespiration} onChangeText={setVitalsRespiration} placeholder="Respiration" placeholderTextColor={theme.textSecondary} style={{ flex: 1, borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }} />
-                    </View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -Spacing.xs }}>
+                    {vitalsFields.map((field) => (
+                      <View key={field.label} style={{ width: itemWidth, minWidth: 140, paddingHorizontal: Spacing.xs, marginBottom: Spacing.sm }}>
+                        <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>{field.label}</ThemedText>
+                        <ThemedTextInput
+                          value={field.value}
+                          onChangeText={field.onChange}
+                          placeholder={field.label}
+                          placeholderTextColor={theme.textSecondary}
+                          style={{ borderWidth: 1, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundTertiary, paddingHorizontal: Spacing.md, paddingVertical: 6 }}
+                        />
+                      </View>
+                    ))}
                   </View>
                 </View>
                 <ThemedTextInput value={objectiveVitals} onChangeText={setObjectiveVitals} placeholder="Additional vitals notes (optional)" placeholderTextColor={theme.textSecondary} multiline style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, marginTop: Spacing.sm, minHeight: 60 }} />
@@ -342,7 +500,14 @@ export default function PetDiagnosisTab(props: Props) {
 
               {/* Differential diagnoses */}
               <View style={{ marginBottom: Spacing.md }}>
-                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Differential Diagnoses</ThemedText>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.xs }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    Differential Diagnoses{' '}
+                  </ThemedText>
+                  <ThemedText type="small" style={{ color: 'red', fontWeight: '700' }}>
+                  *
+                  </ThemedText>
+                </View>
                 {differentials.map((d, i) => (
                   <View key={i} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: theme.backgroundSecondary, padding: Spacing.sm, borderRadius: BorderRadius.sm, marginTop: Spacing.xs }}>
                     <ThemedText type="small" style={{ flex: 1 }}>{d}</ThemedText>
@@ -352,7 +517,19 @@ export default function PetDiagnosisTab(props: Props) {
                   </View>
                 ))}
                 <View style={{ flexDirection: 'row', marginTop: Spacing.sm }}>
-                  <ThemedTextInput placeholder="Add differential" placeholderTextColor={theme.textSecondary} style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, flex: 1 }} onSubmitEditing={(e) => { const text = (e.nativeEvent.text || '').trim(); if (text) setDifferentials([...differentials, text]); }} />
+                  <ThemedTextInput
+                    value={newDifferential}
+                    onChangeText={setNewDifferential}
+                    placeholder="Add differential"
+                    placeholderTextColor={theme.textSecondary}
+                    style={{ borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, flex: 1 }}
+                    onSubmitEditing={() => {
+                      const text = newDifferential.trim();
+                      if (!text) return;
+                      setDifferentials([...differentials, text]);
+                      setNewDifferential('');
+                    }}
+                  />
                 </View>
               </View>
 
@@ -367,10 +544,14 @@ export default function PetDiagnosisTab(props: Props) {
 
                 {diagnosisAttachments.map((attachment) => (
                   <View key={attachment.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.sm, marginTop: Spacing.xs }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                      <Feather name={attachment.type === 'image' ? 'image' : 'file'} size={16} color={theme.textSecondary} style={{ marginRight: Spacing.xs }} />
+                    <Pressable onPress={() => void openAttachment(attachment.uri)} style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                      {attachment.type === 'image' && attachment.uri ? (
+                        <Image source={{ uri: attachment.uri }} style={{ width: 150, height: 150, borderRadius: 6, marginRight: Spacing.xs }} />
+                      ) : (
+                        <Feather name="file" size={16} color={theme.textSecondary} style={{ marginRight: Spacing.xs }} />
+                      )}
                       <ThemedText type="small" style={{ color: theme.text, flex: 1 }} numberOfLines={1}>{attachment.name}</ThemedText>
-                    </View>
+                    </Pressable>
                     <Pressable onPress={() => handleRemoveAttachment(attachment.id)} style={{ marginLeft: Spacing.sm }}>
                       <Feather name="x" size={16} color={theme.danger} />
                     </Pressable>
@@ -381,59 +562,162 @@ export default function PetDiagnosisTab(props: Props) {
               <View style={{ flexDirection: 'row', gap: Spacing.md }}>
                 <Button onPress={handleSaveDiagnosis} style={{ flex: 1 }}><ThemedText type="body" style={{ color: theme.buttonText }}>{editingDiagnosis ? 'Update' : 'Save'}</ThemedText></Button>
               </View>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
+        </ScrollView>
 
-      {/* VIEW DIAGNOSIS - USING PROFESSIONAL MODAL */}
-      {viewDiagnosis && (
-      <ViewRecordModal
-        visible={!!viewDiagnosis}
-        title="Diagnosis Details"
-        recordType="diagnosis"
-        record={viewDiagnosis || {}}
-        petDetails={{
-          name: pet?.name || '—',
-          age: pet?.age || '—',
-          breed: pet?.breed || '—',
-          type: pet?.type || '—',
-        }}
-        ownerDetails={{
-          name: pet?.owner || '—',
-          contact: pet?.contact || '—',
-        }}
-        doctorName={viewDiagnosis?.diagnosedBy || diagnosedBy || staffList[0] || 'Veterinarian'}
-        editableFields={[
-          { label: 'Diagnosis Date', key: 'date', type: 'date' },
-          { label: 'Diagnosis Time', key: 'time', type: 'time' },
-          { label: 'Diagnosis', key: 'diagnosis', type: 'textarea' },
-          { label: 'Issue Type', key: 'issueType' },
-          { label: 'Diagnosed By', key: 'diagnosedBy' },
-          { label: 'Visit Type', key: 'visitType' },
-          { label: 'Reason for Visit', key: 'reasonForVisit', type: 'textarea' },
-          { label: 'Subjective Findings', key: 'subjectiveFindings', type: 'textarea' },
-          { label: 'Objective Findings', key: 'objectiveFindings', type: 'textarea' },
-          { label: 'Differentials', key: 'differentials', type: 'textarea' },
-          { label: 'Notes', key: 'notes', type: 'textarea' },
-        ]}
-        printContentGenerator={createDiagnosisContent}
-        onClose={() => setViewDiagnosis(null)}
-        onUpdate={async (updatedRecord) => {
-          try {
-            await storage.updateDiagnosis(updatedRecord.id, updatedRecord);
-            Alert.alert('Success', 'Diagnosis updated successfully');
-            setViewDiagnosis(null);
-            if (onUpdateDiagnosis) {
-              await onUpdateDiagnosis(updatedRecord);
-            }
-          } catch (error) {
-            Alert.alert('Error', 'Failed to update diagnosis');
-            console.error(error);
-          }
-        }}
-      />
-      )}
+        {/* RIGHT COLUMN - HISTORY + DETAILS */}
+        <ScrollView style={{ flex: 1, minWidth: isWide ? 280 : undefined, width: isWide ? undefined : '100%' }} contentContainerStyle={{ paddingBottom: Spacing.lg }}>
+          <View style={{ marginBottom: Spacing.md }}>
+            <ThemedText type="h3">History</ThemedText>
+            <ThemedText type="small" style={{ color: theme.textSecondary }}>
+              Click a record to view details inline
+            </ThemedText>
+          </View>
+
+          {diagnoses.length === 0 ? (
+            <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: Spacing['4xl'] }}>
+              <Feather name="activity" size={40} color={theme.textSecondary} />
+              <ThemedText type="body" style={{ color: theme.textSecondary, marginTop: Spacing.md }}>
+                No diagnosis records yet
+              </ThemedText>
+            </View>
+          ) : (
+            diagnoses.map((diagnosis) => {
+              const isSelected = selectedDiagnosis?.id === diagnosis.id;
+
+              return (
+                <Pressable
+                  key={diagnosis.id}
+                  onPress={() => setSelectedDiagnosis(diagnosis)}
+                  style={{
+                    borderRadius: BorderRadius.lg,
+                    padding: Spacing.lg,
+                    marginBottom: Spacing.lg,
+                    backgroundColor: theme.backgroundDefault,
+                    borderWidth: isSelected ? 1 : 0,
+                    borderColor: isSelected ? theme.primary : 'transparent',
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.sm }}>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <ThemedText type="body" style={{ fontWeight: '600', marginRight: Spacing.sm, flex: 1 }}>
+                          {diagnosis.reasonForVisit || diagnosis.diagnosis}
+                        </ThemedText>
+                        {diagnosis.visitType && (
+                          <View style={{ paddingHorizontal: Spacing.sm, paddingVertical: 2, borderRadius: BorderRadius.xs, backgroundColor: theme.backgroundSecondary }}>
+                            <ThemedText type="small" style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                              {diagnosis.visitType}
+                            </ThemedText>
+                          </View>
+                        )}
+                      </View>
+                      <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                        {diagnosis.date ? new Date(diagnosis.date).toLocaleDateString() : '—'}{diagnosis.time ? ` • ${format24To12(diagnosis.time)}` : ''} • Diagnosed by: {diagnosis.diagnosedBy}
+                      </ThemedText>
+                    </View>
+                  </View>
+
+                  {diagnosis.notes && (
+                    <View style={{ marginTop: Spacing.sm, padding: Spacing.sm, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.sm }}>
+                      <ThemedText type="small" style={{ color: theme.textSecondary }}>{diagnosis.notes}</ThemedText>
+                    </View>
+                  )}
+
+                  <View style={{ flexDirection: 'row', marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: theme.border }}>
+                    <Pressable onPress={() => setSelectedDiagnosis(diagnosis)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}>
+                      <Feather name="eye" size={14} color={theme.primary} />
+                      <ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>View</ThemedText>
+                    </Pressable>
+                    <Pressable onPress={() => openEditDiagnosis(diagnosis)} style={{ flexDirection: 'row', alignItems: 'center', marginRight: Spacing.md }}>
+                      <Feather name="edit-2" size={14} color={theme.primary} />
+                      <ThemedText type="small" style={{ color: theme.primary, marginLeft: 6 }}>Edit</ThemedText>
+                    </Pressable>
+                    <Pressable onPress={() => handleDeleteDiagnosis(diagnosis.id)} style={{ flexDirection: 'row', alignItems: 'center' }}>
+                      <Feather name="trash-2" size={14} color={theme.danger} />
+                      <ThemedText type="small" style={{ color: theme.danger, marginLeft: 6 }}>Delete</ThemedText>
+                    </Pressable>
+                  </View>
+                </Pressable>
+              );
+            })
+          )}
+
+          {selectedDiagnosis && (
+            <View style={{ marginTop: Spacing.lg, padding: Spacing.lg, borderRadius: BorderRadius.lg, backgroundColor: theme.backgroundDefault }}>
+              <ScrollView style={{ maxHeight: 400 }}>
+              <View>
+                <ThemedText type="h4" style={{ marginBottom: Spacing.xs }}>{selectedDiagnosis.diagnosis}</ThemedText>
+                <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.md }}>
+                  {selectedDiagnosis.date ? new Date(selectedDiagnosis.date).toLocaleDateString() : '—'}{selectedDiagnosis.time ? ` • ${format24To12(selectedDiagnosis.time)}` : ''} • Diagnosed by: {selectedDiagnosis.diagnosedBy}
+                </ThemedText>
+
+                {!!selectedDiagnosis.reasonForVisit && (
+                  <View style={{ marginBottom: Spacing.sm }}>
+                    <ThemedText type="small" style={{ color: theme.textSecondary }}>Reason for visit</ThemedText>
+                    <ThemedText type="body">{selectedDiagnosis.reasonForVisit}</ThemedText>
+                  </View>
+                )}
+
+                {(selectedDiagnosis.subjective || selectedDiagnosis.objective) && (
+                  <View style={{ marginBottom: Spacing.sm }}>
+                    <ThemedText type="small" style={{ color: theme.textSecondary }}>Subjective</ThemedText>
+                    <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                      {selectedDiagnosis.subjective?.ownerReported ? `Owner: ${selectedDiagnosis.subjective.ownerReported}\n` : ''}
+                      {selectedDiagnosis.subjective?.duration ? `Duration: ${selectedDiagnosis.subjective.duration}\n` : ''}
+                      {selectedDiagnosis.subjective?.behavioralChanges ? `Behavior: ${selectedDiagnosis.subjective.behavioralChanges}\n` : ''}
+                      {selectedDiagnosis.subjective?.appetiteActivity ? `Appetite/Activity: ${selectedDiagnosis.subjective.appetiteActivity}` : ''}
+                    </ThemedText>
+                  </View>
+                )}
+
+                <View style={{ marginBottom: Spacing.sm }}>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>Objective</ThemedText>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>
+                    {selectedDiagnosis.objective?.examNotes ? `Exam: ${selectedDiagnosis.objective.examNotes}\n` : ''}
+                    {selectedDiagnosis.objective?.vitals ? `Vitals: ${selectedDiagnosis.objective.vitals}\n` : ''}
+                    {selectedDiagnosis.objective?.observableSigns ? `Signs: ${selectedDiagnosis.objective.observableSigns}` : ''}
+                  </ThemedText>
+                </View>
+
+                {!!selectedDiagnosis.notes && (
+                  <View style={{ marginBottom: Spacing.sm }}>
+                    <ThemedText type="small" style={{ color: theme.textSecondary }}>Notes</ThemedText>
+                    <ThemedText type="body">{selectedDiagnosis.notes}</ThemedText>
+                  </View>
+                )}
+
+                {Array.isArray(selectedDiagnosis.differentials) && selectedDiagnosis.differentials.length > 0 && (
+                  <View style={{ marginBottom: Spacing.sm }}>
+                    <ThemedText type="small" style={{ color: theme.textSecondary }}>Differentials</ThemedText>
+                    <ThemedText type="body">{selectedDiagnosis.differentials.join(', ')}</ThemedText>
+                  </View>
+                )}
+
+                {Array.isArray(selectedDiagnosis.attachments) && selectedDiagnosis.attachments.length > 0 && (
+                  <View>
+                    <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.xs }}>Attachments</ThemedText>
+                    {selectedDiagnosis.attachments.map((attachment) => (
+                      <Pressable
+                        key={attachment.id}
+                        onPress={() => void openAttachment(attachment.uri)}
+                        style={{ flexDirection: 'row', alignItems: 'center', padding: Spacing.xs, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.xs, marginTop: Spacing.xs }}
+                      >
+                        {attachment.type === 'image' && attachment.uri ? (
+                          <Image source={{ uri: attachment.uri }} style={{ width: 150, height: 150, borderRadius: 6, marginRight: Spacing.xs }} />
+                        ) : (
+                          <Feather name="file" size={14} color={theme.textSecondary} style={{ marginRight: Spacing.xs }} />
+                        )}
+                        <ThemedText type="small" style={{ color: theme.textSecondary, flex: 1 }}>{attachment.name}</ThemedText>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+              </View>
+              </ScrollView>
+            </View>
+          )}
+        </ScrollView>
+      </View>
     </View>
   );
 }

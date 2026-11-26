@@ -1,0 +1,2 @@
+chmod +x /opt/apps/app1/create-tenant.sh
+/opt/apps/app1/create-tenant.sh clinic-011 "MyStrongPass123!"

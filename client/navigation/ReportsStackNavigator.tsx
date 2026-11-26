@@ -21,7 +21,7 @@ export default function ReportsStackNavigator() {
         name="ReportsView"
         component={ReportsScreen}
         options={{
-          headerTitle: "Reports",
+          headerShown: false,
         }}
       />
       <Stack.Screen

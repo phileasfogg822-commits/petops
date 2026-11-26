@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { View, StyleSheet, Image, Pressable, Alert, Switch, Platform } from "react-native";
+import { View, StyleSheet, Image, Pressable, Alert, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
@@ -13,13 +13,10 @@ import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
 import { ThemedTextInput } from "@/components/ThemedTextInput";
 import { useTheme } from "@/hooks/useTheme";
-import { useThemeContext } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { useNavigation } from '@react-navigation/native';
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
 import { getApiUrl } from "@/lib/query-client";
-import { NetworkTestModal } from "@/components/NetworkTestModal";
 import type { Doctor } from "@/types";
 
 const defaultDoctor: Doctor = {
@@ -36,16 +33,13 @@ export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
   const tabBarHeight = useBottomTabBarHeight();
-  const { theme, isDark } = useTheme();
-  const { themeMode, setThemeMode } = useThemeContext();
-  const { logout, doctor: authDoctor } = useAuth();
-  const navigation = useNavigation();
+  const { theme } = useTheme();
+  const { logout, doctor: authDoctor, updateDoctor } = useAuth();
 
   const [doctor, setDoctor] = useState<Doctor>(defaultDoctor);
   const [isEditing, setIsEditing] = useState(false);
   const [editedDoctor, setEditedDoctor] = useState<Doctor>(defaultDoctor);
   const [showPhotoMenu, setShowPhotoMenu] = useState(false);
-  const [showNetworkTest, setShowNetworkTest] = useState(false);
 
   useEffect(() => {
     loadDoctor();
@@ -73,22 +67,19 @@ export default function ProfileScreen() {
       };
       setDoctor(doc);
       setEditedDoctor(doc);
-      // Save to storage so it persists
-      await storage.setDoctor(doc);
-    } else {
-      // Fallback to default
-      await storage.setDoctor(defaultDoctor);
-      setDoctor(defaultDoctor);
-      setEditedDoctor(defaultDoctor);
+      await updateDoctor(doc);
+      return;
     }
+
+    setDoctor(defaultDoctor);
+    setEditedDoctor(defaultDoctor);
   };
 
   const handleSave = async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     
     try {
-      // Update in local storage
-      await storage.setDoctor(editedDoctor);
+      await updateDoctor(editedDoctor);
       
       // Try to update in database via API (optional, don't fail if API isn't ready)
       if (authDoctor?.id) {
@@ -148,10 +139,6 @@ export default function ProfileScreen() {
     }
   };
 
-  const handleThemeToggle = (value: boolean) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setThemeMode(value ? "dark" : "light");
-  };
 
   const handleChangeClinicLogo = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -177,7 +164,7 @@ export default function ProfileScreen() {
         
         setEditedDoctor(updated);
         setDoctor(updated);
-        await storage.setDoctor(updated);
+        await updateDoctor(updated);
         
         // Try to sync with API
         if (authDoctor?.id) {
@@ -220,7 +207,7 @@ export default function ProfileScreen() {
           const updated = { ...editedDoctor, photoUrl: undefined };
           setEditedDoctor(updated);
           setDoctor(updated);
-          await storage.setDoctor(updated);
+          await updateDoctor(updated);
           
           // Try to sync with API
           if (authDoctor?.id) {
@@ -294,152 +281,125 @@ export default function ProfileScreen() {
       }}
       scrollIndicatorInsets={{ bottom: insets.bottom }}
     >
-      <View style={styles.profileHeader}>
-        <View style={styles.avatarContainer}>
-          {editedDoctor.photoUrl ? (
-            <Image
-              source={{ uri: editedDoctor.photoUrl }}
-              style={styles.avatar}
-            />
-          ) : (
-            <Image
-              source={require("../../assets/images/doctor-avatar.png")}
-              style={styles.avatar}
-            />
-          )}
-          {isEditing ? (
-            <Pressable 
-              onPress={handleEditLogo}
-              style={[styles.editAvatarButton, { backgroundColor: theme.primary }]}
-            >
-              <Feather name="camera" size={16} color="#FFFFFF" />
-            </Pressable>
-          ) : null}
-        </View>
-
-        {/* PHOTO MENU (WEB ONLY) */}
-        {showPhotoMenu && Platform.OS === 'web' && isEditing && (
-          <View
-            style={{
-              backgroundColor: theme.backgroundDefault,
-              borderRadius: BorderRadius.md,
-              padding: Spacing.md,
-              marginBottom: Spacing.md,
-              marginTop: Spacing.md,
-            }}
-          >
-            <Pressable
-              onPress={() => {
-                setShowPhotoMenu(false);
-                handleChangeClinicLogo();
-              }}
-              style={{ paddingVertical: Spacing.sm }}
-            >
-              <ThemedText type="body">Change logo</ThemedText>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                setShowPhotoMenu(false);
-                handleRemoveClinicLogo();
-              }}
-              style={{ paddingVertical: Spacing.sm }}
-            >
-              <ThemedText type="body" style={{ color: theme.danger }}>
-                Remove logo
-              </ThemedText>
-            </Pressable>
-
-            <Pressable
-              onPress={() => setShowPhotoMenu(false)}
-              style={{ paddingVertical: Spacing.sm }}
-            >
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>
-                Cancel
-              </ThemedText>
-            </Pressable>
-          </View>
-        )}
-        <ThemedText type="h3" style={styles.doctorName}>
-          {doctor.name}
-        </ThemedText>
-        <View style={[styles.idBadge, { backgroundColor: theme.primaryLight }]}>
-          <ThemedText type="small" style={{ color: theme.primary }}>
-            {doctor.id}
-          </ThemedText>
-        </View>
-      </View>
-
-      <View style={styles.fieldsContainer}>
-        {renderField("Full Name", doctor.name, "name", "user")}
-        {renderField("Email", doctor.email, "email", "mail")}
-        {renderField("Specialization", doctor.specialization, "specialization", "award")}
-        {renderField("Clinic Name", doctor.clinicName, "clinicName", "home")}
-        {renderField("Working Hours", doctor.workingHours, "workingHours", "clock")}
-        {renderField("Contact", doctor.contactInfo, "contactInfo", "phone")}
-      </View>
-
-      <View style={styles.settingsSection}>
-        <ThemedText type="h4" style={{ marginBottom: Spacing.lg }}>Settings</ThemedText>
-        
-        <View style={[styles.settingRow, { backgroundColor: theme.backgroundDefault }]}>
-          <View style={styles.settingLeft}>
-            <View style={[styles.fieldIcon, { backgroundColor: theme.primaryLight }]}>
-              <Feather name={isDark ? "moon" : "sun"} size={18} color={theme.primary} />
+      <View style={styles.profileColumn}>
+          <View style={styles.profileHeader}>
+            <View style={styles.avatarContainer}>
+              {editedDoctor.photoUrl ? (
+                <Image
+                  source={{ uri: editedDoctor.photoUrl }}
+                  style={styles.avatar}
+                />
+              ) : (
+                <Image
+                  source={require("../../assets/images/doctor-avatar.png")}
+                  style={styles.avatar}
+                />
+              )}
+              {isEditing ? (
+                <Pressable
+                  onPress={handleEditLogo}
+                  style={[styles.editAvatarButton, { backgroundColor: theme.primary }]}
+                >
+                  <Feather name="camera" size={16} color="#FFFFFF" />
+                </Pressable>
+              ) : null}
             </View>
-            <View>
-              <ThemedText type="body">Dark Mode</ThemedText>
-              <ThemedText type="small" style={{ color: theme.textSecondary }}>
-                {themeMode === "system" ? "Following system" : themeMode === "dark" ? "Always dark" : "Always light"}
+
+            {/* PHOTO MENU (WEB ONLY) */}
+            {showPhotoMenu && Platform.OS === 'web' && isEditing && (
+              <View
+                style={{
+                  backgroundColor: theme.backgroundDefault,
+                  borderRadius: BorderRadius.md,
+                  padding: Spacing.md,
+                  marginBottom: Spacing.md,
+                  marginTop: Spacing.md,
+                }}
+              >
+                <Pressable
+                  onPress={() => {
+                    setShowPhotoMenu(false);
+                    handleChangeClinicLogo();
+                  }}
+                  style={{ paddingVertical: Spacing.sm }}
+                >
+                  <ThemedText type="body">Change logo</ThemedText>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setShowPhotoMenu(false);
+                    handleRemoveClinicLogo();
+                  }}
+                  style={{ paddingVertical: Spacing.sm }}
+                >
+                  <ThemedText type="body" style={{ color: theme.danger }}>
+                    Remove logo
+                  </ThemedText>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setShowPhotoMenu(false)}
+                  style={{ paddingVertical: Spacing.sm }}
+                >
+                  <ThemedText type="body" style={{ color: theme.textSecondary }}>
+                    Cancel
+                  </ThemedText>
+                </Pressable>
+              </View>
+            )}
+            <ThemedText type="h3" style={styles.doctorName}>
+              {doctor.name}
+            </ThemedText>
+            <View style={[styles.idBadge, { backgroundColor: theme.primaryLight }]}>
+              <ThemedText type="small" style={{ color: theme.primary }}>
+                {doctor.id}
               </ThemedText>
             </View>
           </View>
-          <Switch
-            value={isDark}
-            onValueChange={handleThemeToggle}
-            trackColor={{ false: theme.backgroundSecondary, true: theme.primary }}
-            thumbColor="#FFFFFF"
-          />
-        </View>
+
+          <View style={styles.fieldsContainer}>
+            {renderField("Full Name", doctor.name, "name", "user")}
+            {renderField("Email", doctor.email, "email", "mail")}
+            {renderField("Specialization", doctor.specialization, "specialization", "award")}
+            {renderField("Clinic Name", doctor.clinicName, "clinicName", "home")}
+            {renderField("Working Hours", doctor.workingHours, "workingHours", "clock")}
+            {renderField("Contact", doctor.contactInfo, "contactInfo", "phone")}
+          </View>
+          <View style={styles.actionsContainer}>
+            {isEditing ? (
+              <>
+                <Button onPress={handleSave} style={styles.saveButton}>
+                  Save Changes
+                </Button>
+                <Pressable style={styles.cancelButton} onPress={handleCancel}>
+                  <ThemedText type="body" style={{ color: theme.textSecondary }}>
+                    Cancel
+                  </ThemedText>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Button onPress={() => setIsEditing(true)} style={styles.editButton}>
+                  Edit Profile
+                </Button>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.logoutButton,
+                    { opacity: pressed ? 0.6 : 1 }
+                  ]}
+                  onPress={handleLogout}
+                >
+                  <Feather name="log-out" size={18} color={theme.danger} />
+                  <ThemedText type="body" style={{ color: theme.danger, marginLeft: Spacing.sm }}>
+                    Logout
+                  </ThemedText>
+                </Pressable>
+              </>
+            )}
+          </View>
       </View>
 
-      <View style={styles.actionsContainer}>
-        {isEditing ? (
-          <>
-            <Button onPress={handleSave} style={styles.saveButton}>
-              Save Changes
-            </Button>
-            <Pressable style={styles.cancelButton} onPress={handleCancel}>
-              <ThemedText type="body" style={{ color: theme.textSecondary }}>
-                Cancel
-              </ThemedText>
-            </Pressable>
-          </>
-        ) : (
-          <>
-            <Button onPress={() => setIsEditing(true)} style={styles.editButton}>
-              Edit Profile
-            </Button>
-            <Button onPress={() => navigation.navigate('Staff' as never)} style={[styles.editButton, { marginBottom: Spacing.md }]}>Manage Staff</Button>
-            <Button onPress={() => navigation.navigate('ArchivedItems' as never)} style={[styles.editButton, { marginBottom: Spacing.md }]}>Archived Items</Button>
-            <Button onPress={() => setShowNetworkTest(true)} style={[styles.editButton, { marginBottom: Spacing.md, backgroundColor: '#0066cc' }]}>Network Test</Button>
-            <Pressable 
-              style={({ pressed }) => [
-                styles.logoutButton,
-                { opacity: pressed ? 0.6 : 1 }
-              ]} 
-              onPress={handleLogout}
-            >
-              <Feather name="log-out" size={18} color={theme.danger} />
-              <ThemedText type="body" style={{ color: theme.danger, marginLeft: Spacing.sm }}>
-                Logout
-              </ThemedText>
-            </Pressable>
-          </>
-        )}
-      </View>
-
-      <NetworkTestModal visible={showNetworkTest} onClose={() => setShowNetworkTest(false)} />
     </KeyboardAwareScrollViewCompat>
   );
 }
@@ -447,7 +407,7 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   profileHeader: {
     alignItems: "center",
-    marginBottom: Spacing["3xl"],
+    marginBottom: Spacing.xl,
   },
   avatarContainer: {
     position: "relative",
@@ -477,22 +437,22 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.full,
   },
   fieldsContainer: {
-    marginBottom: Spacing["2xl"],
+    marginBottom: Spacing.xl,
   },
   fieldContainer: {
     flexDirection: "row",
     alignItems: "center",
-    padding: Spacing.lg,
-    borderRadius: BorderRadius.lg,
-    marginBottom: Spacing.md,
+    padding: Spacing.md,
+    borderRadius: BorderRadius.md,
+    marginBottom: Spacing.sm,
   },
   fieldIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: BorderRadius.md,
+    width: 32,
+    height: 32,
+    borderRadius: BorderRadius.sm,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: Spacing.lg,
+    marginRight: Spacing.sm,
   },
   fieldContent: {
     flex: 1,
@@ -505,22 +465,8 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     marginTop: 2,
   },
-  settingsSection: {
-    marginBottom: Spacing["2xl"],
-  },
-  settingRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: Spacing.lg,
-    borderRadius: BorderRadius.lg,
-  },
-  settingLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
   actionsContainer: {
-    alignItems: "center",
+    alignItems: "stretch",
   },
   saveButton: {
     width: "100%",
@@ -531,14 +477,17 @@ const styles = StyleSheet.create({
   },
   editButton: {
     width: "100%",
-    marginBottom: Spacing.lg,
+    marginBottom: Spacing.md,
   },
   logoutButton: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: Spacing.lg,
-    paddingHorizontal: Spacing.lg,
-    marginTop: Spacing.lg,
+    paddingVertical: Spacing.md,
+    paddingHorizontal: Spacing.md,
+    marginTop: Spacing.md,
+  },
+  profileColumn: {
+    flex: 1,
   },
 });

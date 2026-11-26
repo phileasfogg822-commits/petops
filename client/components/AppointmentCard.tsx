@@ -11,16 +11,18 @@ import * as Haptics from "expo-haptics";
 import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
+import { formatTimeTo12Hour } from "@/lib/clinicTimings";
 import type { Appointment } from "@/types";
 
 interface AppointmentCardProps {
   appointment: Appointment;
   onPress?: () => void;
+  onDelete?: () => void;
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-export function AppointmentCard({ appointment, onPress }: AppointmentCardProps) {
+export function AppointmentCard({ appointment, onPress, onDelete }: AppointmentCardProps) {
   const { theme } = useTheme();
   const scale = useSharedValue(1);
 
@@ -89,14 +91,13 @@ export function AppointmentCard({ appointment, onPress }: AppointmentCardProps) 
         animatedStyle,
       ]}
     >
-      <View style={[styles.timeContainer, { borderColor: theme.border }]}>
-        <ThemedText type="body" style={styles.time}>
-          {appointment.time}
-        </ThemedText>
+      <View style={[styles.iconContainer, { backgroundColor: typeColor.bg }]}>
+        <Feather name="calendar" size={18} color={typeColor.text} />
       </View>
       <View style={styles.content}>
-        <View style={styles.header}>
-          <ThemedText type="body" style={styles.petName}>
+        {/* Row 1: Pet name + Type badge */}
+        <View style={styles.titleRow}>
+          <ThemedText type="body" style={styles.petName} numberOfLines={1}>
             {appointment.petName || "Patient"}
           </ThemedText>
           <View style={[styles.typeBadge, { backgroundColor: typeColor.bg }]}>
@@ -105,19 +106,24 @@ export function AppointmentCard({ appointment, onPress }: AppointmentCardProps) 
             </ThemedText>
           </View>
         </View>
-        <View style={styles.ownerRow}>
-          <Feather name="user-check" size={12} color={theme.textSecondary} />
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4 }}>
-            Staff: {appointment.assignedStaff || "Unassigned"}
+
+        {/* Row 2: Time + Staff info inline */}
+        <View style={styles.detailsRow}>
+          <Feather name="clock" size={11} color={theme.textSecondary} />
+          <ThemedText type="small" style={[styles.detailText, { color: theme.textSecondary }]}>
+            {formatTimeTo12Hour(appointment.time)}
+          </ThemedText>
+          <Feather name="user-check" size={11} color={theme.textSecondary} style={{ marginLeft: Spacing.xs }} />
+          <ThemedText type="small" style={[styles.detailText, { color: theme.textSecondary }]} numberOfLines={1}>
+            {appointment.assignedStaff || "Unassigned"}
           </ThemedText>
         </View>
-        {appointment.notes ? (
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 4 }} numberOfLines={1}>
-            {appointment.notes}
-          </ThemedText>
-        ) : null}
       </View>
-      <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+      {onDelete && (
+        <Pressable onPress={onDelete} style={{ padding: 6 }}>
+          <Feather name="trash-2" size={16} color={theme.danger} />
+        </Pressable>
+      )}
     </AnimatedPressable>
   );
 }
@@ -126,43 +132,50 @@ const styles = StyleSheet.create({
   card: {
     flexDirection: "row",
     alignItems: "center",
-    padding: Spacing.lg,
-    borderRadius: BorderRadius.lg,
-    marginBottom: Spacing.md,
+    padding: Spacing.md,
+    borderRadius: BorderRadius.md,
+    marginBottom: Spacing.sm,
   },
-  timeContainer: {
-    paddingRight: Spacing.lg,
-    marginRight: Spacing.lg,
-    borderRightWidth: 1,
+  iconContainer: {
+    width: 32,
+    height: 32,
+    borderRadius: BorderRadius.sm,
     alignItems: "center",
-  },
-  time: {
-    fontWeight: "600",
+    justifyContent: "center",
+    marginRight: Spacing.sm,
   },
   content: {
     flex: 1,
   },
-  header: {
+  titleRow: {
     flexDirection: "row",
     alignItems: "center",
-    marginBottom: Spacing.xs,
+    marginBottom: 2,
+    gap: Spacing.sm,
+    flexWrap: "nowrap",
   },
   petName: {
     fontWeight: "600",
-    marginRight: Spacing.sm,
+    fontSize: 13,
+    flex: 1,
+    minWidth: 0,
   },
   typeBadge: {
     paddingHorizontal: Spacing.sm,
     paddingVertical: 2,
     borderRadius: BorderRadius.xs,
   },
-  ownerRow: {
+  detailsRow: {
     flexDirection: "row",
     alignItems: "center",
+    gap: Spacing.xs,
+    flexWrap: "nowrap",
+    minWidth: 0,
   },
-  statusDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
+  detailText: {
+    fontSize: 11,
+    lineHeight: 14,
+    flexShrink: 1,
+    minWidth: 0,
   },
 });

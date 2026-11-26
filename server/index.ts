@@ -1,3 +1,6 @@
+import dotenv from "dotenv";
+dotenv.config();
+
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
@@ -31,10 +34,11 @@ function setupCors(app: express.Application) {
     
     const isDevelopment = process.env.NODE_ENV !== 'production';
 
-    // Check if origin is allowed
-    const isAllowed = origin && (
+    // Allow any origin in development to prevent CORS preflight failures
+    const isAllowed = !!origin && (
+      isDevelopment ||
       allowedOrigins.includes(origin) ||
-      (isDevelopment && isLocalhost)
+      isLocalhost
     );
 
     if (isAllowed) {
@@ -43,12 +47,16 @@ function setupCors(app: express.Application) {
         "Access-Control-Allow-Methods",
         "GET, POST, PUT, DELETE, OPTIONS, PATCH",
       );
-      res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Webhook-Secret");
+      res.header(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, X-Webhook-Secret, Cache-Control, Pragma, Expires, cache-control, Accept, Origin, X-Requested-With",
+      );
       res.header("Access-Control-Allow-Credentials", "true");
+      res.header("Access-Control-Max-Age", "86400"); // 24 hours
     }
 
     if (req.method === "OPTIONS") {
-      return res.sendStatus(200);
+      return res.status(204).end();
     }
 
     next();
@@ -229,6 +237,12 @@ function setupStaticFiles(app: express.Application) {
 }
 
 function setupErrorHandler(app: express.Application) {
+  // Global 404 handler for unmatched routes
+  app.use((req: Request, res: Response) => {
+    console.log("[404] Unmatched route:", req.method, req.path, "body:", req.body);
+    res.status(404).json({ error: "Not found" });
+  });
+
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     const error = err as {
       status?: number;
@@ -250,44 +264,72 @@ function setupErrorHandler(app: express.Application) {
 }
 
 (async () => {
-  setupCors(app);
-  setupBodyParsing(app);
-  setupRequestLogging(app);
-  setupHealthCheck(app);
+  try {
+    console.log("[SERVER] Starting async initialization...");
+    setupCors(app);
+    setupBodyParsing(app);
+    setupRequestLogging(app);
+    setupHealthCheck(app);
 
-  configureExpoAndLanding(app);
+    configureExpoAndLanding(app);
 
-  const server = await registerRoutes(app);
+    console.log("[INDEX] About to call registerRoutes...");
+    const server = await registerRoutes(app);
+    console.log("[INDEX] registerRoutes completed, calling setupStatic Files...");
 
-  setupStaticFiles(app);
+    setupStaticFiles(app);
 
-  setupErrorHandler(app);
+    setupErrorHandler(app);
 
-  const port = parseInt(process.env.PORT || "5000", 10);
-  const listenOptions: any = {
-    port,
-    host: process.platform === "win32" ? "localhost" : "0.0.0.0",
-  };
-  
-  // Only use reusePort on non-Windows systems
-  if (process.platform !== "win32") {
-    listenOptions.reusePort = true;
+    // Log all registered routes
+    const routes: any[] = [];
+    const routerStack = (app as any)?._router?.stack;
+    if (Array.isArray(routerStack)) {
+      routerStack.forEach((middleware: any) => {
+        if (middleware.route) {
+          routes.push({
+            method: Object.keys(middleware.route.methods),
+            path: middleware.route.path,
+          });
+        }
+      });
+    } else {
+      console.warn("[STARTUP] Express router stack not available yet.");
+    }
+    
+    console.log("[STARTUP] Registered routes count:", routes.length);
+    const walkinRoute = routes.find(r => r.path && r.path.includes('walkin-invoices'));
+    console.log("[STARTUP] walkin-invoices route registered:", !!walkinRoute, walkinRoute);
+
+    const port = parseInt(process.env.PORT || "5000", 10);
+    const listenOptions: any = {
+      port,
+      host: process.platform === "win32" ? "localhost" : "0.0.0.0",
+    };
+    
+    // Only use reusePort on non-Windows systems
+    if (process.platform !== "win32") {
+      listenOptions.reusePort = true;
+    }
+    
+    server.listen(listenOptions, () => {
+      log(`express server serving on port ${port}`);
+    });
+
+    // Graceful shutdown: close all database pools
+    process.on('SIGTERM', async () => {
+      log('SIGTERM received, closing database pools...');
+      await closeAllPools();
+      process.exit(0);
+    });
+
+    process.on('SIGINT', async () => {
+      log('SIGINT received, closing database pools...');
+      await closeAllPools();
+      process.exit(0);
+    });
+  } catch (error) {
+    console.error("[SERVER] FATAL ERROR:", error);
+    process.exit(1);
   }
-  
-  server.listen(listenOptions, () => {
-    log(`express server serving on port ${port}`);
-  });
-
-  // Graceful shutdown: close all database pools
-  process.on('SIGTERM', async () => {
-    log('SIGTERM received, closing database pools...');
-    await closeAllPools();
-    process.exit(0);
-  });
-
-  process.on('SIGINT', async () => {
-    log('SIGINT received, closing database pools...');
-    await closeAllPools();
-    process.exit(0);
-  });
 })();

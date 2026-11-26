@@ -13,6 +13,18 @@ function formatDate(date: Date, pattern: string = 'yyyy-MM-dd HH:mm:ss'): string
   return date.toISOString();
 }
 
+// Format 24-hour time to 12-hour format with AM/PM
+function formatTimeTo12Hour(time24: string): string {
+  if (!time24) return '';
+  const [hours, minutes] = time24.split(':');
+  let h = parseInt(hours, 10);
+  const m = minutes;
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12;
+  h = h ? h : 12; // 0 becomes 12
+  return `${String(h).padStart(2, '0')}:${m} ${ampm}`;
+}
+
 interface PrintTemplateData {
   title: string;
   petName: string;
@@ -588,7 +600,7 @@ export function createAppointmentContent(appointment: any): string {
       <div class="content-section-title">Appointment Details</div>
       <div class="content-section-body">
         <strong>Date:</strong> ${appointment.date || '—'}<br/>
-        <strong>Time:</strong> ${appointment.time || '—'}<br/>
+        <strong>Time:</strong> ${formatTimeTo12Hour(appointment.time) || '—'}<br/>
         <strong>Type:</strong> ${appointment.type || '—'}<br/>
         <strong>Status:</strong> ${appointment.status || '—'}<br/>
         <strong>Assigned Staff:</strong> ${appointment.assignedStaff || '—'}
