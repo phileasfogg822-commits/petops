@@ -87,6 +87,8 @@ function sleep(ms) {
 }
 function run(cmd, args, opts = {}) {
   return new Promise((resolve, reject) => {
+    // opts.stdio defaults to 'pipe'; callers that spawn a daemon
+    // (pg_ctl start) pass 'ignore' — see startPostgres.
     execFile(cmd, args, { ...opts, windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
         err.stdout = stdout;
@@ -165,7 +167,17 @@ async function startPostgres(dataDir) {
     '-o', `-h 127.0.0.1 -p ${pgPort} -k ${socketDir}`,
     '-w',
     'start',
-  ]);
+  ], {
+    // stdio 'ignore': pg_ctl spawns the postgres daemon, which inherits
+    // any pipe handle execFile creates. A piped stdout would then never
+    // see EOF while the server lives, so the wait for pg_ctl would hang
+    // forever — exactly what hung the CI smoke test for 45+ minutes
+    // (scripts/smoke-test-win.ps1, same trap in PowerShell). With stdio
+    // ignored there is no pipe to hold open; the server's own output
+    // goes to postgres.log via -l, and pg_ctl -w times out on its own
+    // after 60s if the server fails to start.
+    stdio: 'ignore',
+  });
   pgStartedByUs = true;
   log(`Postgres started on 127.0.0.1:${pgPort} (log: ${logPath})`);
 }

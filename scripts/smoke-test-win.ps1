@@ -34,8 +34,17 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'initdb failed' }
 
   Write-Host "pg_ctl start on 127.0.0.1:$pgPort ..."
-  & "$PgBin\pg_ctl.exe" -D $dataDir -l (Join-Path $work 'postgres.log') -o "-h 127.0.0.1 -p $pgPort" -w start | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw 'pg_ctl start failed' }
+  # NOTE: do NOT pipe pg_ctl start to Out-Null (or capture its output
+  # in a pipeline). pg_ctl spawns the postgres daemon, which inherits
+  # the pipe's write handle, so PowerShell waits forever for EOF on a
+  # pipe a never-exiting server holds open — the CI run hung here for
+  # 45+ minutes. Start-Process -Wait waits only for pg_ctl itself to
+  # exit; pg_ctl -w has its own 60s startup timeout.
+  $pgCtlLog = Join-Path $work 'pg_ctl.log'
+  $pgCtlErr = Join-Path $work 'pg_ctl.err.log'
+  $p = Start-Process -FilePath "$PgBin\pg_ctl.exe" -ArgumentList @('-D', $dataDir, '-l', (Join-Path $work 'postgres.log'), '-o', "-h 127.0.0.1 -p $pgPort", '-w', 'start') -NoNewWindow -PassThru -RedirectStandardOutput $pgCtlLog -RedirectStandardError $pgCtlErr
+  $p.WaitForExit()
+  if ($p.ExitCode -ne 0) { throw "pg_ctl start failed (exit $($p.ExitCode)). See $pgCtlErr and $(Join-Path $work 'postgres.log')" }
 
   $dbPassword = [System.IO.File]::ReadAllText($pwFile).Trim()
   $env:PGPASSWORD = $dbPassword
@@ -69,6 +78,8 @@ try {
     Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
   }
   & "$PgBin\pg_ctl.exe" -D $dataDir -m fast -w stop 2>$null | Out-Null
+  # (pg_ctl stop spawns no daemon, so the Out-Null pipe above is safe;
+  # only pg_ctl start needed the Start-Process treatment.)
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item Env:\PGPASSWORD -ErrorAction SilentlyContinue
 }

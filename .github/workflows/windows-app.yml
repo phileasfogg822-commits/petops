@@ -81,7 +81,10 @@ jobs:
       # Headless check of the exact binaries the installer will ship:
       # throwaway Postgres data dir + bundled node + server_dist, then
       # GET /api/health must return 200. No GUI, no Electron window.
+      # timeout-minutes: a hung smoke test used to burn the 6h job
+      # default (pg_ctl pipe hang, 2026-11-26) — fail fast instead.
       - name: Headless smoke test (bundled server + throwaway Postgres)
+        timeout-minutes: 10
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-test-win.ps1
         shell: pwsh
 
