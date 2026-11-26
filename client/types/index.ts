@@ -12,6 +12,8 @@ export interface Doctor {
   photoUrl?: string;
   avatarUrl?: string;
   clinicId?: string;
+  /** Desktop: true when signed in to the built-in demo clinic. */
+  isDemo?: boolean;
 }
 
 export interface Pet {

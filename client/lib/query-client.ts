@@ -7,15 +7,11 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
  * @returns {string} The API base URL
  */
 export function getApiUrl(): string {
-  // 1. For web (browser): detect current domain at RUNTIME
+  // Desktop (Phase A): the UI is always served by the bundled loopback
+  // server, so the API is always same-origin — whatever port served us.
+  // This removes the port coupling entirely (no EXPO_PUBLIC_API_URL).
   if (typeof window !== 'undefined' && window.location) {
-    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    if (!isLocalhost) {
-      // Not localhost → use same-origin (use current domain)
-      return window.location.origin;
-    }
-    // Localhost → prefer explicit env var, fallback to Docker-mapped backend port
-    return process.env.EXPO_PUBLIC_API_URL || "http://localhost:5002";
+    return window.location.origin;
   }
 
   // 2. For native app: use explicit env var if set
@@ -30,6 +26,20 @@ export function getApiUrl(): string {
 
   // 4. Native fallback
   return "http://localhost:5002";
+}
+
+/** Read the stored local session token (AsyncStorage key set by AuthContext). */
+async function getStoredToken(): Promise<string | null> {
+  try {
+    const { default: AsyncStorage } = await import("@react-native-async-storage/async-storage");
+    return await AsyncStorage.getItem("authToken");
+  } catch {
+    return null;
+  }
+}
+
+function withAuth(headers: Record<string, string>, token: string | null): Record<string, string> {
+  return token ? { ...headers, Authorization: `Bearer ${token}` } : headers;
 }
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
@@ -48,7 +58,7 @@ export async function apiRequest(
 
   const res = await fetch(url, {
     method,
-    headers: data ? { "Content-Type": "application/json" } : {},
+    headers: withAuth(data ? { "Content-Type": "application/json" } : {}, await getStoredToken()),
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
   });
@@ -67,6 +77,7 @@ export const getQueryFn: <T>(options: {
     const url = new URL(queryKey.join("/") as string, baseUrl);
 
     const res = await fetch(url, {
+      headers: withAuth({}, await getStoredToken()),
       credentials: "include",
     });
 

@@ -54,6 +54,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     contactInfo: String(raw?.contactInfo || raw?.phone || ""),
     photoUrl: raw?.photoUrl || raw?.avatarUrl,
     clinicId: raw?.clinicId,
+    isDemo: raw?.isDemo === true,
   });
 
   // Health check - verify backend is available

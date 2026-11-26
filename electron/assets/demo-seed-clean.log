@@ -1,0 +1,50 @@
+PetOps demo-seed cleaning log
+Source: /home/hatch/workspace/petops-desktop/clinic_001_data.sql (965212 bytes, UTF-16LE)
+Output: /home/hatch/workspace/petops-desktop/electron/assets/demo-seed.sql (428623 bytes, UTF-8, LF)
+Input INSERT rows: 507
+Kept INSERT rows: 376
+Kept rows by table:
+  appointments: 36
+  archived_reminders: 5
+  bills: 53
+  clinics: 1
+  dewormings: 13
+  diagnoses: 26
+  estimates: 21
+  inventory_items: 81
+  patients: 33
+  prescriptions: 24
+  procedures: 18
+  reminders: 7
+  staff: 23
+  vaccinations: 35
+Stripped rows (token/secret tables, dropped entirely):
+  google_calendar_events: 130
+  google_calendar_tokens: 1
+Dropped columns (in dump, absent from current schema -- column dropped from every row of that table):
+  bills.items: 53 rows
+  bills.payment_status: 53 rows
+  bills.responsible: 53 rows
+  clinics.address: 1 rows
+  clinics.email: 1 rows
+  clinics.phone: 1 rows
+  clinics.updated_at: 1 rows
+  dewormings.date_given: 13 rows
+  dewormings.next_due: 13 rows
+  estimates.date: 21 rows
+  estimates.discount_amount: 21 rows
+  estimates.discount_percent: 21 rows
+  estimates.items: 21 rows
+  estimates.notes: 21 rows
+  estimates.ref: 21 rows
+  estimates.responsible: 21 rows
+  estimates.subtotal: 21 rows
+  estimates.tax: 21 rows
+  estimates.tax_percent: 21 rows
+  vaccinations.date_given: 35 rows
+  vaccinations.next_due: 35 rows
+Data lost to dropped columns: bills payment_status (distinct from status in 34/53 rows), bills items (3 rows), bills responsible (4 rows); dewormings date_given (1 row differs from admin_date); vaccinations date_given (14 rows) + next_due (1 row); estimates ref/date/responsible/notes/items/subtotal/discount_*/tax_* (items in 5 rows) -- estimates keeps only id/clinic/patient/total/status/created_at; clinics email/phone/address were all NULL (no loss).
+clinic-001 -> clinic-demo replacements: 377
+Clinics row: id=clinic-demo, is_demo=true, password=placeholder bcrypt hash (60 chars, cost 10) of a random string generated at seed time; plaintext never stored.
+Other token/secret-looking rows found: none -- keyword scan for token/secret/api_key/password/refresh found matches only in the two stripped google_calendar tables and the clinics password column (replaced, see above).
+Verification: no 'clinic-001' remains in any data row (the header comment mentions it once as provenance); no google_calendar_* INSERTs remain; 1 clinics row.

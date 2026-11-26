@@ -12,6 +12,9 @@
     "server:build": "esbuild server/index.ts --platform=node --packages=external --bundle --format=cjs --outdir=server_dist --alias:@shared=./shared",
     "server:prod": "NODE_ENV=production node server_dist/index.js",
     "db:push": "drizzle-kit push",
+    "electron:dev": "electron electron/main.js",
+    "electron:build": "electron-builder --win nsis",
+    "version:json": "node scripts/write-version-json.js",
     "lint": "npx expo lint",
     "lint:fix": "npx expo lint --fix",
     "check:types": "tsc --noEmit",
@@ -29,6 +32,7 @@
     "@react-navigation/native-stack": "^7.3.16",
     "@tanstack/react-query": "^5.90.7",
     "bcrypt": "^6.0.0",
+    "bcryptjs": "^3.0.3",
     "drizzle-orm": "^0.39.3",
     "drizzle-zod": "^0.7.0",
     "expo": "^54.0.23",
@@ -77,6 +81,8 @@
     "babel-plugin-module-resolver": "^5.0.2",
     "baseline-browser-mapping": "^2.10.0",
     "drizzle-kit": "^0.31.4",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.1",
     "eslint": "^9.25.0",
     "eslint-config-expo": "~10.0.0",
     "eslint-config-prettier": "^10.1.8",
@@ -85,5 +91,55 @@
     "prettier": "3.6.2",
     "typescript": "~5.9.2"
   },
-  "private": true
+  "private": true,
+  "build": {
+    "appId": "com.petops.app",
+    "productName": "PetOps",
+    "copyright": "Copyright © PetOps",
+    "asar": true,
+    "asarUnpack": [
+      "**/*.node"
+    ],
+    "files": [
+      "server_dist/**/*",
+      "server/public/**/*",
+      "electron/**/*",
+      "package.json",
+      "node_modules/**/*",
+      "!node_modules/.bin",
+      "!**/*.map",
+      "!clinic-admin-credentials.txt",
+      "!**/.env*",
+      "!**/*.dump",
+      "!**/*.sql",
+      "!dist/**",
+      "!static-build/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/postgres",
+        "to": "postgres"
+      },
+      {
+        "from": "resources/node",
+        "to": "node"
+      },
+      {
+        "from": "electron/assets/demo-seed.sql",
+        "to": "demo-seed.sql"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "electron/build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PetOps"
+    }
+  }
 }

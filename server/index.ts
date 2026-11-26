@@ -3,6 +3,7 @@ dotenv.config();
 
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
+import { sql } from "drizzle-orm";
 import { registerRoutes } from "./routes";
 import { closeAllPools } from "./tenantDb";
 import * as fs from "fs";
@@ -64,14 +65,35 @@ function setupCors(app: express.Application) {
 }
 
 /**
- * Health check endpoint (no auth required)
+ * Health check endpoint (no auth required).
+ * Desktop (Phase A): actually tests the database — the Electron shell polls
+ * this and only shows the app once the DB answers. A dead DB returns 503.
  */
 function setupHealthCheck(app: express.Application) {
-  app.get("/api/health", (req: Request, res: Response) => {
-    res.json({ 
-      status: "ok", 
-      timestamp: new Date().toISOString(),
-      database: "connected"
+  app.get("/api/health", async (_req: Request, res: Response) => {
+    try {
+      const { db } = await import("./db");
+      await db.execute(sql`SELECT 1`);
+      res.json({
+        status: "ok",
+        timestamp: new Date().toISOString(),
+        database: "connected",
+      });
+    } catch (error) {
+      res.status(503).json({
+        status: "error",
+        timestamp: new Date().toISOString(),
+        database: "unavailable",
+      });
+    }
+  });
+
+  // App version (shown on the login footer; build stamp from env).
+  app.get("/api/version", (_req: Request, res: Response) => {
+    res.json({
+      name: "PetOps Desktop",
+      version: process.env.PETOPS_APP_VERSION || "1.0.0",
+      build: process.env.PETOPS_BUILD_SHA || "dev",
     });
   });
 }

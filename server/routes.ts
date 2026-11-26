@@ -1,8 +1,9 @@
 import type { Express, Request as ExpressRequest, Response } from "express";
 import { createServer, type Server } from "node:http";
 import { promises as fs } from "node:fs";
+import * as fsSync from "node:fs";
 import * as path from "node:path";
-import { db } from "./db";
+import { db, pool } from "./db";
 import {
   clinics,
   staff,
@@ -41,33 +42,8 @@ import {
   homeAnnouncements,
 } from "../shared/schema";
 import { eq, and, inArray, sql, desc } from "drizzle-orm";
-import authRoutes from "./auth/auth.routes";
+import authRoutes, { validateLocalSession, requireLocalAuth } from "./auth/auth.routes";
 import { getTenantDb, releaseTenantDb } from "./tenantDb";
-import {
-  authenticateAdminUser,
-  adminDb,
-  validateAdminSession,
-  logoutAdminSession,
-  logClinicActivity,
-  getClinicActivitySummary,
-} from "./adminDb";
-import {
-  syncClinicData,
-  syncAllClinics,
-  syncPatientsFrom,
-  syncBillingSummary,
-} from "./dataSyncService";
-import {
-  getPlatformDashboardMetrics,
-  getAllClinicsWithMetrics,
-  getClinicMetrics,
-} from "./adminMetrics";
-import {
-  logAdminActivity,
-  getActivityLogs,
-  getClinicActivitySummary as getClinicActivitySummaryFromLogs,
-  getPlatformActivitySummary,
-} from "./adminActivityLogger";
 import {
   buildGoogleAuthUrl,
   deleteAppointmentFromCalendar,
@@ -93,6 +69,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   type Request = ExpressRequest<Record<string, string>, any, any, Record<string, string | string[] | undefined>>;
   console.log("============ REGISTER ROUTES START ============");
   const CLINIC_001 = "clinic-001";
+  // Desktop (Phase A): the platform activity log is gone with super-admin.
+  // Keep the call sites working as a no-op until a local audit log exists.
+  const logAdminActivity = async (..._args: any[]) => { /* no-op */ };
   const toNullable = (value: any) => (value === undefined ? null : value);
   const toJsonb = (value: any) => {
     if (value === undefined) return null;
@@ -126,27 +105,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return Number.isFinite(num) ? num : fallback;
   };
 
+  // Desktop (Phase A): single local database — the clinic id IS the key.
+  // No `tenants` registry lookup; there is no other database.
   const resolveTenantKeyForClinic = async (clinicId: string): Promise<string> => {
-    // Primary mapping: direct clinic_id -> tenant row.
-    const directMatch = await db.execute(
-      sql`SELECT clinic_id FROM tenants WHERE clinic_id = ${clinicId} LIMIT 1`
-    );
-
-    if (directMatch.rows && directMatch.rows.length > 0) {
-      return (directMatch.rows[0] as any).clinic_id;
-    }
-
-    // Fallback mapping: infer db_name from canonical clinic id (clinic-003 -> clinic_db_clinic_003).
-    const normalizedDbName = `clinic_db_${clinicId.replace(/-/g, "_")}`;
-    const byDbName = await db.execute(
-      sql`SELECT clinic_id FROM tenants WHERE db_name = ${normalizedDbName} LIMIT 1`
-    );
-
-    if (byDbName.rows && byDbName.rows.length > 0) {
-      return (byDbName.rows[0] as any).clinic_id;
-    }
-
-    // Keep existing behavior if no fallback could be resolved.
     return clinicId;
   };
 
@@ -309,81 +270,80 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .where(and(eq(inventoryItems.id, inventoryItemId), eq(inventoryItems.clinicId, clinicId)));
     }
   };
-  /**
-   * ===============================
-   * ADMIN AUTH MIDDLEWARE
-   * ===============================
-   */
-  const adminAuthMiddleware = async (req: Request, res: Response, next: Function) => {
-    try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ error: 'Unauthorized - No token provided' });
-      }
-
-      const token = authHeader.substring(7); // Remove 'Bearer ' prefix
-      const session = await validateAdminSession(token);
-
-      if (!session.valid) {
-        return res.status(401).json({ error: 'Unauthorized - Invalid or expired session' });
-      }
-
-      // Attach admin user to request
-      (req as any).adminUser = session.user;
-      next();
-    } catch (error) {
-      console.error('[Admin Auth Middleware] Error:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  };
 
   /**
    * ===============================
    * TENANT DATABASE MIDDLEWARE
    * ===============================
    */
-  // Middleware to attach tenant DB to requests when clinicId is provided
-  app.use('/api', async (req: Request, res: Response, next: Function) => {
-    // Skip tenant DB loading for routes that handle clinicId extraction internally
-    const skipTenantDbRoutes = ['/auth/login', '/auth/register', '/auth/forgot-password'];
-    if (skipTenantDbRoutes.some(route => req.path.includes(route))) {
-      console.log("[TENANT-MIDDLEWARE] Skipping clinicId extraction for", req.method, req.path);
+  // Middleware: attach the single local DB, and bind the request to the
+  // clinic of the caller's session. The client-supplied clinicId is NEVER
+  // trusted — a demo session can only ever see clinic-demo rows.
+  // Mounted WITHOUT a path prefix on purpose: Express strips and then
+  // restores req.url for path-mounted middleware, which would undo the
+  // URL rewrite below. With no mount path, the rewrite survives to routing.
+  app.use(async (req: Request, res: Response, next: Function) => {
+    if (!req.path.startsWith("/api")) return next();
+    // Public routes: login / demo / setup / health need no session.
+    const skipRoutes = ['/auth/login', '/auth/demo', '/auth/logout', '/auth/setup', '/health', '/version'];
+    if (skipRoutes.some(route => req.path.includes(route))) {
       return next();
     }
 
-    // Extract clinicId from URL path (e.g., /api/pets/clinic-001)
-    const urlToCheck = req.originalUrl || req.url;
-    const urlMatch = urlToCheck.match(/\/(clinic-[^\/\?]+)/i);
-    const clinicId = urlMatch ? urlMatch[1] :
-      (req.query.clinicId as string) ||
-      (req.body?.clinicId as string);
-
-    console.log("[TENANT-MIDDLEWARE]", req.method, req.path, "clinicId:", clinicId, "urlMatch:", urlMatch);
-
-    let tenantKeyForRequest: string | null = null;
-
-    // If clinicId provided, attach tenant DB to request
-    if (clinicId) {
-      try {
-        const tenantContext = await getTenantDbForClinic(clinicId);
-        tenantKeyForRequest = tenantContext.tenantKey;
-        (req as any).tenantDb = tenantContext.tenantDb;
-        (req as any).clinicId = clinicId;
-        (req as any).tenantKey = tenantContext.tenantKey;
-        console.log("[TENANT-MIDDLEWARE] Attached tenantDb for", clinicId, "tenantKey:", tenantContext.tenantKey);
-      } catch (error) {
-        console.error(`[Tenant] Error loading DB for clinic ${clinicId}:`, error);
-        return res.status(400).json({ error: 'Invalid or unknown clinic ID' });
-      }
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Unauthorized — please sign in' });
+    }
+    const session = await validateLocalSession(authHeader.substring(7));
+    if (!session) {
+      return res.status(401).json({ error: 'Unauthorized — session expired, please sign in again' });
     }
 
-    // Clean up tenant DB connection when response finishes
+    // The session decides the clinic. Override every client-supplied value.
+    // NOTE: Express populates req.params only when the route matches, i.e.
+    // AFTER this middleware runs — so rewriting req.params here does nothing.
+    // Rewrite req.url itself (path segment + ?clinicId= query) so the route
+    // parameters the handlers read resolve to the session clinic.
+    const clinicId = session.clinicId;
+    (req as any).sessionClinicId = clinicId;
+    (req as any).sessionIsDemo = session.isDemo;
+    (req as any).clinicId = clinicId;
+    try {
+      if (typeof req.url === "string") {
+        // Rewrite ?clinicId= in the query string (Express parses req.query
+        // from req.url, so a query rewrite is the only way to override it).
+        req.url = req.url.replace(/([?&])clinicId=[^&]*/g, `$1clinicId=${encodeURIComponent(clinicId)}`);
+      }
+      if (req.body && typeof req.body === "object") (req.body as any).clinicId = clinicId;
+    } catch { /* req.clinicId still binds */ }
+
+    try {
+      const tenantContext = await getTenantDbForClinic(clinicId);
+      (req as any).tenantDb = tenantContext.tenantDb;
+      (req as any).tenantKey = tenantContext.tenantKey;
+    } catch (error) {
+      console.error(`[Tenant] Error loading DB for clinic ${clinicId}:`, error);
+      return res.status(400).json({ error: 'Invalid or unknown clinic ID' });
+    }
+
     res.on('finish', () => {
-      if (clinicId && (req as any).tenantDb) {
-        releaseTenantDb(tenantKeyForRequest || clinicId);
+      if ((req as any).tenantDb) {
+        releaseTenantDb(clinicId);
       }
     });
 
+    next();
+  });
+
+  // Path params named :clinicId (all 24 clinic routes use this name) are
+  // populated by the router AFTER the middleware above runs, so they are
+  // overridden here, in a param callback that runs after routing but before
+  // the handler. The session clinic wins over whatever the URL said.
+  app.param("clinicId", (req: any, _res: Response, next: Function, _value: string) => {
+    const sessionClinicId = (req as any).sessionClinicId as string | undefined;
+    if (sessionClinicId && (req as any).params) {
+      (req as any).params.clinicId = sessionClinicId;
+    }
     next();
   });
 
@@ -396,964 +356,105 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   /**
    * ===============================
-   * SUPER ADMIN ROUTES
+   * DEMO CLINIC (owner-only)
    * ===============================
+   * Reset: delete every clinic-demo row across all tables that carry a
+   * clinic_id, then re-load the cleaned demo seed file. Remove: delete the
+   * demo clinic and all its rows. Demo sessions are barred (403).
    */
+  const DEMO_CLINIC_ID = "clinic-demo";
+  const findDemoSeedFile = (): string | null => {
+    const candidates = [
+      process.env.PETOPS_DEMO_SEED,
+      path.resolve(process.cwd(), "electron", "assets", "demo-seed.sql"),
+      path.resolve(__dirname, "..", "electron", "assets", "demo-seed.sql"),
+      (process as any).resourcesPath
+        ? path.resolve((process as any).resourcesPath, "demo-seed.sql")
+        : "",
+    ].filter(Boolean) as string[];
+    for (const c of candidates) {
+      try {
+        if (fsSync.existsSync(c)) return c;
+      } catch { /* ignore */ }
+    }
+    return null;
+  };
+  const deleteDemoRows = async (client: any) => {
+    const tables = await client.query(`
+      SELECT table_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND column_name = 'clinic_id'
+    `);
+    for (const row of tables.rows) {
+      const table = String(row.table_name).replace(/[^a-z0-9_]/g, "");
+      if (!table) continue;
+      await client.query(`DELETE FROM "${table}" WHERE clinic_id = $1`, [DEMO_CLINIC_ID]);
+    }
+    // The clinics table itself has no clinic_id column — its key IS id —
+    // so delete the demo clinic row explicitly, or the seed re-insert
+    // collides on clinics_pkey.
+    await client.query(`DELETE FROM clinics WHERE id = $1`, [DEMO_CLINIC_ID]);
+    await client.query(`DELETE FROM local_sessions WHERE clinic_id = $1`, [DEMO_CLINIC_ID]);
+  };
 
-  // Super Admin Login - Updated to use database
-  app.post("/api/admin/auth/login", async (req: Request, res: Response) => {
+  app.post("/api/demo/reset", requireLocalAuth, async (req: Request, res: Response) => {
     try {
-      const { username, password } = req.body;
-      if (!username || !password) {
-        return res
-          .status(400)
-          .json({ error: "Username and password are required" });
+      if ((req as any).sessionIsDemo) {
+        return res.status(403).json({ error: "Demo sessions cannot reset the demo data" });
       }
-
-      const result = await authenticateAdminUser(username, password);
-      if (!result.success) {
-        return res.status(401).json({ error: result.error });
+      const seedFile = findDemoSeedFile();
+      if (!seedFile) {
+        return res.status(500).json({ error: "Demo seed file is missing from this install" });
       }
-
-      res.json({
-        success: true,
-        token: result.token,
-        username: result.user?.username,
-      });
+      const seedSql = await fs.readFile(seedFile, "utf8");
+      // One transaction on a raw pg client: pg's extended protocol (used by
+      // Drizzle) forbids multi-statement SQL, so the seed file — hundreds of
+      // INSERTs — must go through client.query (simple protocol). If the
+      // seed fails, the transaction rolls back and the demo data is intact.
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await deleteDemoRows(client);
+        await client.query(seedSql);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      } finally {
+        // Defensive: if the seed ever contained session settings, reset the
+        // pooled client before returning it, so the next query on it works.
+        await client.query("RESET ALL").catch(() => undefined);
+        client.release();
+      }
+      res.json({ success: true });
     } catch (error) {
-      console.error("Admin login error:", error);
+      console.error("Demo reset error:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  // Super Admin Logout - Updated to use database
-  app.post(
-    "/api/admin/auth/logout",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const authHeader = req.headers.authorization;
-        if (authHeader) {
-          const token = authHeader.substring(7);
-          await logoutAdminSession(token);
-        }
-        res.json({ success: true });
-      } catch (error) {
-        console.error("Admin logout error:", error);
-        res.status(500).json({ error: "Internal server error" });
+  app.post("/api/demo/remove", requireLocalAuth, async (req: Request, res: Response) => {
+    try {
+      if ((req as any).sessionIsDemo) {
+        return res.status(403).json({ error: "Demo sessions cannot remove the demo data" });
       }
-    }
-  );
-
-  // Platform Dashboard (Aggregated Metrics)
-  app.get(
-    "/api/admin/dashboard",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
+      const client = await pool.connect();
       try {
-        // Get all clinics from PetOps
-        const clinicsData = await db
-          .select()
-          .from(clinics)
-          .execute();
-
-        // Get metrics for each clinic
-        let aggregatedMetrics = {
-          totalClinics: clinicsData.length,
-          activeClinics: 0,
-          totalPatients: 0,
-          totalAppointments: 0,
-          totalVaccinations: 0,
-          totalDewormings: 0,
-          totalBills: 0,
-          totalRevenue: 0,
-          timestamp: new Date().toISOString(),
-        };
-
-        for (const clinic of clinicsData) {
-          try {
-            const { tenantDb: clinicDb, tenantKey } = await getTenantDbForClinic(clinic.id);
-            aggregatedMetrics.activeClinics++;
-
-            const patientCount = await clinicDb
-              .select({ count: sql`count(*)` })
-              .from(patients)
-              .execute();
-            aggregatedMetrics.totalPatients += toFiniteNumber(patientCount[0]?.count, 0);
-
-            const appointmentCount = await clinicDb
-              .select({ count: sql`count(*)` })
-              .from(appointments)
-              .execute();
-            aggregatedMetrics.totalAppointments += toFiniteNumber(appointmentCount[0]?.count, 0);
-
-            const vaccinationCount = await clinicDb
-              .select({ count: sql`count(*)` })
-              .from(vaccinations)
-              .execute();
-            aggregatedMetrics.totalVaccinations += toFiniteNumber(vaccinationCount[0]?.count, 0);
-
-            const dewormingCount = await clinicDb
-              .select({ count: sql`count(*)` })
-              .from(dewormings)
-              .execute();
-            aggregatedMetrics.totalDewormings += toFiniteNumber(dewormingCount[0]?.count, 0);
-
-            const billsData = await clinicDb
-              .select({
-                count: sql`count(*)`,
-                totalAmount: sql`coalesce(sum("total"), 0)`,
-              })
-              .from(bills)
-              .where(sql`status != 'cancelled'`)
-              .execute();
-            aggregatedMetrics.totalBills += toFiniteNumber(billsData[0]?.count, 0);
-            aggregatedMetrics.totalRevenue += parseFloat(
-              (billsData[0]?.totalAmount || 0).toString()
-            );
-
-            releaseTenantDb(tenantKey);
-          } catch (error) {
-            console.error(
-              `Failed to get metrics for clinic ${clinic.id}:`,
-              error
-            );
-          }
-        }
-
-        res.json({
-          success: true,
-          data: {
-            ...aggregatedMetrics,
-            totalRevenue: parseFloat(
-              aggregatedMetrics.totalRevenue.toFixed(2)
-            ),
-          },
-        });
+        await client.query("BEGIN");
+        await deleteDemoRows(client);
+        await client.query(`DELETE FROM clinics WHERE id = $1`, [DEMO_CLINIC_ID]);
+        await client.query("COMMIT");
       } catch (error) {
-        console.error("Dashboard error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  // Get All Clinics with Metrics
-  app.get(
-    "/api/admin/clinics",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const clinicsData = await db
-          .select()
-          .from(clinics)
-          .execute();
-
-        const clinicsWithMetrics = await Promise.all(
-          clinicsData.map(async (clinic: any) => {
-            try {
-              const { tenantDb: clinicDb, tenantKey } = await getTenantDbForClinic(clinic.id);
-
-              const patientCount = await clinicDb
-                .select({ count: sql`count(*)` })
-                .from(patients)
-                .execute();
-
-              // Patients added today
-              const patientsAddedTodayResult = await clinicDb
-                .select({ count: sql`count(*)` })
-                .from(patients)
-                .where(sql`DATE(created_at) = CURRENT_DATE`)
-                .execute();
-
-              const appointmentCount = await clinicDb
-                .select({ count: sql`count(*)` })
-                .from(appointments)
-                .execute();
-
-              // Appointments added today
-              const appointmentsAddedTodayResult = await clinicDb
-                .select({ count: sql`count(*)` })
-                .from(appointments)
-                .where(sql`DATE(created_at) = CURRENT_DATE`)
-                .execute();
-
-              const vaccinationCount = await clinicDb
-                .select({ count: sql`count(*)` })
-                .from(vaccinations)
-                .execute();
-
-              const billsData = await clinicDb
-                .select({
-                  count: sql`count(*)`,
-                  totalAmount: sql`coalesce(sum("total"), 0)`,
-                })
-                .from(bills)
-                .where(sql`status != 'cancelled'`)
-                .execute();
-
-              // Bills added today
-              const billsAddedTodayResult = await clinicDb
-                .select({ count: sql`count(*)` })
-                .from(bills)
-                .where(sql`DATE(created_at) = CURRENT_DATE AND status != 'cancelled'`)
-                .execute();
-
-              releaseTenantDb(tenantKey);
-
-              return {
-                id: clinic.id,
-                name: clinic.name,
-                username: clinic.username,
-                isActive: clinic.isActive,
-                createdAt: clinic.createdAt,
-                lastLoginAt: clinic.lastLoginAt,
-                totalPatients: toFiniteNumber(patientCount[0]?.count, 0),
-                patientsAddedToday: toFiniteNumber(patientsAddedTodayResult[0]?.count, 0),
-                totalAppointments: toFiniteNumber(appointmentCount[0]?.count, 0),
-                appointmentsAddedToday: toFiniteNumber(appointmentsAddedTodayResult[0]?.count, 0),
-                totalVaccinations: toFiniteNumber(vaccinationCount[0]?.count, 0),
-                totalBills: toFiniteNumber(billsData[0]?.count, 0),
-                billsAddedToday: toFiniteNumber(billsAddedTodayResult[0]?.count, 0),
-                totalRevenue: parseFloat(
-                  (billsData[0]?.totalAmount || 0).toString()
-                ),
-              };
-            } catch (error) {
-              console.error(
-                `Failed to get metrics for clinic ${clinic.id}:`,
-                error
-              );
-              return {
-                id: clinic.id,
-                name: clinic.name,
-                username: clinic.username,
-                isActive: clinic.isActive,
-                createdAt: clinic.createdAt,
-                lastLoginAt: clinic.lastLoginAt,
-                totalPatients: 0,
-                patientsAddedToday: 0,
-                totalAppointments: 0,
-                appointmentsAddedToday: 0,
-                totalVaccinations: 0,
-                totalBills: 0,
-                billsAddedToday: 0,
-                totalRevenue: 0,
-              };
-            }
-          })
-        );
-
-        res.json({
-          success: true,
-          data: clinicsWithMetrics,
-        });
-      } catch (error) {
-        console.error("Clinics list error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  // Get Clinic Detail
-  app.get(
-    "/api/admin/clinics/:clinicId",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const { clinicId } = req.params;
-
-        const clinicData = await db
-          .select()
-          .from(clinics)
-          .where(eq(clinics.id, clinicId))
-          .execute();
-
-        if (!clinicData || clinicData.length === 0) {
-          return res.status(404).json({ error: "Clinic not found" });
-        }
-
-        const clinic = clinicData[0];
-        const { tenantDb: clinicDb, tenantKey } = await getTenantDbForClinic(clinicId);
-
-        const patientCount = await clinicDb
-          .select({ count: sql`count(*)` })
-          .from(patients)
-          .execute();
-
-        const appointmentCount = await clinicDb
-          .select({ count: sql`count(*)` })
-          .from(appointments)
-          .execute();
-
-        const vaccinationCount = await clinicDb
-          .select({ count: sql`count(*)` })
-          .from(vaccinations)
-          .execute();
-
-        const dewormingCount = await clinicDb
-          .select({ count: sql`count(*)` })
-          .from(dewormings)
-          .execute();
-
-        const billsData = await clinicDb
-          .select({
-            count: sql`count(*)`,
-            totalAmount: sql`coalesce(sum("total"), 0)`,
-          })
-          .from(bills)
-          .where(sql`status != 'cancelled'`)
-          .execute();
-
-        const staffData = await clinicDb
-          .select({ count: sql`count(*)` })
-          .from(staff)
-          .execute();
-
-        releaseTenantDb(tenantKey);
-
-        res.json({
-          success: true,
-          data: {
-            id: clinic.id,
-            name: clinic.name,
-            username: clinic.username,
-            isActive: clinic.isActive,
-            createdAt: clinic.createdAt,
-            lastLoginAt: clinic.lastLoginAt,
-            metrics: {
-              totalPatients: toFiniteNumber(patientCount[0]?.count, 0),
-              totalAppointments: toFiniteNumber(appointmentCount[0]?.count, 0),
-              totalVaccinations: toFiniteNumber(vaccinationCount[0]?.count, 0),
-              totalDewormings: toFiniteNumber(dewormingCount[0]?.count, 0),
-              totalStaff: toFiniteNumber(staffData[0]?.count, 0),
-              totalBills: toFiniteNumber(billsData[0]?.count, 0),
-              totalRevenue: parseFloat(
-                (billsData[0]?.totalAmount || 0).toString()
-              ),
-            },
-          },
-        });
-      } catch (error) {
-        console.error("Clinic detail error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  // Get recent broadcast history (across clinics or filtered by clinicId)
-  app.get(
-    "/api/admin/broadcasts",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const clinicIdFilter = typeof req.query.clinicId === "string" ? req.query.clinicId : undefined;
-        const limit = Math.min(Math.max(parseInt(String(req.query.limit || "20"), 10) || 20, 1), 100);
-
-        const clinicsData = clinicIdFilter
-          ? await db.select().from(clinics).where(eq(clinics.id, clinicIdFilter)).execute()
-          : await db.select().from(clinics).execute();
-
-        const allBroadcasts: any[] = [];
-
-        for (const clinic of clinicsData) {
-          let tenantContext: Awaited<ReturnType<typeof getTenantDbForClinic>> | null = null;
-          try {
-            tenantContext = await getTenantDbForClinic(clinic.id);
-            const rows = await tenantContext.tenantDb
-              .select()
-              .from(broadcasts)
-              .orderBy(desc(broadcasts.createdAt))
-              .limit(limit)
-              .execute();
-
-            for (const row of rows) {
-              allBroadcasts.push({
-                ...row,
-                clinicName: clinic.name,
-              });
-            }
-          } catch (error) {
-            console.error(`[Admin API] Failed to load broadcasts for clinic ${clinic.id}:`, error);
-          } finally {
-            if (tenantContext?.tenantKey) {
-              releaseTenantDb(tenantContext.tenantKey);
-            }
-          }
-        }
-
-        const sorted = allBroadcasts
-          .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
-          .slice(0, limit);
-
-        res.json({ success: true, data: sorted });
-      } catch (error) {
-        console.error("[Admin API] Broadcast history error:", error);
-        res.status(500).json({ success: false, error: "Internal server error" });
-      }
-    }
-  );
-
-  // Send broadcast message to a specific clinic tenant
-  app.post(
-    "/api/admin/broadcasts",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      let tenantContext: Awaited<ReturnType<typeof getTenantDbForClinic>> | null = null;
-      try {
-        const {
-          clinicId,
-          title,
-          description,
-          imageUrl,
-          type,
-          startDate,
-          endDate,
-          active,
-        } = req.body || {};
-
-        if (!clinicId || !title) {
-          return res.status(400).json({
-            success: false,
-            error: "clinicId and title are required",
-          });
-        }
-
-        tenantContext = await getTenantDbForClinic(String(clinicId));
-        const database = tenantContext.tenantDb;
-
-        const inserted = await database
-          .insert(broadcasts)
-          .values({
-            clinicId: String(clinicId),
-            title: String(title),
-            description: description ? String(description) : null,
-            imageUrl: imageUrl ? String(imageUrl) : null,
-            type: type ? String(type) : "announcement",
-            startDate: startDate ? new Date(startDate) : new Date(),
-            endDate: endDate ? new Date(endDate) : null,
-            active: active !== false,
-          })
-          .returning();
-
-        res.json({
-          success: true,
-          data: Array.isArray(inserted) ? inserted[0] : (inserted as any)[0],
-        });
-      } catch (error) {
-        console.error("[Admin API] Send broadcast error:", error);
-        res.status(500).json({ success: false, error: "Internal server error" });
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
       } finally {
-        if (tenantContext?.tenantKey) {
-          releaseTenantDb(tenantContext.tenantKey);
-        }
+        client.release();
       }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Demo remove error:", error);
+      res.status(500).json({ error: "Internal server error" });
     }
-  );
-
-  // Get All Patients Across All Clinics (with filtering)
-  app.get(
-    "/api/admin/patients",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const {
-          species,
-          breed,
-          gender,
-          clinicId,
-          search,
-          limit = "50",
-          offset = "0",
-        } = req.query;
-
-        console.log('[GET /api/admin/patients] Params:', { species, breed, gender, clinicId, search, limit, offset });
-
-        const limitNum = parseInt(limit as string);
-        const offsetNum = parseInt(offset as string);
-
-        // Get all clinics or specific clinic
-        const clinicsData = clinicId
-          ? await db.select().from(clinics).where(eq(clinics.id, clinicId as string)).execute()
-          : await db.select().from(clinics).execute();
-
-        console.log(`[GET /api/admin/patients] Found ${clinicsData.length} clinics to query`);
-
-        let allPatients: any[] = [];
-
-        // Query each clinic database
-        for (const clinic of clinicsData) {
-          let clinicDb: any = null;
-          let tenantKey: string | null = null;
-          try {
-            console.log(`[GET /api/admin/patients] Querying clinic: ${clinic.id}`);
-            const tenantContext = await getTenantDbForClinic(clinic.id);
-            clinicDb = tenantContext.tenantDb;
-            tenantKey = tenantContext.tenantKey;
-
-            // Query raw rows to support tenant schema drift (some clinics may not
-            // have all columns like is_walk_in).
-            const patientsResult = await clinicDb.execute(sql`SELECT * FROM patients`);
-            const patientsRows = (patientsResult?.rows || []) as any[];
-
-            const normalizedPatients = patientsRows.map((p: any) => ({
-              id: p.id,
-              petName: p.pet_name ?? p.petName ?? p.name ?? '',
-              species: p.species ?? '',
-              breed: p.breed ?? '',
-              gender: p.gender ?? '',
-              age: Number(p.age ?? 0),
-              ownerName: p.owner_name ?? p.ownerName ?? p.owner ?? '',
-              ownerPhone: p.owner_phone ?? p.ownerPhone ?? '',
-              ownerAddress: p.owner_address ?? p.ownerAddress ?? '',
-              createdAt: p.created_at ?? p.createdAt ?? null,
-            }));
-
-            const loweredSearch = String(search || '').toLowerCase();
-            const loweredSpecies = String(species || '').toLowerCase();
-            const loweredBreed = String(breed || '').toLowerCase();
-            const loweredGender = String(gender || '').toLowerCase();
-
-            const patientsData = normalizedPatients.filter((p: any) => {
-              if (loweredSpecies && String(p.species || '').toLowerCase() !== loweredSpecies) {
-                return false;
-              }
-
-              if (loweredBreed && !String(p.breed || '').toLowerCase().includes(loweredBreed)) {
-                return false;
-              }
-
-              if (loweredGender && String(p.gender || '').toLowerCase() !== loweredGender) {
-                return false;
-              }
-
-              if (loweredSearch) {
-                const haystack = [p.petName, p.ownerName, p.ownerPhone]
-                  .map((v) => String(v || '').toLowerCase())
-                  .join(' ');
-                if (!haystack.includes(loweredSearch)) {
-                  return false;
-                }
-              }
-
-              return true;
-            });
-            console.log(`[GET /api/admin/patients] Clinic ${clinic.id}: Found ${patientsData.length} patients`);
-
-            // Add clinic info to each patient
-            const patientsWithClinic = patientsData.map((p: any) => ({
-              ...p,
-              clinicId: clinic.id,
-              clinicName: clinic.name,
-            }));
-
-            allPatients.push(...patientsWithClinic);
-          } catch (error) {
-            console.error(`[GET /api/admin/patients] Error querying clinic ${clinic.id}:`, error);
-          } finally {
-            if (clinicDb && tenantKey) {
-              try {
-                releaseTenantDb(tenantKey);
-              } catch (e) {
-                console.warn(`[GET /api/admin/patients] Error releasing clinic ${clinic.id}:`, e);
-              }
-            }
-          }
-        }
-
-        console.log(`[GET /api/admin/patients] Total patients collected: ${allPatients.length}`);
-
-        // Sort by creation date (newest first)
-        allPatients.sort((a, b) => {
-          const dateA = new Date(a.createdAt || 0).getTime();
-          const dateB = new Date(b.createdAt || 0).getTime();
-          return dateB - dateA;
-        });
-
-        // Apply pagination
-        const total = allPatients.length;
-        const paginatedPatients = allPatients.slice(offsetNum, offsetNum + limitNum);
-
-        console.log(`[GET /api/admin/patients] Returning ${paginatedPatients.length} of ${total} patients`);
-
-        res.json({
-          success: true,
-          data: {
-            patients: paginatedPatients,
-            total,
-            limit: limitNum,
-            offset: offsetNum,
-            hasMore: offsetNum + limitNum < total,
-          },
-        });
-      } catch (error) {
-        console.error("[GET /api/admin/patients] Patients list error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  /**
-   * ===============================
-   * ADMIN DATA SYNC & CENTRALIZED REGISTRY
-   * ===============================
-   */
-
-  // Trigger data sync for a specific clinic
-  app.post(
-    "/api/admin/sync/clinic/:clinicId",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const { clinicId } = req.params;
-        
-        // Get tenant DB name from PetOps database
-        const tenantResult = await db.execute(
-          sql`SELECT db_name FROM tenants WHERE clinic_id = ${clinicId}`
-        );
-
-        if (!tenantResult.rows || tenantResult.rows.length === 0) {
-          return res.status(404).json({ error: "Clinic not found" });
-        }
-
-        const dbName = (tenantResult.rows[0] as any).db_name;
-        const result = await syncClinicData(clinicId, dbName);
-
-        res.json({
-          success: result.success,
-          message: `Data sync ${result.success ? "completed" : "failed"} for clinic ${clinicId}`,
-          results: result.results,
-        });
-      } catch (error) {
-        console.error("[Admin API] Sync clinic error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  // Trigger data sync for all clinics
-  app.post(
-    "/api/admin/sync/all",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        // Run sync in background
-        syncAllClinics().catch(error => {
-          console.error("[Admin API] Background sync error:", error);
-        });
-
-        res.json({
-          success: true,
-          message: "Data synchronization started for all clinics",
-        });
-      } catch (error) {
-        console.error("[Admin API] Sync all error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  // Get centralized patient registry with filtering
-  app.get(
-    "/api/admin/registry/patients",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const {
-          species,
-          breed,
-          gender,
-          clinicId,
-          search,
-          limit = '20',
-          offset = '0',
-        } = req.query;
-
-        let query = `
-          SELECT 
-            id,
-            clinic_id,
-            clinic_name,
-            patient_id,
-            pet_name,
-            pet_species,
-            pet_breed,
-            pet_gender,
-            pet_age_years,
-            pet_age_months,
-            owner_name,
-            owner_phone,
-            owner_email,
-            owner_location,
-            created_at,
-            updated_at
-          FROM patient_registry
-          WHERE is_active = true
-        `;
-
-        const params: any[] = [];
-        let paramIndex = 1;
-
-        // Add filters
-        if (clinicId) {
-          query += ` AND clinic_id = $${paramIndex}`;
-          params.push(clinicId);
-          paramIndex++;
-        }
-
-        if (species) {
-          query += ` AND LOWER(pet_species) = LOWER($${paramIndex})`;
-          params.push(species);
-          paramIndex++;
-        }
-
-        if (breed) {
-          query += ` AND LOWER(pet_breed) LIKE LOWER($${paramIndex})`;
-          params.push(`%${breed}%`);
-          paramIndex++;
-        }
-
-        if (gender) {
-          query += ` AND LOWER(pet_gender) = LOWER($${paramIndex})`;
-          params.push(gender);
-          paramIndex++;
-        }
-
-        if (search) {
-          query += ` AND (
-            LOWER(pet_name) LIKE LOWER($${paramIndex}) OR
-            LOWER(owner_name) LIKE LOWER($${paramIndex}) OR
-            LOWER(owner_phone) LIKE LOWER($${paramIndex}) OR
-            LOWER(owner_email) LIKE LOWER($${paramIndex})
-          )`;
-          params.push(`%${search}%`);
-          paramIndex++;
-        }
-
-        // Add sorting and pagination
-        query += ` ORDER BY updated_at DESC LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
-        params.push(parseInt(limit as string), parseInt(offset as string));
-
-        // Get total count
-        let countQuery = `SELECT COUNT(*) as total FROM patient_registry WHERE is_active = true`;
-        const countParams = params.slice(0, -2);
-        if (countParams.length > 0) {
-          const whereClauses = query.match(/AND[^L]+/g);
-          if (whereClauses) {
-            countQuery += ' ' + whereClauses.join(' ');
-          }
-        }
-
-        const countResult = await adminDb.query(countQuery, countParams);
-        const total = parseInt(countResult.rows[0]?.total || '0');
-
-        // Get paginated results
-        const result = await adminDb.query(query, params);
-
-        res.json({
-          success: true,
-          data: result.rows,
-          pagination: {
-            total,
-            limit: parseInt(limit as string),
-            offset: parseInt(offset as string),
-            hasMore: parseInt(offset as string) + result.rows.length < total,
-          },
-        });
-      } catch (error) {
-        console.error("[GET /api/admin/registry/patients] Error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  // Get billing summary
-  app.get(
-    "/api/admin/billing/summary",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const { clinicId, startDate, endDate } = req.query;
-
-        let query = `
-          SELECT 
-            clinic_id,
-            clinic_name,
-            summary_date,
-            total_bills_generated,
-            total_amount,
-            total_paid,
-            total_pending
-          FROM billing_summary
-          WHERE 1=1
-        `;
-
-        const params: any[] = [];
-        let paramIndex = 1;
-
-        if (clinicId) {
-          query += ` AND clinic_id = $${paramIndex}`;
-          params.push(clinicId);
-          paramIndex++;
-        }
-
-        if (startDate) {
-          query += ` AND summary_date >= $${paramIndex}`;
-          params.push(startDate);
-          paramIndex++;
-        }
-
-        if (endDate) {
-          query += ` AND summary_date <= $${paramIndex}`;
-          params.push(endDate);
-          paramIndex++;
-        }
-
-        query += ` ORDER BY summary_date DESC LIMIT 90`;
-
-        const result = await adminDb.query(query, params);
-
-        // Calculate totals
-        const totals = result.rows.reduce((acc, row) => ({
-          totalBills: acc.totalBills + parseInt(row.total_bills_generated),
-          totalAmount: acc.totalAmount + parseFloat(row.total_amount),
-          totalPaid: acc.totalPaid + parseFloat(row.total_paid),
-          totalPending: acc.totalPending + parseFloat(row.total_pending),
-        }), { totalBills: 0, totalAmount: 0, totalPaid: 0, totalPending: 0 });
-
-        res.json({
-          success: true,
-          data: result.rows,
-          summary: totals,
-        });
-      } catch (error) {
-        console.error("[Admin API] Billing summary error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  // Get clinic overview
-  app.get(
-    "/api/admin/clinics/overview",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const result = await adminDb.query(`
-          SELECT * FROM clinic_overview
-          ORDER BY clinic_id
-        `);
-
-        res.json({
-          success: true,
-          data: result.rows,
-        });
-      } catch (error) {
-        console.error("[Admin API] Clinic overview error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-  // Get data sync logs
-  app.get(
-    "/api/admin/sync/logs",
-    adminAuthMiddleware,
-    async (req: Request, res: Response) => {
-      try {
-        const { clinicId, limit = '50' } = req.query;
-
-        let query = ` SELECT * FROM data_sync_log
-        `;
-
-        const params: any[] = [];
-
-        if (clinicId) {
-          query += ` WHERE clinic_id = $1`;
-          params.push(clinicId);
-        }
-
-        query += ` ORDER BY started_at DESC LIMIT $${params.length + 1}`;
-        params.push(parseInt(limit as string));
-
-        const result = await adminDb.query(query, params);
-
-        res.json({
-          success: true,
-          data: result.rows,
-        });
-      } catch (error) {
-        console.error("[Admin API] Sync logs error:", error);
-        res.status(500).json({ error: "Internal server error" });
-      }
-    }
-  );
-
-    /**
-     * ===============================
-     * ACTIVITY LOGGING
-     * ===============================
-     */
-
-    // Get Platform Activity Summary
-    app.get(
-      "/api/admin/activity/summary",
-      adminAuthMiddleware,
-      async (req: Request, res: Response) => {
-        try {
-          const days = parseInt((req.query.days as string) || "7");
-          const summary = await getPlatformActivitySummary(days);
-          res.json({ success: true, data: summary });
-        } catch (error) {
-          console.error("Activity summary error:", error);
-          res.status(500).json({ error: "Internal server error" });
-        }
-      }
-    );
-
-    // Get Activity Logs with Filtering
-    app.get(
-      "/api/admin/activity/logs",
-      adminAuthMiddleware,
-      async (req: Request, res: Response) => {
-        try {
-          const clinicId = req.query.clinicId as string | undefined;
-          const actionType = req.query.actionType as string | undefined;
-          const entityType = req.query.entityType as string | undefined;
-          const limit = parseInt((req.query.limit as string) || "100");
-          const offset = parseInt((req.query.offset as string) || "0");
-
-          const logs = await getActivityLogs({
-            clinicId,
-            actionType,
-            entityType,
-            limit,
-            offset,
-          });
-
-          res.json({ success: true, data: logs });
-        } catch (error) {
-          console.error("Activity logs error:", error);
-          res.status(500).json({ error: "Internal server error" });
-        }
-      }
-    );
-
-    // Get Clinic Activity Summary
-    app.get(
-      "/api/admin/clinics/:clinicId/activity",
-      adminAuthMiddleware,
-      async (req: Request, res: Response) => {
-        try {
-          const { clinicId } = req.params;
-          const days = parseInt((req.query.days as string) || "7");
-          const summary = await getClinicActivitySummaryFromLogs(clinicId, days);
-          res.json({ success: true, data: summary });
-        } catch (error) {
-          console.error("Clinic activity summary error:", error);
-          res.status(500).json({ error: "Internal server error" });
-        }
-      }
-    );
+  });
 
   /**
    * ===============================
@@ -3198,7 +2299,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const normalizedBill = {
         clinicId: resolvedClinicId,
         patientId: resolvedPatientId,
-        staffId: body.staffId || body.responsibleStaffId || body.responsible || body.staff,
+        // Desktop fix: the clinic-001 raw-SQL path defaults staffId to
+        // "unknown", but this generic path (used by every other clinic id,
+        // including the desktop owner's UUID and clinic-demo) passed
+        // undefined and violated the bills.staff_id NOT NULL constraint.
+        staffId: body.staffId || body.responsibleStaffId || body.responsible || body.staff || "unknown",
         subtotal,
         discount,
         discountPercent,
@@ -4611,7 +3716,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const fileName = String(body.fileName || `policy-${insuranceId}.txt`).replace(/[^a-zA-Z0-9._-]/g, "_");
       const mimeType = String(body.mimeType || "application/octet-stream");
       const extension = fileName.includes(".") ? fileName.split(".").pop() : "bin";
-      const uploadDir = path.resolve(process.cwd(), "public", "uploads", "insurance");
+      const uploadDir = process.env.PETOPS_DATA_DIR
+      ? path.resolve(process.env.PETOPS_DATA_DIR, "uploads", "insurance")
+      : path.resolve(process.cwd(), "public", "uploads", "insurance");
       await fs.mkdir(uploadDir, { recursive: true });
 
       const safeBase = `${insuranceId}-${Date.now()}`;

@@ -1,160 +1,231 @@
-import { Router, Request, Response } from "express";
+/**
+ * Local-only auth (PetOps Desktop, Phase A).
+ *
+ * Replaces the online multi-tenant login, which looked clinics up in a
+ * central `tenants` table, scanned every tenant database, and returned an
+ * unsigned predictable token `session_<id>_<Date.now()>` that the server
+ * never validated.
+ *
+ * Desktop rules:
+ * - One local database, one real clinic (created at first-run setup) plus
+ *   the built-in demo clinic (clinic-demo, passwordless).
+ * - Passwords are bcrypt hashes (bcryptjs — pure JS, no native build).
+ * - Sessions are random 32-byte hex tokens stored in `local_sessions`
+ *   with a 24 h expiry. Every /api request (except login/demo/setup/
+ *   health) must carry one; the session — never the client — decides
+ *   which clinic the request belongs to.
+ */
+import { Router, Request, Response, NextFunction } from "express";
 import express from "express";
+import crypto from "crypto";
+import bcrypt from "bcryptjs";
+import { eq, and, gt, sql } from "drizzle-orm";
 import { db } from "../db";
-// import clinics schema not required here; use tenant DB queries instead
-import { eq } from "drizzle-orm";
-import bcrypt from "bcrypt";
-import pg from "pg";
-
-interface ConnectionConfig {
-  user: string;
-  password: string;
-  host: string;
-  port: number;
-  database: string;
-}
-
-function parseConnectionString(connStr: string): ConnectionConfig {
-  const url = new URL(connStr);
-  return {
-    user: decodeURIComponent(url.username),
-    password: decodeURIComponent(url.password),
-    host: url.hostname || "localhost",
-    port: parseInt(url.port || "5432", 10),
-    database: url.pathname.replace(/^\//, "") || "postgres",
-  };
-}
-
-function createPoolFromConnString(connStr: string): pg.Pool {
-  const config = parseConnectionString(connStr);
-  return new pg.Pool({
-    user: config.user,
-    password: config.password,
-    host: config.host,
-    port: config.port,
-    database: config.database,
-  });
-}
+import { clinics, localSessions, appConfig } from "../../shared/schema";
 
 const router = Router();
-
-// 🔑 ENSURE JSON BODY PARSING AT ROUTER LEVEL
 router.use(express.json());
+
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function createSession(clinicId: string, isDemo: boolean) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  await db.insert(localSessions).values({ token, clinicId, isDemo, expiresAt });
+  return { token, expiresAt };
+}
+
+export interface LocalSession {
+  clinicId: string;
+  isDemo: boolean;
+}
+
+export async function validateLocalSession(token: string): Promise<LocalSession | null> {
+  const [row] = await db
+    .select()
+    .from(localSessions)
+    .where(and(eq(localSessions.token, token), gt(localSessions.expiresAt, new Date())))
+    .limit(1);
+  if (!row) return null;
+  return { clinicId: row.clinicId, isDemo: row.isDemo };
+}
+
+/** Express middleware: require a valid local session; bind the clinic. */
+export async function requireLocalAuth(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Unauthorized — please sign in" });
+  }
+  const session = await validateLocalSession(authHeader.substring(7));
+  if (!session) {
+    return res.status(401).json({ error: "Unauthorized — session expired, please sign in again" });
+  }
+  (req as any).sessionClinicId = session.clinicId;
+  (req as any).sessionIsDemo = session.isDemo;
+  next();
+}
+
+function publicClinic(clinic: any) {
+  const { password: _password, ...rest } = clinic;
+  return { ...rest, clinicId: clinic.id };
+}
+
+/** Is first-run setup done? True once a real (non-demo) clinic exists. */
+export async function isSetupDone(): Promise<boolean> {
+  const rows = await db
+    .select({ id: clinics.id })
+    .from(clinics)
+    .where(eq(clinics.isDemo, false))
+    .limit(1);
+  return rows.length > 0;
+}
+
+router.get("/setup/status", async (_req: Request, res: Response) => {
+  try {
+    res.json({ setupDone: await isSetupDone() });
+  } catch (error) {
+    console.error("Setup status error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+/**
+ * First-run setup. Only works while NO real clinic exists — after that it
+ * always returns 403, so it can never be used to create a second owner.
+ */
+router.post("/setup", async (req: Request, res: Response) => {
+  try {
+    if (await isSetupDone()) {
+      return res.status(403).json({ error: "Setup is already complete" });
+    }
+    const { clinicName, username, password } = req.body || {};
+    if (!clinicName || !username || !password) {
+      return res.status(400).json({ error: "Clinic name, username and password are required" });
+    }
+    if (String(password).length < 6) {
+      return res.status(400).json({ error: "Password must be at least 6 characters" });
+    }
+    const [existing] = await db
+      .select({ id: clinics.id })
+      .from(clinics)
+      .where(sql`lower(${clinics.username}) = lower(${username})`)
+      .limit(1);
+    if (existing) {
+      return res.status(400).json({ error: "That username is already taken" });
+    }
+    const passwordHash = await bcrypt.hash(String(password), 10);
+    const [clinic] = await db
+      .insert(clinics)
+      .values({
+        name: String(clinicName),
+        username: String(username).trim(),
+        password: passwordHash,
+        isActive: true,
+        isDemo: false,
+      })
+      .returning();
+    await db.insert(appConfig).values({ clinicId: clinic.id, clinicName: String(clinicName) });
+    const { token } = await createSession(clinic.id, false);
+    res.json({ success: true, doctor: publicClinic(clinic), token });
+  } catch (error) {
+    console.error("Setup error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
 
 router.post("/login", async (req: Request, res: Response) => {
   try {
-    const { username, password } = req.body;
-
+    const { username, password } = req.body || {};
     if (!username || !password) {
       return res.status(400).json({ error: "Missing credentials" });
     }
-
-    // Map username to clinic id
-    // Supported formats:
-    // - admin@clinic-002 -> clinic-002
-    // - THEPETOPS-002 / thepetops-002 -> clinic-002
-    // - clinic-002 -> clinic-002
-    const rawClinicIdentifier = username.includes("@") ? username.split("@").pop()! : username;
-    const normalizedIdentifier = String(rawClinicIdentifier).trim().toLowerCase();
-    const thePetOpsMatch = normalizedIdentifier.match(/^thepetops-(\d{3})$/);
-    const clinicId = thePetOpsMatch ? `clinic-${thePetOpsMatch[1]}` : normalizedIdentifier;
-
-    // Find tenant DB for this clinic from the central `tenants` table
-    const adminConnStr = process.env.DATABASE_URL || "";
-    const adminPool = createPoolFromConnString(adminConnStr);
-    const adminClient = await adminPool.connect();
-    try {
-      const clinicCandidates = Array.from(
-        new Set([clinicId, normalizedIdentifier, String(rawClinicIdentifier).trim()])
-      ).map((value) => String(value).toLowerCase());
-
-      const tenantRes = await adminClient.query(
-        "SELECT clinic_id, db_name FROM tenants WHERE lower(clinic_id) = ANY($1::text[]) LIMIT 1",
-        [clinicCandidates]
-      );
-
-      const mainUrl = process.env.DATABASE_URL || "";
-
-      const authenticateInTenant = async (tenantDbName: string, resolvedClinicId: string) => {
-        const tenantConn = mainUrl.includes("/")
-          ? mainUrl.replace(/\/[^\/]+$/, `/${tenantDbName}`)
-          : `postgresql://clinic_user:clinic_pass@postgres:5432/${tenantDbName}`;
-
-        const tenantPool = createPoolFromConnString(tenantConn);
-        const tenantClient = await tenantPool.connect();
-        try {
-          const r = await tenantClient.query(
-            "SELECT * FROM clinics WHERE lower(username) = lower($1) LIMIT 1",
-            [username]
-          );
-
-          const clinic = r.rows[0];
-          if (!clinic) {
-            return null;
-          }
-
-          const passwordMatch = await bcrypt.compare(password, clinic.password);
-          if (!passwordMatch) {
-            return null;
-          }
-
-          if (!clinic.is_active && clinic.isActive !== undefined) {
-            return { status: 403, payload: { error: "Account is deactivated" } };
-          }
-
-          const { password: _, ...clinicData } = clinic;
-          const doctorPayload = { ...clinicData, clinicId: resolvedClinicId };
-          return {
-            status: 200,
-            payload: {
-              success: true,
-              doctor: doctorPayload,
-              token: `session_${clinic.id}_${Date.now()}`,
-            },
-          };
-        } finally {
-          tenantClient.release();
-          await tenantPool.end();
-        }
-      };
-
-      // First try: direct clinicId match from username mapping
-      if (tenantRes.rows.length) {
-        const resolved = await authenticateInTenant(
-          tenantRes.rows[0].db_name,
-          tenantRes.rows[0].clinic_id
-        );
-        if (resolved?.status === 403) {
-          return res.status(403).json(resolved.payload);
-        }
-        if (resolved?.status === 200) {
-          return res.json(resolved.payload);
-        }
-      }
-
-      // Fallback: scan all tenant DBs by username (supports aliases like DPH)
-      const allTenantsRes = await adminClient.query(
-        "SELECT clinic_id, db_name FROM tenants ORDER BY clinic_id"
-      );
-
-      for (const tenant of allTenantsRes.rows) {
-        const resolved = await authenticateInTenant(tenant.db_name, tenant.clinic_id);
-        if (resolved?.status === 403) {
-          return res.status(403).json(resolved.payload);
-        }
-        if (resolved?.status === 200) {
-          return res.json(resolved.payload);
-        }
-      }
-
+    const [clinic] = await db
+      .select()
+      .from(clinics)
+      .where(sql`lower(${clinics.username}) = lower(${String(username).trim()})`)
+      .limit(1);
+    if (!clinic) {
       return res.status(401).json({ error: "Invalid credentials" });
-    } finally {
-      adminClient.release();
-      await adminPool.end();
     }
-        // Response already returned above inside tenant client block
+    const passwordMatch = await bcrypt.compare(String(password), clinic.password);
+    if (!passwordMatch) {
+      return res.status(401).json({ error: "Invalid credentials" });
+    }
+    if (clinic.isActive === false) {
+      return res.status(403).json({ error: "Account is deactivated" });
+    }
+    await db.update(clinics).set({ lastLoginAt: new Date() }).where(eq(clinics.id, clinic.id));
+    const { token } = await createSession(clinic.id, clinic.isDemo);
+    res.json({ success: true, doctor: publicClinic(clinic), token });
   } catch (error) {
     console.error("Login error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+/**
+ * Passwordless demo login (Umar's decision, 2026-11-26): the "Try the demo"
+ * button signs straight into the demo clinic — no password prompt.
+ * The session is bound to clinic-demo only; demo sessions are barred from
+ * destructive actions by the isDemo checks on those endpoints.
+ */
+router.post("/demo", async (_req: Request, res: Response) => {
+  try {
+    const [clinic] = await db
+      .select()
+      .from(clinics)
+      .where(eq(clinics.isDemo, true))
+      .limit(1);
+    if (!clinic) {
+      return res.status(404).json({ error: "Demo is not available on this install" });
+    }
+    const { token } = await createSession(clinic.id, true);
+    res.json({ success: true, doctor: publicClinic(clinic), token });
+  } catch (error) {
+    console.error("Demo login error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+router.post("/logout", async (req: Request, res: Response) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith("Bearer ")) {
+      await db.delete(localSessions).where(eq(localSessions.token, authHeader.substring(7)));
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Logout error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+router.post("/change-password", requireLocalAuth, async (req: Request, res: Response) => {
+  try {
+    if ((req as any).sessionIsDemo) {
+      return res.status(403).json({ error: "The demo account password cannot be changed" });
+    }
+    const { oldPassword, newPassword } = req.body || {};
+    if (!oldPassword || !newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({ error: "Current and new password (min 6 characters) are required" });
+    }
+    const clinicId = (req as any).sessionClinicId as string;
+    const [clinic] = await db.select().from(clinics).where(eq(clinics.id, clinicId)).limit(1);
+    if (!clinic) return res.status(404).json({ error: "Account not found" });
+    const ok = await bcrypt.compare(String(oldPassword), clinic.password);
+    if (!ok) return res.status(401).json({ error: "Current password is incorrect" });
+    await db
+      .update(clinics)
+      .set({ password: await bcrypt.hash(String(newPassword), 10) })
+      .where(eq(clinics.id, clinicId));
+    // Invalidate all other sessions for this clinic; keep the current one.
+    const authHeader = req.headers.authorization || "";
+    await db
+      .delete(localSessions)
+      .where(and(eq(localSessions.clinicId, clinicId), sql`${localSessions.token} <> ${authHeader.substring(7)}`));
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Change-password error:", error);
     res.status(500).json({ error: "Internal server error" });
   }
 });

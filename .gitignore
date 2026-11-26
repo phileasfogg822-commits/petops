@@ -41,3 +41,11 @@ app-example
 # generated native folders
 /ios
 /android
+
+# PetOps desktop: never commit local secrets or DB dumps on this branch
+.env
+.env.*
+clinic-admin-credentials.txt
+*.dump
+*.sql
+!electron/assets/demo-seed.sql

@@ -35,6 +35,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [tileOrder, setTileOrder] = useState<number[]>(() => shuffleIndices(COLLAGE_IMAGE_COUNT));
   const [failedImages, setFailedImages] = useState<Record<number, true>>({});
+  const [appVersion, setAppVersion] = useState<string>("");
 
   const isWideScreen = width >= 1024;
   const formWidth = isWideScreen ? Math.min(440, width * 0.28) : Math.min(420, Math.max(300, width - Spacing["3xl"]));
@@ -53,6 +54,24 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
 
     return () => {
       clearInterval(intervalId);
+    };
+  }, []);
+
+  // Desktop build stamp: server/public/version.json is written at build time
+  // (scripts/write-version-json.js). Absent on the live website, in which
+  // case the footer stays as it was — the fetch failure is silent by design.
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${getApiUrl()}/version.json`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && data.version) {
+          setAppVersion(data.buildSha ? `PetOps v${data.version} · build ${data.buildSha}` : `PetOps v${data.version}`);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -88,6 +107,27 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
       Alert.alert("Error", "Could not connect to server. Please try again.");
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const [isDemoLoading, setIsDemoLoading] = useState(false);
+
+  // Passwordless demo login (desktop): signs straight into the demo clinic.
+  const handleDemoLogin = async () => {
+    setIsDemoLoading(true);
+    try {
+      const response = await fetch(`${getApiUrl()}/api/auth/demo`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) {
+        Alert.alert("Demo unavailable", data.error || "The demo clinic is not installed");
+        return;
+      }
+      onLoginSuccess(data.doctor, data.token);
+    } catch (error) {
+      console.error("Demo login error:", error);
+      Alert.alert("Error", "Could not connect to server. Please try again.");
+    } finally {
+      setIsDemoLoading(false);
     }
   };
 
@@ -223,6 +263,24 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
                   {isLoading ? "Signing in..." : "Sign In"}
                 </ThemedText>
               </Pressable>
+
+              <Pressable
+                style={[
+                  styles.demoButton,
+                  { borderColor: theme.primary },
+                  isDemoLoading && { opacity: 0.7 },
+                ]}
+                onPress={handleDemoLogin}
+                disabled={isDemoLoading}
+                testID="button-demo"
+              >
+                <ThemedText type="button" style={{ color: theme.primary }}>
+                  {isDemoLoading ? "Opening demo..." : "Try the demo — no password"}
+                </ThemedText>
+              </Pressable>
+              <ThemedText type="small" style={{ color: theme.textSecondary, textAlign: "center", marginTop: Spacing.sm }}>
+                DEMO DATA — fictional animals & owners
+              </ThemedText>
             </BlurView>
           ) : (
             <View
@@ -328,6 +386,24 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
                   {isLoading ? "Signing in..." : "Sign In"}
                 </ThemedText>
               </Pressable>
+
+              <Pressable
+                style={[
+                  styles.demoButton,
+                  { borderColor: theme.primary },
+                  isDemoLoading && { opacity: 0.7 },
+                ]}
+                onPress={handleDemoLogin}
+                disabled={isDemoLoading}
+                testID="button-demo"
+              >
+                <ThemedText type="button" style={{ color: theme.primary }}>
+                  {isDemoLoading ? "Opening demo..." : "Try the demo — no password"}
+                </ThemedText>
+              </Pressable>
+              <ThemedText type="small" style={{ color: theme.textSecondary, textAlign: "center", marginTop: Spacing.sm }}>
+                DEMO DATA — fictional animals & owners
+              </ThemedText>
             </View>
           )}
         </View>
@@ -336,6 +412,11 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
           <ThemedText type="small" style={{ color: theme.textSecondary, textAlign: "center" }}>
             Built for modern, compassionate veterinary teams.
           </ThemedText>
+          {appVersion ? (
+            <ThemedText type="small" style={{ color: theme.textSecondary, textAlign: "center" }} testID="text-app-version">
+              {appVersion}
+            </ThemedText>
+          ) : null}
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -465,6 +546,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     marginTop: Spacing.lg,
+  },
+  demoButton: {
+    height: 52,
+    borderRadius: BorderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: Spacing.md,
+    borderWidth: 1,
+    backgroundColor: "transparent",
   },
   footer: {
     paddingBottom: Spacing.lg,

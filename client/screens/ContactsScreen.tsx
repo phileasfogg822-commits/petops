@@ -115,6 +115,33 @@ export default function ContactsScreen() {
     if (canOpen) await Linking.openURL(url);
   };
 
+  // Follow-up via WhatsApp (desktop): opens WhatsApp in the system browser —
+  // the user sends the message themselves from there. Nothing is sent by the app.
+  const openWhatsApp = async (phone?: string, petName?: string) => {
+    if (!phone) return;
+    const digits = phone.replace(/[^0-9]/g, "");
+    if (!digits) return;
+    const message = petName
+      ? `Hello, this is a follow-up from the clinic regarding ${petName}.`
+      : "Hello, this is a follow-up from the clinic.";
+    const url = `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+    const canOpen = await Linking.canOpenURL(url);
+    if (canOpen) await Linking.openURL(url);
+  };
+
+  // Follow-up via email (desktop): opens the user's mail app/browser with a
+  // pre-filled message — the user sends it themselves.
+  const openFollowUpEmail = async (email?: string, petName?: string) => {
+    if (!email) return;
+    const subject = petName ? `Follow-up regarding ${petName}` : "Follow-up from the clinic";
+    const body = petName
+      ? `Hello,\n\nThis is a follow-up from the clinic regarding ${petName}.\n\nThank you.`
+      : "Hello,\n\nThis is a follow-up from the clinic.\n\nThank you.";
+    const url = `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    const canOpen = await Linking.canOpenURL(url);
+    if (canOpen) await Linking.openURL(url);
+  };
+
   const selectedPets = selectedContact?.pets || [];
 
   return (
@@ -232,6 +259,36 @@ export default function ContactsScreen() {
                   >
                     <Feather name="mail" size={14} color={theme.primary} style={{ marginRight: 6 }} />
                     <ThemedText type="small">{selectedContact.ownerEmail || 'No email'}</ThemedText>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => void openWhatsApp(selectedContact.ownerPhone, selectedPets[0]?.name)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      paddingHorizontal: Spacing.sm,
+                      paddingVertical: Spacing.xs,
+                      borderRadius: BorderRadius.sm,
+                      backgroundColor: theme.backgroundSecondary,
+                    }}
+                  >
+                    <Feather name="message-circle" size={14} color={theme.primary} style={{ marginRight: 6 }} />
+                    <ThemedText type="small">WhatsApp follow-up</ThemedText>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => void openFollowUpEmail(selectedContact.ownerEmail, selectedPets[0]?.name)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      paddingHorizontal: Spacing.sm,
+                      paddingVertical: Spacing.xs,
+                      borderRadius: BorderRadius.sm,
+                      backgroundColor: theme.backgroundSecondary,
+                    }}
+                  >
+                    <Feather name="send" size={14} color={theme.primary} style={{ marginRight: 6 }} />
+                    <ThemedText type="small">Email follow-up</ThemedText>
                   </Pressable>
                 </View>
               </View>

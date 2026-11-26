@@ -2,7 +2,6 @@ import React from "react";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 
 import MainTabNavigator from "@/navigation/MainTabNavigator";
-import AdminStackNavigator from "@/navigation/AdminStackNavigator";
 import PetDetailScreen from "@/screens/PetDetailScreen";
 import AddPetScreen from "@/screens/AddPetScreen";
 import AddAppointmentScreen from "@/screens/AddAppointmentScreen";
@@ -16,7 +15,6 @@ import { useScreenOptions } from "@/hooks/useScreenOptions";
 
 export type RootStackParamList = {
   Main: undefined;
-  Admin: undefined;
   PetDetail: { petId: string };
   AddPet: undefined;
   AddAppointment: { date?: string };
@@ -38,11 +36,6 @@ export default function RootStackNavigator() {
       <Stack.Screen
         name="Main"
         component={MainTabNavigator}
-        options={{ headerShown: false }}
-      />
-      <Stack.Screen
-        name="Admin"
-        component={AdminStackNavigator}
         options={{ headerShown: false }}
       />
       <Stack.Screen

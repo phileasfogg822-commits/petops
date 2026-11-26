@@ -27,9 +27,9 @@ export function BroadcastCard({ broadcast, onPress }: BroadcastCardProps) {
       case "offer":
         return { bg: theme.successLight, icon: theme.success, iconName: "gift" as const };
       case "announcement":
-        return { bg: theme.primaryLight, icon: theme.primary, iconName: "megaphone" as const };
+        return { bg: theme.primaryLight, icon: theme.primary, iconName: "bell" as const };
       case "news":
-        return { bg: theme.primaryLight, icon: theme.primary, iconName: "newspaper" as const };
+        return { bg: theme.primaryLight, icon: theme.primary, iconName: "file-text" as const };
       case "emergency":
         return { bg: theme.dangerLight, icon: theme.danger, iconName: "alert-triangle" as const };
       default:

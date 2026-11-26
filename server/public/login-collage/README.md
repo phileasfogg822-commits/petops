@@ -1,10 +1,11 @@
-# Login Collage Images
+# Live Login Collage Folder (Instant Preview)
 
-Put your collage images in this folder.
+Put your 20 collage images here for instant UI updates while running:
+
+- npm run start
+- http://localhost:3000
 
 ## Required filenames
-Use exactly these names (20 files):
-
 - pet-01.jpg
 - pet-02.jpg
 - pet-03.jpg
@@ -26,7 +27,5 @@ Use exactly these names (20 files):
 - pet-19.jpg
 - pet-20.jpg
 
-## Notes
-- JPG is expected by the login collage loader.
-- Recommended size per image: 600x600 or larger square.
-- The login screen reshuffles the 20 tiles every 2 seconds.
+## Tip
+After adding/replacing images, do a hard refresh in browser: Ctrl+Shift+R.

@@ -14,6 +14,7 @@ import { DateInput } from "@/components/DateInput";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
+import { useAuth } from "@/contexts/AuthContext";
 import { formatTimeTo12Hour, generateTimeSlots, validateAndFormatTime, getClinicHoursDisplay } from "@/lib/clinicTimings";
 import type { Appointment, Pet } from "@/types";
 

@@ -13,12 +13,14 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/query-client';
 
 import RootStackNavigator from '@/navigation/RootStackNavigator';
-import AdminStackNavigator from '@/navigation/AdminStackNavigator';
 import TabSystemRoot from '@/navigation/TabSystemRoot';
 import LoginScreen from '@/screens/LoginScreen';
+import SetupScreen from '@/screens/SetupScreen';
+import { getApiUrl } from '@/lib/query-client';
 import BackendStatusScreen from '@/components/BackendStatusScreen';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ToastProvider } from '@/components/Toast';
+import { ThemedText } from '@/components/ThemedText';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { ThemeProvider, useThemeContext } from '@/contexts/ThemeContext';
 import { TabProvider } from '@/contexts/TabContext';
@@ -81,17 +83,27 @@ function AppSplash() {
 }
 
 function AppContent() {
-  const { isAuthenticated, isLoading, isBackendAvailable, backendError, login } = useAuth();
+  const { isAuthenticated, isLoading, isBackendAvailable, backendError, login, doctor } = useAuth();
   const { isDarkMode } = useThemeContext();
   const [appIsReady, setAppIsReady] = useState(false);
   
-  // Auto-detect admin mode from URL path (for web: /admin)
-  const [isAdminMode, setIsAdminMode] = useState(() => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      return window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/');
-    }
-    return false;
-  });
+  // First-run setup: show the Setup screen while no real clinic exists.
+  // null = not checked yet; true = setup done (show Login); false = show Setup.
+  const [setupDone, setSetupDone] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (isAuthenticated) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${getApiUrl()}/api/auth/setup/status`);
+        const data = await res.json();
+        if (!cancelled) setSetupDone(data.setupDone === true);
+      } catch {
+        if (!cancelled) setSetupDone(true); // backend down: fall through to Login, which shows the error
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isAuthenticated]);
 
   useEffect(() => {
     async function prepare() {
@@ -175,13 +187,11 @@ function AppContent() {
   }
 
   if (!isAuthenticated) {
-    // Admin mode - show admin interface with navigation
-    if (isAdminMode) {
+    // First run: no real clinic yet — show first-run setup instead of login.
+    if (setupDone === false) {
       return (
         <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
-          <NavigationContainer>
-            <AdminStackNavigator />
-          </NavigationContainer>
+          <SetupScreen onSetupSuccess={login} />
           <StatusBar style={isDarkMode ? 'light' : 'dark'} />
         </GestureHandlerRootView>
       );
@@ -190,7 +200,7 @@ function AppContent() {
     // Normal clinic login
     return (
       <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
-        <LoginScreen 
+        <LoginScreen
           onLoginSuccess={login}
         />
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
@@ -201,6 +211,13 @@ function AppContent() {
   return (
     <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
       <KeyboardProvider>
+        {doctor?.isDemo ? (
+          <View style={[styles.demoBanner, { backgroundColor: '#B45309' }]}>
+            <ThemedText type="small" style={{ color: '#FFFFFF', textAlign: 'center', fontWeight: '700' }}>
+              DEMO DATA — fictional animals &amp; owners. Nothing here touches your real clinic records.
+            </ThemedText>
+          </View>
+        ) : null}
         <NavigationContainer ref={navigationRef}>
           <TabSystemRoot />
         </NavigationContainer>
@@ -233,6 +250,10 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  demoBanner: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
   },
   splashRoot: {
     flex: 1,

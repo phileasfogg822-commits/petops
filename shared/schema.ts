@@ -24,8 +24,27 @@ export const clinics = pgTable("clinics", {
   username: text("username").notNull().unique(),
   password: text("password").notNull(),
   isActive: boolean("is_active").default(true),
+  // Desktop (Phase A): true for the built-in demo clinic (clinic-demo).
+  // Demo sessions are bound to this clinic only and can never see real rows.
+  isDemo: boolean("is_demo").default(false).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   lastLoginAt: timestamp("last_login_at"),
+});
+
+/* ============================
+   LOCAL SESSIONS (desktop login)
+   One row per login; token is a random 32-byte hex string.
+   Replaces the old unsigned `session_<id>_<Date.now()>` tokens.
+============================ */
+export const localSessions = pgTable("local_sessions", {
+  id: varchar("id")
+    .primaryKey()
+    .default(sql`gen_random_uuid()`),
+  token: varchar("token").notNull().unique(),
+  clinicId: varchar("clinic_id").notNull(),
+  isDemo: boolean("is_demo").default(false).notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
 });
 
 export const appConfig = pgTable("app_config", {

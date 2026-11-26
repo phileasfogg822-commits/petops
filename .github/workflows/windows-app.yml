@@ -1,0 +1,107 @@
+name: Windows App (PetOps desktop)
+
+# Builds the standalone Windows desktop app: Electron shell + embedded
+# PostgreSQL 16 + bundled Node 24 running the Express server on loopback.
+# One NSIS .exe installer, per-user (no admin rights); Umar installs it on
+# his Windows PC and tests it there, same loop as Lubric's windows-app.
+#
+# What this job does NOT do: it never touches the VPS, never connects to a
+# live database, and never ships any credential — the Postgres password is
+# generated on first run inside %APPDATA%\PetOps (see electron/main.js).
+# The two tsc errors that used to exist (BroadcastCard "megaphone" icon,
+# AddAppointmentScreen missing useAuth import) were fixed in the source,
+# so the typecheck below is a hard gate.
+on:
+  push:
+    branches: [windows-app]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci
+        shell: pwsh
+
+      # Hard gate: tsc is green as of 2026-11-26 (the pre-existing errors
+      # were fixed in source — BroadcastCard "megaphone"/"newspaper" are
+      # not Feather icons, now "bell"/"file-text"; AddAppointmentScreen
+      # was missing its useAuth import). If a new type error appears, fix
+      # the source — do not downgrade this step to non-blocking without
+      # a recorded reason.
+      - name: Typecheck (tsc --noEmit)
+        run: npx tsc --noEmit
+        shell: pwsh
+
+      # Web export for the desktop build. The desktop shell always serves
+      # the app from its own loopback server, so the API base is localhost.
+      - name: Expo web export
+        run: |
+          $env:EXPO_PUBLIC_API_URL = 'http://localhost:5002'
+          npx expo export -p web --output-dir server/public
+        shell: pwsh
+
+      - name: Server build (esbuild)
+        run: npm run server:build
+        shell: pwsh
+
+      # Build stamp the login footer reads: server/public/version.json
+      # { version, buildSha, buildDate } — version from package.json,
+      # SHA from this commit.
+      - name: Write version.json
+        run: |
+          $env:GITHUB_SHA = $env:GITHUB_SHA
+          node scripts/write-version-json.js
+          Get-Content server/public/version.json
+        shell: pwsh
+
+      # PostgreSQL 16.16-2 Windows x64 binaries (EDB). The script verifies
+      # the SHA-256 against a pinned hash AND the live .sha256 sidecar,
+      # and unpacks into resources/postgres/ (bin/, lib/, share/).
+      - name: Fetch PostgreSQL binaries
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-postgres-win.ps1
+        shell: pwsh
+
+      # Standalone Node 24 for the server child process (Electron's own
+      # binary is not a usable node). Verified against nodejs.org
+      # SHASUMS256.txt; staged as resources/node/node.exe.
+      - name: Fetch bundled Node binary
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-node-win.ps1
+        shell: pwsh
+
+      # Headless check of the exact binaries the installer will ship:
+      # throwaway Postgres data dir + bundled node + server_dist, then
+      # GET /api/health must return 200. No GUI, no Electron window.
+      - name: Headless smoke test (bundled server + throwaway Postgres)
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-test-win.ps1
+        shell: pwsh
+
+      - name: Build NSIS installer
+        run: npx electron-builder --win nsis --publish=never
+        shell: pwsh
+
+      # The installer name carries product + version, e.g.
+      # PetOps Setup 1.0.0.exe — record its hash so the delivered file
+      # can be verified byte-for-byte after download.
+      - name: Record installer SHA-256
+        run: |
+          $installer = Get-ChildItem dist/*.exe
+          if (-not $installer) { throw 'No installer .exe found in dist/' }
+          $installer | ForEach-Object { Write-Host "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
+          Write-Host "Size: $([math]::Round(($installer[0].Length / 1MB), 1)) MB"
+        shell: pwsh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: petops-windows-installer
+          path: dist/*.exe
+          if-no-files-found: error

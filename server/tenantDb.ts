@@ -1,30 +1,21 @@
 /**
- * Multi-tenant database management
- * Maps clinic/username to dedicated tenant database
- * Caches connection pools to avoid repeated pool creation
+ * Single-tenant database shim (PetOps Desktop, Phase A).
+ *
+ * The online app was multi-tenant: a `tenants` registry DB plus one Postgres
+ * database per clinic, with a pool cache in this file. The desktop app has
+ * ONE local database and ONE (real) clinic plus the built-in demo clinic,
+ * both as rows in the same `clinics` table.
+ *
+ * So `getTenantDb()` now just returns the single local pool (`db` from
+ * ./db) for any clinic id. The ~70 call sites in routes.ts need no edits.
+ * `ensureTenantCoreSchema()` is kept — it is load-bearing runtime DDL
+ * (walkin_invoices / broadcasts / extra columns, all IF NOT EXISTS).
+ * All hardcoded fallback connection strings were deleted with the
+ * multi-tenant code: there is no remote host to fall back to, ever.
  */
 
-import pg from 'pg';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import * as schema from '@shared/schema';
-
-interface PoolCache {
-  pool: pg.Pool;
-  db: ReturnType<typeof drizzle>;
-  refCount: number;
-}
-
-interface ConnectionConfig {
-  user: string;
-  password: string;
-  host: string;
-  port: number;
-  database: string;
-}
-
-// Cache of clinic ID → {pool, db, refCount}
-const poolCache = new Map<string, PoolCache>();
-const tenantSchemaInitialized = new Set<string>();
+import { drizzle } from "drizzle-orm/node-postgres";
+import { db } from "./db";
 
 async function ensureTenantCoreSchema(database: ReturnType<typeof drizzle>) {
   await database.execute(`
@@ -182,166 +173,26 @@ async function ensureTenantCoreSchema(database: ReturnType<typeof drizzle>) {
   `);
 }
 
-/**
- * Parse DATABASE_URL and extract connection components
- */
-function parseConnectionString(connStr: string): ConnectionConfig {
-  try {
-    const url = new URL(connStr);
-    return {
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-      host: url.hostname || 'localhost',
-      port: parseInt(url.port || '5432', 10),
-      database: url.pathname.replace(/^\//, '') || 'postgres',
-    };
-  } catch (error) {
-    throw new Error(`Failed to parse DATABASE_URL: ${error}`);
-  }
-}
-
-// Lazy initialization of admin pool/db
-let adminPool: pg.Pool | null = null;
-let adminDb: ReturnType<typeof drizzle> | null = null;
-let adminConfig: ConnectionConfig | null = null;
-
-function getAdminPool() {
-  if (!adminPool) {
-    // Main database connection (admin DB for tenants table)
-    const connStr = process.env.DATABASE_URL || 'postgresql://clinic_user:clinic_pass@localhost:5432/PetOps';
-    adminConfig = parseConnectionString(connStr);
-    adminPool = new pg.Pool({
-      user: adminConfig.user,
-      password: adminConfig.password,
-      host: adminConfig.host,
-      port: adminConfig.port,
-      database: adminConfig.database,
-      max: 5,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 2000,
-    });
-    adminDb = drizzle(adminPool, { schema });
-  }
-  return adminPool;
-}
-
-function getAdminDb() {
-  getAdminPool(); // Ensure initialized
-  return adminDb!;
-}
-
-function getAdminConfig() {
-  getAdminPool(); // Ensure initialized
-  return adminConfig!;
-}
+let schemaEnsured = false;
 
 /**
- * Get or create tenant database for a clinic
- * Reuses cached pools to minimize overhead
+ * Single-tenant shim: every clinic id maps to the one local database.
+ * Runs the runtime DDL once, then returns the shared pool.
  */
-export async function getTenantDb(clinicId: string) {
-  console.log("[getTenantDb] Called with clinicId:", clinicId);
-  
-  if (poolCache.has(clinicId)) {
-    const cached = poolCache.get(clinicId)!;
-    cached.refCount++;
-    console.log("[getTenantDb] Using cached pool for:", clinicId);
-    return cached.db;
+export async function getTenantDb(_clinicId: string) {
+  if (!schemaEnsured) {
+    await ensureTenantCoreSchema(db as any);
+    schemaEnsured = true;
   }
-
-  console.log("[getTenantDb] Querying tenants table for:", clinicId);
-  // Query tenants table to get db_name
-  const adminClient = await getAdminPool().connect();
-  try {
-    const result = await adminClient.query(
-      'SELECT db_name FROM tenants WHERE clinic_id = $1 LIMIT 1',
-      [clinicId]
-    );
-
-    console.log("[getTenantDb] Query result:", result.rows);
-    
-    if (!result.rows.length) {
-      throw new Error(`No tenant database found for clinic: ${clinicId}`);
-    }
-
-    const dbName = result.rows[0].db_name;
-    console.log("[getTenantDb] Found db_name:", dbName);
-    
-    const config = getAdminConfig();
-    // Build tenant config with same user/password as admin but different database
-    const tenantConfig: ConnectionConfig = {
-      user: config.user,
-      password: config.password,
-      host: config.host,
-      port: config.port,
-      database: dbName,
-    };
-    
-    const tenantPool = new pg.Pool({
-      user: tenantConfig.user,
-      password: tenantConfig.password,
-      host: tenantConfig.host,
-      port: tenantConfig.port,
-      database: tenantConfig.database,
-      max: 5,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 2000,
-    });
-
-    const tenantDb = drizzle(tenantPool, { schema });
-
-    if (!tenantSchemaInitialized.has(clinicId)) {
-      await ensureTenantCoreSchema(tenantDb);
-      tenantSchemaInitialized.add(clinicId);
-    }
-
-    // Cache the pool
-    poolCache.set(clinicId, {
-      pool: tenantPool,
-      db: tenantDb,
-      refCount: 1,
-    });
-
-    return tenantDb;
-  } finally {
-    adminClient.release();
-  }
+  return db;
 }
 
-/**
- * Release reference to tenant database
- * Closes pool if refCount reaches 0
- */
-export function releaseTenantDb(clinicId: string) {
-  const cached = poolCache.get(clinicId);
-  if (!cached) return;
-
-  cached.refCount = Math.max(0, cached.refCount - 1);
+/** No-op in single-tenant mode: one shared pool, nothing to release. */
+export function releaseTenantDb(_clinicId: string) {
+  return;
 }
 
-/**
- * Close all cached pools (for graceful shutdown)
- */
+/** No-op: the process owns the single pool; it closes on exit. */
 export async function closeAllPools() {
-  const promises: Promise<void>[] = [];
-
-  for (const [clinicId, cached] of poolCache) {
-    promises.push(
-      cached.pool.end().catch(err => console.error(`Error closing pool for ${clinicId}:`, err))
-    );
-  }
-
-  poolCache.clear();
-  tenantSchemaInitialized.clear();
-
-  // Close admin pool
-  if (adminPool) {
-    promises.push(
-      getAdminPool().end().catch(err => console.error('Error closing admin pool:', err))
-    );
-  }
-
-  await Promise.all(promises);
+  return;
 }
-
-export { getAdminDb };
