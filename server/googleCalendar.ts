@@ -129,9 +129,9 @@ export const handleGoogleCallback = async (database: any, code: string, state: s
         refreshToken,
         scope: tokens.scope || existingToken.scope,
         tokenType: tokens.token_type || existingToken.tokenType,
-        expiryDate: tokens.expiry_date ? new Date(tokens.expiry_date) : existingToken.expiryDate,
+        expiryDate: tokens.expiry_date ? new Date(tokens.expiry_date).toISOString() : existingToken.expiryDate,
         calendarId: existingToken.calendarId || "primary",
-        updatedAt: new Date(),
+        updatedAt: new Date().toISOString(),
       })
       .where(eq(googleCalendarTokens.clinicId, clinicId));
   } else {
@@ -141,7 +141,7 @@ export const handleGoogleCallback = async (database: any, code: string, state: s
       refreshToken,
       scope: tokens.scope || null,
       tokenType: tokens.token_type || null,
-      expiryDate: tokens.expiry_date ? new Date(tokens.expiry_date) : null,
+      expiryDate: tokens.expiry_date ? new Date(tokens.expiry_date).toISOString() : null,
       calendarId: "primary",
     });
   }
@@ -174,8 +174,8 @@ const getCalendarClient = async (database: any, clinicId: string) => {
         refreshToken: newTokens.refresh_token || token.refreshToken,
         scope: newTokens.scope || token.scope,
         tokenType: newTokens.token_type || token.tokenType,
-        expiryDate: newTokens.expiry_date ? new Date(newTokens.expiry_date) : token.expiryDate,
-        updatedAt: new Date(),
+        expiryDate: newTokens.expiry_date ? new Date(newTokens.expiry_date).toISOString() : token.expiryDate,
+        updatedAt: new Date().toISOString(),
       })
       .where(eq(googleCalendarTokens.clinicId, clinicId));
   });
@@ -229,7 +229,7 @@ const upsertCalendarEvent = async (
     });
     await database
       .update(googleCalendarEvents)
-      .set({ updatedAt: new Date() })
+      .set({ updatedAt: new Date().toISOString() })
       .where(eq(googleCalendarEvents.id, record.id));
     return;
   }

@@ -3,7 +3,9 @@ import { createServer, type Server } from "node:http";
 import { promises as fs } from "node:fs";
 import * as fsSync from "node:fs";
 import * as path from "node:path";
-import { db, pool } from "./db";
+import { db, getSqlite } from "./db";
+import crypto from "node:crypto";
+import { seedDemoClinic } from "./demoSeed";
 import {
   clinics,
   staff,
@@ -68,25 +70,33 @@ import {
 export async function registerRoutes(app: Express): Promise<Server> {
   type Request = ExpressRequest<Record<string, string>, any, any, Record<string, string | string[] | undefined>>;
   console.log("============ REGISTER ROUTES START ============");
-  const CLINIC_001 = "clinic-001";
   // Desktop (Phase A): the platform activity log is gone with super-admin.
   // Keep the call sites working as a no-op until a local audit log exists.
   const logAdminActivity = async (..._args: any[]) => { /* no-op */ };
   const toNullable = (value: any) => (value === undefined ? null : value);
-  const toJsonb = (value: any) => {
+  // Phase B: JSON columns are TEXT in SQLite (text({ mode: 'json' })).
+  // There is no jsonb: store the JSON string (or the string as given).
+  const toJson = (value: any) => {
     if (value === undefined) return null;
+    if (typeof value === "string") return value;
     try {
       return JSON.stringify(value ?? []);
     } catch {
       return JSON.stringify([]);
     }
   };
-  const toJsonbSql = (value: any) => {
-    if (value === null || value === undefined) {
-      return sql`null`;
-    }
-    const json = toJsonb(value);
-    return sql`cast(${json} as jsonb)`;
+  // Phase B money: INTEGER cents in the DB. The client sends decimal
+  // amounts (e.g. 24.33); convert to cents at the API boundary and do all
+  // math in integer cents — never float math on money. `fallback` is
+  // already in cents (same convention as the old toNumber helper).
+  const toCents = (value: any, fallback = 0) => {
+    const num = Number(value);
+    return Number.isFinite(num) ? Math.round(num * 100) : fallback;
+  };
+  // Percents are INTEGER hundredths of a percent in the DB (750 = 7.50%).
+  const toPctHundredths = (value: any, fallback = 0) => {
+    const num = Number(value);
+    return Number.isFinite(num) ? Math.round(num * 100) : fallback;
   };
   const normalizeItems = (items: any) => {
     if (Array.isArray(items)) return items;
@@ -104,6 +114,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const num = Number(value);
     return Number.isFinite(num) ? num : fallback;
   };
+  // Phase B (FK enforcement): a line item whose inventoryItemId does not
+  // exist in inventory_items would violate the FK. Map such rows to a
+  // per-clinic "Miscellaneous" inventory item, created on demand, so the
+  // bill/invoice still records the line.
+  const ensureMiscInventoryItemId = async (database: any, clinicId: string): Promise<string> => {
+    const [existing] = await database
+      .select({ id: inventoryItems.id })
+      .from(inventoryItems)
+      .where(and(eq(inventoryItems.clinicId, clinicId), eq(inventoryItems.name, "Miscellaneous")))
+      .limit(1);
+    if (existing) return existing.id;
+    const [created] = await database
+      .insert(inventoryItems)
+      .values({ clinicId, type: "store", name: "Miscellaneous", price: 0, stockQty: 0 })
+      .returning();
+    return created.id;
+  };
+  const resolveInventoryItemIds = async (database: any, clinicId: string, rows: any[]): Promise<any[]> => {
+    if (!rows.length) return rows;
+    const ids = [...new Set(rows.map((r: any) => r.inventoryItemId).filter(Boolean))];
+    if (!ids.length) return rows;
+    const found = await database
+      .select({ id: inventoryItems.id })
+      .from(inventoryItems)
+      .where(inArray(inventoryItems.id, ids));
+    const foundIds = new Set(found.map((r: any) => r.id));
+    if (foundIds.size === ids.length) return rows;
+    const miscId = await ensureMiscInventoryItemId(database, clinicId);
+    return rows.map((r: any) =>
+      r.inventoryItemId && foundIds.has(r.inventoryItemId) ? r : { ...r, inventoryItemId: miscId },
+    );
+  };
 
   // Desktop (Phase A): single local database — the clinic id IS the key.
   // No `tenants` registry lookup; there is no other database.
@@ -116,12 +158,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const tenantDb = await getTenantDb(tenantKey);
     return { tenantDb, tenantKey };
   };
-  const ensureInsuranceTables = async (database: any) => {
-    await database.execute(sql`
+  // Phase B (SQLite): the insurance tables are declared in
+  // shared/schema.ts and created by ensureSchema() on open, so this is a
+  // backfill for database files that predate them. SQLite has no
+  // gen_random_uuid() (raw INSERTs supply crypto.randomUUID()), no JSONB,
+  // no NUMERIC — money is INTEGER cents, percents INTEGER hundredths,
+  // booleans INTEGER 0/1, timestamps TEXT. One ALTER per column.
+  const ensureInsuranceTables = async (_database: any) => {
+    const sqlite = getSqlite();
+    sqlite.exec(`
       CREATE TABLE IF NOT EXISTS pet_insurance (
-        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-        clinic_id VARCHAR NOT NULL,
-        pet_id VARCHAR NOT NULL,
+        id TEXT PRIMARY KEY,
+        clinic_id TEXT NOT NULL,
+        pet_id TEXT NOT NULL,
         provider_name TEXT NOT NULL,
         policy_number TEXT NOT NULL,
         coverage_type TEXT,
@@ -130,76 +179,75 @@ export async function registerRoutes(app: Express): Promise<Server> {
         claim_contact_email TEXT,
         policy_document_url TEXT,
         notes TEXT,
-        deductible_amount NUMERIC(10,2),
-        annual_limit NUMERIC(10,2),
-        co_pay_percentage NUMERIC(5,2),
-        active_status BOOLEAN DEFAULT true,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        deductible_amount INTEGER,
+        annual_limit INTEGER,
+        co_pay_percentage INTEGER,
+        active_status INTEGER DEFAULT 1,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `);
-    await database.execute(sql`
-      ALTER TABLE pet_insurance
-      ADD COLUMN IF NOT EXISTS attachments JSONB
-    `);
-    await database.execute(sql`
+    const hasColumn = (table: string, column: string) =>
+      (sqlite.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>)
+        .some((c) => c.name === column);
+    if (!hasColumn("pet_insurance", "attachments")) {
+      sqlite.exec(`ALTER TABLE "pet_insurance" ADD COLUMN "attachments" TEXT`);
+    }
+    sqlite.exec(`
       CREATE TABLE IF NOT EXISTS insurance_documents (
-        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-        clinic_id VARCHAR NOT NULL,
-        insurance_id VARCHAR NOT NULL,
+        id TEXT PRIMARY KEY,
+        clinic_id TEXT NOT NULL,
+        insurance_id TEXT NOT NULL,
         file_name TEXT NOT NULL,
         mime_type TEXT,
         document_url TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `);
-    await database.execute(sql`
+    sqlite.exec(`
       CREATE TABLE IF NOT EXISTS insurance_claims (
-        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-        clinic_id VARCHAR NOT NULL,
-        pet_id VARCHAR NOT NULL,
-        visit_id VARCHAR,
-        insurance_id VARCHAR,
-        bill_id VARCHAR,
-        claim_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        claim_amount NUMERIC(10,2) DEFAULT 0,
+        id TEXT PRIMARY KEY,
+        clinic_id TEXT NOT NULL,
+        pet_id TEXT NOT NULL,
+        visit_id TEXT,
+        insurance_id TEXT,
+        bill_id TEXT,
+        claim_date TEXT DEFAULT CURRENT_TIMESTAMP,
+        claim_amount INTEGER DEFAULT 0,
         claim_status TEXT DEFAULT 'Draft',
         claim_document_url TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `);
   };
-  const ensureWalkinEstimateColumns = async (database: any) => {
-    await database.execute(sql`
-      ALTER TABLE walkin_estimates
-      ADD COLUMN IF NOT EXISTS pdf_url TEXT
-    `);
+  const ensureWalkinEstimateColumns = async (_database: any) => {
+    // SQLite has no ADD COLUMN IF NOT EXISTS: check PRAGMA table_info.
+    const sqlite = getSqlite();
+    const cols = sqlite.prepare(`PRAGMA table_info("walkin_estimates")`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "pdf_url")) {
+      sqlite.exec(`ALTER TABLE "walkin_estimates" ADD COLUMN "pdf_url" TEXT`);
+    }
   };
-  const ensureBillingInsuranceColumns = async (database: any) => {
-    await database.execute(sql`
-      ALTER TABLE bills
-      ADD COLUMN IF NOT EXISTS is_insurance_claim BOOLEAN DEFAULT false,
-      ADD COLUMN IF NOT EXISTS insurance_policy_id VARCHAR,
-      ADD COLUMN IF NOT EXISTS insurance_provider_name TEXT,
-      ADD COLUMN IF NOT EXISTS insurance_coverage_percent NUMERIC(5,2),
-      ADD COLUMN IF NOT EXISTS insurance_claim_amount NUMERIC(10,2)
-    `);
-    await database.execute(sql`
-      ALTER TABLE archived_bills
-      ADD COLUMN IF NOT EXISTS is_insurance_claim BOOLEAN DEFAULT false,
-      ADD COLUMN IF NOT EXISTS insurance_policy_id VARCHAR,
-      ADD COLUMN IF NOT EXISTS insurance_provider_name TEXT,
-      ADD COLUMN IF NOT EXISTS insurance_coverage_percent NUMERIC(5,2),
-      ADD COLUMN IF NOT EXISTS insurance_claim_amount NUMERIC(10,2)
-    `);
-    await database.execute(sql`
-      ALTER TABLE walkin_invoices
-      ADD COLUMN IF NOT EXISTS is_insurance_claim BOOLEAN DEFAULT false,
-      ADD COLUMN IF NOT EXISTS insurance_policy_id VARCHAR,
-      ADD COLUMN IF NOT EXISTS insurance_provider_name TEXT,
-      ADD COLUMN IF NOT EXISTS insurance_coverage_percent NUMERIC(5,2),
-      ADD COLUMN IF NOT EXISTS insurance_claim_amount NUMERIC(10,2)
-    `);
+  const ensureBillingInsuranceColumns = async (_database: any) => {
+    // SQLite allows one column per ALTER TABLE — split the old pg
+    // multi-column ALTERs. (tenantDb.ts already backfills the bills /
+    // archived_bills columns; this also covers walkin_invoices.)
+    const sqlite = getSqlite();
+    const colsFor = (table: string) =>
+      (sqlite.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>)
+        .map((c) => c.name);
+    const addIfMissing = (table: string, column: string, ddl: string) => {
+      if (!colsFor(table).includes(column)) {
+        sqlite.exec(`ALTER TABLE "${table}" ADD COLUMN "${column}" ${ddl}`);
+      }
+    };
+    for (const table of ["bills", "archived_bills", "walkin_invoices"]) {
+      addIfMissing(table, "is_insurance_claim", "INTEGER DEFAULT 0");
+      addIfMissing(table, "insurance_policy_id", "TEXT");
+      addIfMissing(table, "insurance_provider_name", "TEXT");
+      addIfMissing(table, "insurance_coverage_percent", "INTEGER");
+      addIfMissing(table, "insurance_claim_amount", "INTEGER");
+    }
   };
   const mapBillItemsRows = (rows: any[]) =>
     (rows || []).map((row: any) => ({
@@ -218,13 +266,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return normalized
       .map((item: any, index: number) => {
         const quantity = getInventoryQty(item) || 1;
-        const unitPrice = toFiniteNumber(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
+        const unitPrice = toCents(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
         const baseTotal = quantity * unitPrice;
-        const discountPercent = toFiniteNumber(item?.discountPercent, 0);
-        const discountAmount = toFiniteNumber(item?.discountAmount, 0);
-        const percentDiscount = discountPercent > 0 ? baseTotal * (discountPercent / 100) : 0;
+        const discountPercent = toPctHundredths(item?.discountPercent, 0);
+        const discountAmount = toCents(item?.discountAmount, 0);
+        const percentDiscount = discountPercent > 0 ? Math.round((baseTotal * discountPercent) / 10000) : 0;
         const appliedDiscount = discountAmount > 0 ? discountAmount : percentDiscount;
-        const lineTotal = toFiniteNumber(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
+        const lineTotal = toCents(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
         const inventoryItemId =
           getInventoryItemId(item) || item?.id || `misc-${billId}-${index}`;
 
@@ -264,8 +312,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await database
         .update(inventoryItems)
         .set({
-          stockQty: sql`GREATEST(${inventoryItems.stockQty} - ${quantity}, 0)`,
-          updatedAt: new Date(),
+          stockQty: sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
+          updatedAt: new Date().toISOString(),
         })
         .where(and(eq(inventoryItems.id, inventoryItemId), eq(inventoryItems.clinicId, clinicId)));
     }
@@ -285,8 +333,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use(async (req: Request, res: Response, next: Function) => {
     if (!req.path.startsWith("/api")) return next();
     // Public routes: login / demo / setup / health need no session.
-    const skipRoutes = ['/auth/login', '/auth/demo', '/auth/logout', '/auth/setup', '/health', '/version'];
-    if (skipRoutes.some(route => req.path.includes(route))) {
+    const skipRoutes = ['/auth/login', '/auth/demo', '/auth/logout', '/auth/setup', '/health', '/version', '/google-calendar/callback'];
+    if (skipRoutes.some((route) => req.path === `/api${route}` || req.path.startsWith(`/api${route}/`))) {
       return next();
     }
 
@@ -354,6 +402,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
    */
   app.use("/api/auth", authRoutes);
 
+  // Phase B fix (Phase A gap): the client validates its stored doctor
+  // every 6h via GET /api/doctors/:id (AuthContext.startAuthValidation)
+  // and retries clinicId resolution the same way — but Phase A had no
+  // such route, so every validation 404'd. The "doctor" is the session
+  // clinic itself; never return another clinic's row.
+  app.get("/api/doctors/:id", async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const clinicId = (req as any).sessionClinicId as string | undefined;
+      if (!clinicId || id !== clinicId) {
+        return res.status(404).json({ error: "Doctor not found" });
+      }
+      const [clinic] = await db.select().from(clinics).where(eq(clinics.id, clinicId)).limit(1);
+      if (!clinic) return res.status(404).json({ error: "Doctor not found" });
+      const { password: _password, ...rest } = clinic as any;
+      res.json({ ...rest, clinicId: clinic.id });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
   /**
    * ===============================
    * DEMO CLINIC (owner-only)
@@ -363,37 +433,59 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * demo clinic and all its rows. Demo sessions are barred (403).
    */
   const DEMO_CLINIC_ID = "clinic-demo";
-  const findDemoSeedFile = (): string | null => {
-    const candidates = [
-      process.env.PETOPS_DEMO_SEED,
-      path.resolve(process.cwd(), "electron", "assets", "demo-seed.sql"),
-      path.resolve(__dirname, "..", "electron", "assets", "demo-seed.sql"),
-      (process as any).resourcesPath
-        ? path.resolve((process as any).resourcesPath, "demo-seed.sql")
-        : "",
-    ].filter(Boolean) as string[];
-    for (const c of candidates) {
-      try {
-        if (fsSync.existsSync(c)) return c;
-      } catch { /* ignore */ }
+  // Phase B (SQLite): delete every clinic-demo row, then re-seed from
+  // server/demoSeed.ts. better-sqlite3 is synchronous — no pool, no
+  // client.query, no RESET ALL, no information_schema. FK enforcement is
+  // OFF during the delete (toggled outside the transaction — the pragma
+  // is a no-op inside one), then back ON with a foreign_key_check.
+  // Child rows in tables WITHOUT a clinic_id column (bill_items,
+  // prescription_items, walk-in items, archived item tables) are deleted
+  // first via their parent ids, so no orphans survive the sweep.
+  const deleteDemoRows = (sqlite: ReturnType<typeof getSqlite>) => {
+    const childDeletes: Array<[string, string, string]> = [
+      ["bill_items", "bill_id", "bills"],
+      ["prescription_items", "prescription_id", "prescriptions"],
+      ["archived_bill_items", "bill_id", "archived_bills"],
+      ["archived_prescription_items", "prescription_id", "archived_prescriptions"],
+      ["walkin_invoice_items", "invoice_id", "walkin_invoices"],
+      ["walkin_estimate_items", "estimate_id", "walkin_estimates"],
+    ];
+    for (const [child, fk, parent] of childDeletes) {
+      sqlite
+        .prepare(
+          `DELETE FROM "${child}" WHERE "${fk}" IN (SELECT id FROM "${parent}" WHERE clinic_id = ?)`,
+        )
+        .run(DEMO_CLINIC_ID);
     }
-    return null;
+    const tables = sqlite
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+      .all() as Array<{ name: string }>;
+    for (const { name } of tables) {
+      const cols = sqlite.prepare(`PRAGMA table_info("${name}")`).all() as Array<{ name: string }>;
+      if (cols.some((c) => c.name === "clinic_id")) {
+        sqlite.prepare(`DELETE FROM "${name}" WHERE clinic_id = ?`).run(DEMO_CLINIC_ID);
+      }
+    }
+    // The clinics row's key IS its id, and local_sessions references it —
+    // delete sessions first, then the clinic row.
+    sqlite.prepare(`DELETE FROM local_sessions WHERE clinic_id = ?`).run(DEMO_CLINIC_ID);
+    sqlite.prepare(`DELETE FROM clinics WHERE id = ?`).run(DEMO_CLINIC_ID);
   };
-  const deleteDemoRows = async (client: any) => {
-    const tables = await client.query(`
-      SELECT table_name FROM information_schema.columns
-      WHERE table_schema = 'public' AND column_name = 'clinic_id'
-    `);
-    for (const row of tables.rows) {
-      const table = String(row.table_name).replace(/[^a-z0-9_]/g, "");
-      if (!table) continue;
-      await client.query(`DELETE FROM "${table}" WHERE clinic_id = $1`, [DEMO_CLINIC_ID]);
+  const runDemoDelete = () => {
+    const sqlite = getSqlite();
+    sqlite.pragma("foreign_keys = OFF");
+    try {
+      const run = sqlite.transaction(() => {
+        deleteDemoRows(sqlite);
+      });
+      run();
+    } finally {
+      sqlite.pragma("foreign_keys = ON");
     }
-    // The clinics table itself has no clinic_id column — its key IS id —
-    // so delete the demo clinic row explicitly, or the seed re-insert
-    // collides on clinics_pkey.
-    await client.query(`DELETE FROM clinics WHERE id = $1`, [DEMO_CLINIC_ID]);
-    await client.query(`DELETE FROM local_sessions WHERE clinic_id = $1`, [DEMO_CLINIC_ID]);
+    const violations = sqlite.prepare("PRAGMA foreign_key_check").all();
+    if (violations.length > 0) {
+      throw new Error(`Demo delete left FK violations: ${JSON.stringify(violations.slice(0, 5))}`);
+    }
   };
 
   app.post("/api/demo/reset", requireLocalAuth, async (req: Request, res: Response) => {
@@ -401,30 +493,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if ((req as any).sessionIsDemo) {
         return res.status(403).json({ error: "Demo sessions cannot reset the demo data" });
       }
-      const seedFile = findDemoSeedFile();
-      if (!seedFile) {
-        return res.status(500).json({ error: "Demo seed file is missing from this install" });
-      }
-      const seedSql = await fs.readFile(seedFile, "utf8");
-      // One transaction on a raw pg client: pg's extended protocol (used by
-      // Drizzle) forbids multi-statement SQL, so the seed file — hundreds of
-      // INSERTs — must go through client.query (simple protocol). If the
-      // seed fails, the transaction rolls back and the demo data is intact.
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        await deleteDemoRows(client);
-        await client.query(seedSql);
-        await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK").catch(() => undefined);
-        throw error;
-      } finally {
-        // Defensive: if the seed ever contained session settings, reset the
-        // pooled client before returning it, so the next query on it works.
-        await client.query("RESET ALL").catch(() => undefined);
-        client.release();
-      }
+      runDemoDelete();
+      seedDemoClinic(getSqlite());
       res.json({ success: true });
     } catch (error) {
       console.error("Demo reset error:", error);
@@ -437,18 +507,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if ((req as any).sessionIsDemo) {
         return res.status(403).json({ error: "Demo sessions cannot remove the demo data" });
       }
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        await deleteDemoRows(client);
-        await client.query(`DELETE FROM clinics WHERE id = $1`, [DEMO_CLINIC_ID]);
-        await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK").catch(() => undefined);
-        throw error;
-      } finally {
-        client.release();
-      }
+      runDemoDelete();
       res.json({ success: true });
     } catch (error) {
       console.error("Demo remove error:", error);
@@ -657,7 +716,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       await db
         .update(appConfig)
-        .set({ ...updates, updatedAt: new Date() })
+        .set({ ...updates, updatedAt: new Date().toISOString() })
         .where(eq(appConfig.clinicId, clinicId));
 
       res.json({ success: true });
@@ -912,7 +971,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         insurance: req.body.insurance,
         isWalkIn: req.body.isWalkIn !== undefined ? req.body.isWalkIn : (req.body.is_walk_in !== undefined ? req.body.is_walk_in : false),
         status: req.body.status || 'active',
-        updatedAt: new Date(),
+        updatedAt: new Date().toISOString(),
       };
 
       console.log('[PUT /api/pets/:id] Final updateData:', JSON.stringify(updateData, null, 2));
@@ -964,7 +1023,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [patient] = await database.select().from(patients).where(eq(patients.id, id));
       if (!patient) return res.status(404).json({ error: "Patient not found" });
 
-      const now = new Date();
+      const now = new Date().toISOString();
 
       const reminderIds: string[] = [];
       const appointmentIds: string[] = [];
@@ -972,89 +1031,100 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const dewormingIds: string[] = [];
       const billIdsForCalendar: string[] = [];
 
-      await database.transaction(async (tx: any) => {
-        await tx.insert(archivedPatients).values({ ...patient, status: "archived" });
-        await tx.delete(patients).where(eq(patients.id, id));
+      database.transaction((tx: any) => {
+        // Phase B (FK enforcement): move every child row to its archived
+        // table FIRST and delete the live patient LAST — the live children
+        // still reference patients.id, so deleting the patient first
+        // violates the FK. Within bills/prescriptions the archived parent
+        // is inserted before its archived items (archived items reference
+        // the archived parent) and live items are deleted before the
+        // live parent.
+        tx.insert(archivedPatients).values({ ...patient, status: "archived" }).run();
 
         const byPatient = (table: any) => and(eq(table.patientId, id), eq(table.clinicId, clinicId));
 
-        const prescriptionsRows = await tx.select().from(prescriptions).where(byPatient(prescriptions));
-        if (prescriptionsRows.length) {
-          await tx.insert(archivedPrescriptions).values(prescriptionsRows.map((row: any) => ({ ...row, archivedAt: now })));
-          await tx.delete(prescriptions).where(byPatient(prescriptions));
-        }
-
+        const prescriptionsRows = tx.select().from(prescriptions).where(byPatient(prescriptions)).all();
         const prescriptionIds = prescriptionsRows.map((row: any) => row.id);
+        if (prescriptionsRows.length) {
+          tx.insert(archivedPrescriptions).values(prescriptionsRows.map((row: any) => ({ ...row, archivedAt: now }))).run();
+        }
         if (prescriptionIds.length) {
-          const items = await tx.select().from(prescriptionItems).where(inArray(prescriptionItems.prescriptionId, prescriptionIds));
+          const items = tx.select().from(prescriptionItems).where(inArray(prescriptionItems.prescriptionId, prescriptionIds)).all();
           if (items.length) {
-            await tx.insert(archivedPrescriptionItems).values(items.map((row: any) => ({ ...row, archivedAt: now })));
-            await tx.delete(prescriptionItems).where(inArray(prescriptionItems.prescriptionId, prescriptionIds));
+            tx.insert(archivedPrescriptionItems).values(items.map((row: any) => ({ ...row, archivedAt: now }))).run();
+            tx.delete(prescriptionItems).where(inArray(prescriptionItems.prescriptionId, prescriptionIds)).run();
           }
         }
+        if (prescriptionsRows.length) {
+          tx.delete(prescriptions).where(byPatient(prescriptions)).run();
+        }
 
-        const appointmentsRows = await tx.select().from(appointments).where(byPatient(appointments));
+        const appointmentsRows = tx.select().from(appointments).where(byPatient(appointments)).all();
         if (appointmentsRows.length) {
           appointmentIds.push(...appointmentsRows.map((row: any) => row.id));
-          await tx.insert(archivedAppointments).values(appointmentsRows.map((row: any) => ({ ...row, archivedAt: now })));
-          await tx.delete(appointments).where(byPatient(appointments));
+          tx.insert(archivedAppointments).values(appointmentsRows.map((row: any) => ({ ...row, archivedAt: now }))).run();
+          tx.delete(appointments).where(byPatient(appointments)).run();
         }
 
-        const diagnosesRows = await tx.select().from(diagnoses).where(byPatient(diagnoses));
+        const diagnosesRows = tx.select().from(diagnoses).where(byPatient(diagnoses)).all();
         if (diagnosesRows.length) {
-          await tx.insert(archivedDiagnoses).values(diagnosesRows.map((row: any) => ({ ...row, archivedAt: now })));
-          await tx.delete(diagnoses).where(byPatient(diagnoses));
+          tx.insert(archivedDiagnoses).values(diagnosesRows.map((row: any) => ({ ...row, archivedAt: now }))).run();
+          tx.delete(diagnoses).where(byPatient(diagnoses)).run();
         }
 
-        const proceduresRows = await tx.select().from(procedures).where(byPatient(procedures));
+        const proceduresRows = tx.select().from(procedures).where(byPatient(procedures)).all();
         if (proceduresRows.length) {
-          await tx.insert(archivedProcedures).values(proceduresRows.map((row: any) => ({ ...row, archivedAt: now })));
-          await tx.delete(procedures).where(byPatient(procedures));
+          tx.insert(archivedProcedures).values(proceduresRows.map((row: any) => ({ ...row, archivedAt: now }))).run();
+          tx.delete(procedures).where(byPatient(procedures)).run();
         }
 
-        const vaccinationsRows = await tx.select().from(vaccinations).where(byPatient(vaccinations));
+        const vaccinationsRows = tx.select().from(vaccinations).where(byPatient(vaccinations)).all();
         if (vaccinationsRows.length) {
           vaccinationIds.push(...vaccinationsRows.map((row: any) => row.id));
-          await tx.insert(archivedVaccinations).values(vaccinationsRows.map((row: any) => ({ ...row, archivedAt: now })));
-          await tx.delete(vaccinations).where(byPatient(vaccinations));
+          tx.insert(archivedVaccinations).values(vaccinationsRows.map((row: any) => ({ ...row, archivedAt: now }))).run();
+          tx.delete(vaccinations).where(byPatient(vaccinations)).run();
         }
 
-        const dewormingsRows = await tx.select().from(dewormings).where(byPatient(dewormings));
+        const dewormingsRows = tx.select().from(dewormings).where(byPatient(dewormings)).all();
         if (dewormingsRows.length) {
           dewormingIds.push(...dewormingsRows.map((row: any) => row.id));
-          await tx.insert(archivedDewormings).values(dewormingsRows.map((row: any) => ({ ...row, archivedAt: now })));
-          await tx.delete(dewormings).where(byPatient(dewormings));
+          tx.insert(archivedDewormings).values(dewormingsRows.map((row: any) => ({ ...row, archivedAt: now }))).run();
+          tx.delete(dewormings).where(byPatient(dewormings)).run();
         }
 
-        const billsRows = await tx.select().from(bills).where(byPatient(bills));
+        const billsRows = tx.select().from(bills).where(byPatient(bills)).all();
+        const billIds = billsRows.map((row: any) => row.id);
         if (billsRows.length) {
           billIdsForCalendar.push(...billsRows.map((row: any) => row.id));
-          await tx.insert(archivedBills).values(billsRows.map((row: any) => ({ ...row, archivedAt: now })));
-          await tx.delete(bills).where(byPatient(bills));
+          tx.insert(archivedBills).values(billsRows.map((row: any) => ({ ...row, archivedAt: now }))).run();
         }
-
-        const billIds = billsRows.map((row: any) => row.id);
         if (billIds.length) {
-          const items = await tx.select().from(billItems).where(inArray(billItems.billId, billIds));
+          const items = tx.select().from(billItems).where(inArray(billItems.billId, billIds)).all();
           if (items.length) {
-            await tx.insert(archivedBillItems).values(items.map((row: any) => ({ ...row, archivedAt: now })));
-            await tx.delete(billItems).where(inArray(billItems.billId, billIds));
+            tx.insert(archivedBillItems).values(items.map((row: any) => ({ ...row, archivedAt: now }))).run();
+            tx.delete(billItems).where(inArray(billItems.billId, billIds)).run();
           }
         }
-
-        const estimatesRows = await tx.select().from(estimates).where(byPatient(estimates));
-        if (estimatesRows.length) {
-          await tx.insert(archivedEstimates).values(estimatesRows.map((row: any) => ({ ...row, archivedAt: now })));
-          await tx.delete(estimates).where(byPatient(estimates));
+        if (billsRows.length) {
+          tx.delete(bills).where(byPatient(bills)).run();
         }
 
-        const remindersRows = await tx.select().from(reminders).where(byPatient(reminders));
+        const estimatesRows = tx.select().from(estimates).where(byPatient(estimates)).all();
+        if (estimatesRows.length) {
+          tx.insert(archivedEstimates).values(estimatesRows.map((row: any) => ({ ...row, archivedAt: now }))).run();
+          tx.delete(estimates).where(byPatient(estimates)).run();
+        }
+
+        const remindersRows = tx.select().from(reminders).where(byPatient(reminders)).all();
         if (remindersRows.length) {
           reminderIds.push(...remindersRows.map((row: any) => row.id));
-          await tx.delete(reminders).where(byPatient(reminders));
+          tx.delete(reminders).where(byPatient(reminders)).run();
         }
 
-        await tx.delete(archivedReminders).where(byPatient(archivedReminders));
+        tx.delete(archivedReminders).where(byPatient(archivedReminders)).run();
+
+        // Live patient goes last (see note at the top of this transaction).
+        tx.delete(patients).where(eq(patients.id, id)).run();
       });
 
       if (clinicId) {
@@ -1142,93 +1212,98 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const restoredBills: any[] = [];
       const restoredReminders: any[] = [];
 
-      await database.transaction(async (tx: any) => {
-        await tx.insert(patients).values({ ...archived, status: "active" });
-        await tx.delete(archivedPatients).where(eq(archivedPatients.id, id));
+      database.transaction((tx: any) => {
+        tx.insert(patients).values({ ...archived, status: "active" }).run();
 
         const byPatient = (table: any) => and(eq(table.patientId, id), eq(table.clinicId, clinicId));
 
-        const archivedPrescriptionsRows = await tx.select().from(archivedPrescriptions).where(byPatient(archivedPrescriptions));
-        if (archivedPrescriptionsRows.length) {
-          await tx.insert(prescriptions).values(archivedPrescriptionsRows.map(({ archivedAt, ...row }: any) => row));
-          await tx.delete(archivedPrescriptions).where(byPatient(archivedPrescriptions));
-        }
-
+        const archivedPrescriptionsRows = tx.select().from(archivedPrescriptions).where(byPatient(archivedPrescriptions)).all();
         const prescriptionIds = archivedPrescriptionsRows.map((row: any) => row.id);
+        if (archivedPrescriptionsRows.length) {
+          tx.insert(prescriptions).values(archivedPrescriptionsRows.map(({ archivedAt, ...row }: any) => row)).run();
+        }
         if (prescriptionIds.length) {
-          const items = await tx.select().from(archivedPrescriptionItems).where(inArray(archivedPrescriptionItems.prescriptionId, prescriptionIds));
+          const items = tx.select().from(archivedPrescriptionItems).where(inArray(archivedPrescriptionItems.prescriptionId, prescriptionIds)).all();
           if (items.length) {
-            await tx.insert(prescriptionItems).values(items.map(({ archivedAt, ...row }: any) => row));
-            await tx.delete(archivedPrescriptionItems).where(inArray(archivedPrescriptionItems.prescriptionId, prescriptionIds));
+            tx.insert(prescriptionItems).values(items.map(({ archivedAt, ...row }: any) => row)).run();
+            tx.delete(archivedPrescriptionItems).where(inArray(archivedPrescriptionItems.prescriptionId, prescriptionIds)).run();
           }
         }
+        if (archivedPrescriptionsRows.length) {
+          tx.delete(archivedPrescriptions).where(byPatient(archivedPrescriptions)).run();
+        }
 
-        const archivedAppointmentsRows = await tx.select().from(archivedAppointments).where(byPatient(archivedAppointments));
+        const archivedAppointmentsRows = tx.select().from(archivedAppointments).where(byPatient(archivedAppointments)).all();
         if (archivedAppointmentsRows.length) {
           const rows = archivedAppointmentsRows.map(({ archivedAt, ...row }: any) => row);
           restoredAppointments.push(...rows);
-          await tx.insert(appointments).values(rows);
-          await tx.delete(archivedAppointments).where(byPatient(archivedAppointments));
+          tx.insert(appointments).values(rows).run();
+          tx.delete(archivedAppointments).where(byPatient(archivedAppointments)).run();
         }
 
-        const archivedDiagnosesRows = await tx.select().from(archivedDiagnoses).where(byPatient(archivedDiagnoses));
+        const archivedDiagnosesRows = tx.select().from(archivedDiagnoses).where(byPatient(archivedDiagnoses)).all();
         if (archivedDiagnosesRows.length) {
-          await tx.insert(diagnoses).values(archivedDiagnosesRows.map(({ archivedAt, ...row }: any) => row));
-          await tx.delete(archivedDiagnoses).where(byPatient(archivedDiagnoses));
+          tx.insert(diagnoses).values(archivedDiagnosesRows.map(({ archivedAt, ...row }: any) => row)).run();
+          tx.delete(archivedDiagnoses).where(byPatient(archivedDiagnoses)).run();
         }
 
-        const archivedProceduresRows = await tx.select().from(archivedProcedures).where(byPatient(archivedProcedures));
+        const archivedProceduresRows = tx.select().from(archivedProcedures).where(byPatient(archivedProcedures)).all();
         if (archivedProceduresRows.length) {
-          await tx.insert(procedures).values(archivedProceduresRows.map(({ archivedAt, ...row }: any) => row));
-          await tx.delete(archivedProcedures).where(byPatient(archivedProcedures));
+          tx.insert(procedures).values(archivedProceduresRows.map(({ archivedAt, ...row }: any) => row)).run();
+          tx.delete(archivedProcedures).where(byPatient(archivedProcedures)).run();
         }
 
-        const archivedVaccinationsRows = await tx.select().from(archivedVaccinations).where(byPatient(archivedVaccinations));
+        const archivedVaccinationsRows = tx.select().from(archivedVaccinations).where(byPatient(archivedVaccinations)).all();
         if (archivedVaccinationsRows.length) {
           const rows = archivedVaccinationsRows.map(({ archivedAt, ...row }: any) => row);
           restoredVaccinations.push(...rows);
-          await tx.insert(vaccinations).values(rows);
-          await tx.delete(archivedVaccinations).where(byPatient(archivedVaccinations));
+          tx.insert(vaccinations).values(rows).run();
+          tx.delete(archivedVaccinations).where(byPatient(archivedVaccinations)).run();
         }
 
-        const archivedDewormingsRows = await tx.select().from(archivedDewormings).where(byPatient(archivedDewormings));
+        const archivedDewormingsRows = tx.select().from(archivedDewormings).where(byPatient(archivedDewormings)).all();
         if (archivedDewormingsRows.length) {
           const rows = archivedDewormingsRows.map(({ archivedAt, ...row }: any) => row);
           restoredDewormings.push(...rows);
-          await tx.insert(dewormings).values(rows);
-          await tx.delete(archivedDewormings).where(byPatient(archivedDewormings));
+          tx.insert(dewormings).values(rows).run();
+          tx.delete(archivedDewormings).where(byPatient(archivedDewormings)).run();
         }
 
-        const archivedBillsRows = await tx.select().from(archivedBills).where(byPatient(archivedBills));
+        const archivedBillsRows = tx.select().from(archivedBills).where(byPatient(archivedBills)).all();
+        const billIds = archivedBillsRows.map((row: any) => row.id);
         if (archivedBillsRows.length) {
           const rows = archivedBillsRows.map(({ archivedAt, ...row }: any) => row);
           restoredBills.push(...rows);
-          await tx.insert(bills).values(rows);
-          await tx.delete(archivedBills).where(byPatient(archivedBills));
+          tx.insert(bills).values(rows).run();
         }
-
-        const billIds = archivedBillsRows.map((row: any) => row.id);
         if (billIds.length) {
-          const items = await tx.select().from(archivedBillItems).where(inArray(archivedBillItems.billId, billIds));
+          const items = tx.select().from(archivedBillItems).where(inArray(archivedBillItems.billId, billIds)).all();
           if (items.length) {
-            await tx.insert(billItems).values(items.map(({ archivedAt, ...row }: any) => row));
-            await tx.delete(archivedBillItems).where(inArray(archivedBillItems.billId, billIds));
+            tx.insert(billItems).values(items.map(({ archivedAt, ...row }: any) => row)).run();
+            tx.delete(archivedBillItems).where(inArray(archivedBillItems.billId, billIds)).run();
           }
         }
-
-        const archivedEstimatesRows = await tx.select().from(archivedEstimates).where(byPatient(archivedEstimates));
-        if (archivedEstimatesRows.length) {
-          await tx.insert(estimates).values(archivedEstimatesRows.map(({ archivedAt, ...row }: any) => row));
-          await tx.delete(archivedEstimates).where(byPatient(archivedEstimates));
+        if (archivedBillsRows.length) {
+          tx.delete(archivedBills).where(byPatient(archivedBills)).run();
         }
 
-        const archivedRemindersRows = await tx.select().from(archivedReminders).where(byPatient(archivedReminders));
+        const archivedEstimatesRows = tx.select().from(archivedEstimates).where(byPatient(archivedEstimates)).all();
+        if (archivedEstimatesRows.length) {
+          tx.insert(estimates).values(archivedEstimatesRows.map(({ archivedAt, ...row }: any) => row)).run();
+          tx.delete(archivedEstimates).where(byPatient(archivedEstimates)).run();
+        }
+
+        const archivedRemindersRows = tx.select().from(archivedReminders).where(byPatient(archivedReminders)).all();
         if (archivedRemindersRows.length) {
           const rows = archivedRemindersRows.map(({ archivedAt, ...row }: any) => row);
           restoredReminders.push(...rows);
-          await tx.insert(reminders).values(rows);
-          await tx.delete(archivedReminders).where(byPatient(archivedReminders));
+          tx.insert(reminders).values(rows).run();
+          tx.delete(archivedReminders).where(byPatient(archivedReminders)).run();
         }
+
+        // Archived patient goes last: the archived bill/prescription
+        // items still reference their archived parents until moved above.
+        tx.delete(archivedPatients).where(eq(archivedPatients.id, id)).run();
       });
 
       if (clinicId) {
@@ -1343,10 +1418,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         database = await getTenantDb(clinicId);
       }
 
-      let scheduledAt: Date | null = null;
+      let scheduledAt: string | null = null;
       if (body.scheduledAt) {
         const parsed = parseAppointmentDateTime(body.scheduledAt);
-        scheduledAt = parsed && !isNaN(parsed.getTime()) ? parsed : null;
+        scheduledAt = parsed && !isNaN(parsed.getTime()) ? parsed.toISOString() : null;
       }
       const inserted = await database
         .insert(appointments)
@@ -1375,7 +1450,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         clinicId || 'system',
         'appointment',
         appointment.id,
-        `Created appointment for patient ${patientId} on ${scheduledAt?.toISOString() || 'TBD'}`,
+        `Created appointment for patient ${patientId} on ${scheduledAt || 'TBD'}`,
         req
       );
       
@@ -1467,7 +1542,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (body.scheduledAt || (body.date && body.time)) {
         const raw = body.scheduledAt || `${body.date}T${body.time}:00`;
         const parsed = parseAppointmentDateTime(raw);
-        updates.scheduledAt = parsed && !isNaN(parsed.getTime()) ? parsed : null;
+        updates.scheduledAt = parsed && !isNaN(parsed.getTime()) ? parsed.toISOString() : null;
       }
 
       if (clinicId) {
@@ -1737,12 +1812,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
             name: rawName,
             category: payload.category ?? existingItem.category,
             barcode: payload.barcode ?? existingItem.barcode,
-            price: payload.price ?? existingItem.price,
+            price: payload.price !== undefined ? toCents(payload.price, existingItem.price) : existingItem.price,
             stockQty: nextQty,
             minStock: payload.minStock ?? existingItem.minStock,
             type: payload.type ?? existingItem.type,
             isActive: payload.isActive ?? existingItem.isActive,
-            updatedAt: new Date(),
+            updatedAt: new Date().toISOString(),
           })
           .where(and(eq(inventoryItems.id, existingItem.id), eq(inventoryItems.clinicId, clinicId)))
           .returning();
@@ -1751,7 +1826,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } else {
         const inserted = await database
           .insert(inventoryItems)
-          .values({ ...payload, name: rawName })
+          .values({ ...payload, name: rawName, price: payload.price !== undefined ? toCents(payload.price, 0) : 0 })
           .returning();
 
         item = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -1790,7 +1865,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const updated = await database
         .update(inventoryItems)
-        .set(req.body)
+        .set({
+          ...req.body,
+          ...(req.body.price !== undefined ? { price: toCents(req.body.price, 0) } : {}),
+          updatedAt: new Date().toISOString(),
+        })
         .where(eq(inventoryItems.id, id))
         .returning();
 
@@ -1827,6 +1906,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         database = await getTenantDb(clinicId);
       }
 
+      // Phase B (FK enforcement): bills, prescriptions, walk-in
+      // documents, vaccinations and dewormings reference inventory items.
+      // Refuse the delete instead of destroying history out from under
+      // them (previously the delete silently succeeded under pg).
+      const refs = (await database.all(sql`
+        SELECT 'bill_items' AS src FROM bill_items WHERE inventory_item_id = ${id}
+        UNION ALL SELECT 'prescription_items' FROM prescription_items WHERE inventory_item_id = ${id}
+        UNION ALL SELECT 'archived_bill_items' FROM archived_bill_items WHERE inventory_item_id = ${id}
+        UNION ALL SELECT 'archived_prescription_items' FROM archived_prescription_items WHERE inventory_item_id = ${id}
+        UNION ALL SELECT 'walkin_invoice_items' FROM walkin_invoice_items WHERE inventory_item_id = ${id}
+        UNION ALL SELECT 'walkin_estimate_items' FROM walkin_estimate_items WHERE inventory_item_id = ${id}
+        UNION ALL SELECT 'vaccinations' FROM vaccinations WHERE vaccine_id = ${id}
+        UNION ALL SELECT 'dewormings' FROM dewormings WHERE deworming_id = ${id}
+        LIMIT 1
+      `)) as any[];
+      if (refs.length) {
+        return res.status(409).json({ error: `Inventory item is used by ${refs[0].src} and cannot be deleted` });
+      }
       const deleted = await database
         .delete(inventoryItems)
         .where(eq(inventoryItems.id, id))
@@ -1875,8 +1972,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updated = await database
         .update(inventoryItems)
         .set({
-          stockQty: sql`GREATEST(${inventoryItems.stockQty} - ${quantity}, 0)`,
-          updatedAt: new Date(),
+          stockQty: sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
+          updatedAt: new Date().toISOString(),
         })
         .where(and(eq(inventoryItems.id, id), eq(inventoryItems.clinicId, clinicId)))
         .returning();
@@ -2058,6 +2155,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         database = await getTenantDb(clinicId);
       }
 
+      // Phase B (FK enforcement): prescription_items references this
+      // prescription — delete the items first.
+      await database.delete(prescriptionItems).where(eq(prescriptionItems.prescriptionId, id));
       await database
         .delete(prescriptions)
         .where(eq(prescriptions.id, id));
@@ -2089,42 +2189,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         database = await getTenantDb(clinicId);
       }
 
-      if (clinicId === CLINIC_001) {
-        const result = await database.execute(sql`
-          select
-            id,
-            clinic_id as "clinicId",
-            patient_id as "patientId",
-            staff_id as "staffId",
-            subtotal,
-            discount,
-            tax,
-            total,
-            billable,
-            status,
-            paid_amount as "paidAmount",
-            balance_amount as "balanceAmount",
-            ref,
-            date,
-            time,
-            notes,
-            payment_mode as "paymentMode",
-            items,
-            discount_percent as "discountPercent",
-            tax_percent as "taxPercent"
-          from bills
-          where clinic_id = ${clinicId}
-        `);
-        const rows = (result as any).rows ?? result;
-        const list = Array.isArray(rows)
-          ? rows.map((row: any) => ({
-              ...row,
-              items: normalizeItems(row.items),
-            }))
-          : [];
-        res.json(list);
-        return;
-      }
 
       const list = await database
         .select()
@@ -2188,113 +2252,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         body.patient_id ||
         body.pet_id ||
         "unknown";
-      const toNumber = (value: any, fallback = 0) => {
-        const num = Number(value);
-        return Number.isFinite(num) ? num : fallback;
-      };
-
-      const subtotal = toNumber(body.subtotal, toNumber(body.total, 0));
-      const discount = toNumber(body.discount, toNumber(body.discountAmount, 0));
-      const discountPercent = toNumber(body.discountPercent, 0);
-      const taxPercent = toNumber(body.taxPercent, 0);
-      const tax = toNumber(body.tax, Math.max(0, (subtotal - discount) * (taxPercent / 100)));
-      const total = toNumber(body.total, Math.max(0, subtotal - discount + tax));
+      // Phase B: money is INTEGER cents — the client sends decimals, so
+      // convert at this boundary and compute in integer cents.
+      const subtotal = toCents(body.subtotal, toCents(body.total, 0));
+      const discount = toCents(body.discount, toCents(body.discountAmount, 0));
+      const discountPercent = toPctHundredths(body.discountPercent, 0);
+      const taxPercent = toPctHundredths(body.taxPercent, 0);
+      const tax = toCents(body.tax, Math.max(0, Math.round(((subtotal - discount) * taxPercent) / 10000)));
+      const total = toCents(body.total, Math.max(0, subtotal - discount + tax));
       const incomingStatus = body.status || body.paymentStatus;
 
-      if (resolvedClinicId === CLINIC_001) {
-        const staffId = body.staffId || body.responsibleStaffId || body.responsible || body.staff || "unknown";
-        const items = Array.isArray(body.items) ? body.items : [];
-        const itemsSql = toJsonbSql(items);
-        const discountPercent = toNullable(body.discountPercent);
-        const taxPercentValue = toNullable(body.taxPercent);
-        const result = await database.execute(sql`
-          insert into bills (
-            clinic_id,
-            patient_id,
-            staff_id,
-            subtotal,
-            discount,
-            tax,
-            total,
-            billable,
-            status,
-            paid_amount,
-            balance_amount,
-            ref,
-            date,
-            time,
-            notes,
-            payment_mode,
-            is_insurance_claim,
-            insurance_policy_id,
-            insurance_provider_name,
-            insurance_coverage_percent,
-            insurance_claim_amount,
-            items,
-            discount_percent,
-            tax_percent
-          ) values (
-            ${resolvedClinicId},
-            ${resolvedPatientId},
-            ${staffId},
-            ${subtotal},
-            ${discount},
-            ${tax},
-            ${total},
-            ${body.billable ?? true},
-            ${body.status || body.paymentStatus},
-            ${body.paidAmount},
-            ${body.balanceAmount},
-            ${body.ref},
-            ${body.date},
-            ${body.time},
-            ${body.notes},
-            ${body.paymentMode},
-            ${Boolean(body.isInsuranceClaim)},
-            ${toNullable(body.insurancePolicyId)},
-            ${toNullable(body.insuranceProviderName)},
-            ${toNullable(body.insuranceCoveragePercent)},
-            ${toNullable(body.insuranceClaimAmount)},
-            ${itemsSql},
-            ${discountPercent},
-            ${taxPercentValue}
-          ) returning *
-        `);
-        const rows = (result as any).rows ?? result;
-        const bill = Array.isArray(rows) ? rows[0] : rows;
-        if (!bill) {
-          return res.status(404).json({ error: "Bill not found" });
-        }
-        if (bill) {
-          bill.items = normalizeItems(bill.items);
-        }
-        try {
-          await syncBillToCalendar(database, resolvedClinicId, bill);
-        } catch (error) {
-          console.error("Failed to sync bill to calendar:", error);
-        }
-        if (isStockDecrementStatus(incomingStatus)) {
-          try {
-            await decrementInventoryForBillItems(database, resolvedClinicId, items);
-          } catch (error) {
-            console.error("Failed to decrement inventory for paid bill:", error);
-          }
-        }
-        
-        // Log activity
-        await logAdminActivity(
-          resolvedClinicId,
-          'create',
-          resolvedClinicId || 'system',
-          'bill',
-          bill.id,
-          `Created bill for patient ${resolvedPatientId} - Total: ₨${total.toFixed(2)} - Status: ${incomingStatus}`,
-          req
-        );
-        
-        res.json(bill);
-        return;
-      }
 
       const normalizedBill = {
         clinicId: resolvedClinicId,
@@ -2312,9 +2279,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         total,
         billable: body.billable ?? true,
         pdfUrl: body.pdfUrl,
-        status: body.status || body.paymentStatus || (toNumber(body.paidAmount, 0) > 0 ? "paid" : undefined),
-        paidAmount: body.paidAmount,
-        balanceAmount: body.balanceAmount,
+        status: body.status || body.paymentStatus || (toCents(body.paidAmount, 0) > 0 ? "paid" : undefined),
+        paidAmount: body.paidAmount !== undefined ? toCents(body.paidAmount, 0) : undefined,
+        balanceAmount: body.balanceAmount !== undefined ? toCents(body.balanceAmount, 0) : undefined,
         ref: body.ref,
         date: body.date,
         time: body.time,
@@ -2323,8 +2290,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         isInsuranceClaim: Boolean(body.isInsuranceClaim),
         insurancePolicyId: body.insurancePolicyId,
         insuranceProviderName: body.insuranceProviderName,
-        insuranceCoveragePercent: body.insuranceCoveragePercent,
-        insuranceClaimAmount: body.insuranceClaimAmount,
+        insuranceCoveragePercent: body.insuranceCoveragePercent !== undefined ? toPctHundredths(body.insuranceCoveragePercent, 0) : undefined,
+        insuranceClaimAmount: body.insuranceClaimAmount !== undefined ? toCents(body.insuranceClaimAmount, 0) : undefined,
       };
 
       const inserted = await database
@@ -2335,8 +2302,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const bill = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
       const items = normalizeItems(body.items);
       const billItemRows = bill?.id ? buildBillItemRows(bill.id, items) : [];
-      if (bill?.id && billItemRows.length) {
-        await database.insert(billItems).values(billItemRows as any);
+      const resolvedBillItemRows = bill?.id
+        ? await resolveInventoryItemIds(database, resolvedClinicId, billItemRows as any)
+        : [];
+      if (bill?.id && resolvedBillItemRows.length) {
+        await database.insert(billItems).values(resolvedBillItemRows as any);
       }
       if (bill) {
         bill.items = items;
@@ -2389,99 +2359,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
         body.pet?.id ||
         body.patient_id ||
         body.pet_id;
-      const toNumber = (value: any, fallback = 0) => {
-        const num = Number(value);
-        return Number.isFinite(num) ? num : fallback;
-      };
-
-      const subtotal = toNumber(body.subtotal, undefined as any);
-      const discount = toNumber(body.discount, toNumber(body.discountAmount, undefined as any));
-      const discountPercent = toNumber(body.discountPercent, undefined as any);
-      const taxPercent = toNumber(body.taxPercent, 0);
+      // Phase B: money is INTEGER cents — see POST /api/bills.
+      const subtotal = toCents(body.subtotal, undefined as any);
+      const discount = toCents(body.discount, toCents(body.discountAmount, undefined as any));
+      const discountPercent = toPctHundredths(body.discountPercent, undefined as any);
+      const taxPercent = toPctHundredths(body.taxPercent, 0);
       const tax = body.tax !== undefined
-        ? toNumber(body.tax, 0)
+        ? toCents(body.tax, 0)
         : (subtotal !== undefined && discount !== undefined
-          ? Math.max(0, (subtotal - discount) * (taxPercent / 100))
+          ? Math.max(0, Math.round(((subtotal - discount) * taxPercent) / 10000))
           : undefined);
-      const total = toNumber(body.total, undefined as any);
+      const total = toCents(body.total, undefined as any);
       const incomingStatus = body.status || body.paymentStatus;
       let priorStatus: any = undefined;
 
       if (isStockDecrementStatus(incomingStatus)) {
         try {
-          if (resolvedClinicId === CLINIC_001) {
-            const priorResult = await database.execute(sql`
-              select status from bills where id = ${id}
-            `);
-            const priorRows = (priorResult as any).rows ?? priorResult;
-            priorStatus = Array.isArray(priorRows) ? priorRows[0]?.status : (priorRows as any)?.status;
-          } else {
-            const priorRows = await database
-              .select({ status: bills.status })
-              .from(bills)
-              .where(eq(bills.id, id));
-            priorStatus = Array.isArray(priorRows) ? priorRows[0]?.status : (priorRows as any)?.status;
-          }
+          const priorRows = await database
+            .select({ status: bills.status })
+            .from(bills)
+            .where(eq(bills.id, id));
+          priorStatus = Array.isArray(priorRows) ? priorRows[0]?.status : (priorRows as any)?.status;
         } catch (error) {
           console.error("Failed to load existing bill status:", error);
         }
       }
       const shouldDecrement = isStockDecrementStatus(incomingStatus) && !isStockDecrementStatus(priorStatus);
 
-      if (resolvedClinicId === CLINIC_001) {
-        const staffId = body.staffId || body.responsibleStaffId || body.responsible || body.staff;
-        const items = body.items === undefined ? null : (Array.isArray(body.items) ? body.items : []);
-        const itemsSql = toJsonbSql(items);
-        const result = await database.execute(sql`
-          update bills set
-            clinic_id = coalesce(${toNullable(resolvedClinicId)}, clinic_id),
-            patient_id = coalesce(${toNullable(resolvedPatientId)}, patient_id),
-            staff_id = coalesce(${toNullable(staffId)}, staff_id),
-            subtotal = coalesce(${toNullable(subtotal)}, subtotal),
-            discount = coalesce(${toNullable(discount)}, discount),
-            tax = coalesce(${toNullable(tax)}, tax),
-            total = coalesce(${toNullable(total)}, total),
-            billable = coalesce(${toNullable(body.billable)}, billable),
-            status = coalesce(${toNullable(body.status || body.paymentStatus)}, status),
-            paid_amount = coalesce(${toNullable(body.paidAmount)}, paid_amount),
-            balance_amount = coalesce(${toNullable(body.balanceAmount)}, balance_amount),
-            ref = coalesce(${toNullable(body.ref)}, ref),
-            date = coalesce(${toNullable(body.date)}, date),
-            time = coalesce(${toNullable(body.time)}, time),
-            notes = coalesce(${toNullable(body.notes)}, notes),
-            payment_mode = coalesce(${toNullable(body.paymentMode)}, payment_mode),
-            is_insurance_claim = coalesce(${toNullable(body.isInsuranceClaim)}, is_insurance_claim),
-            insurance_policy_id = coalesce(${toNullable(body.insurancePolicyId)}, insurance_policy_id),
-            insurance_provider_name = coalesce(${toNullable(body.insuranceProviderName)}, insurance_provider_name),
-            insurance_coverage_percent = coalesce(${toNullable(body.insuranceCoveragePercent)}, insurance_coverage_percent),
-            insurance_claim_amount = coalesce(${toNullable(body.insuranceClaimAmount)}, insurance_claim_amount),
-            items = coalesce(${itemsSql}, items),
-            discount_percent = coalesce(${toNullable(body.discountPercent)}, discount_percent),
-            tax_percent = coalesce(${toNullable(body.taxPercent)}, tax_percent)
-          where id = ${id}
-          returning *
-        `);
-        const rows = (result as any).rows ?? result;
-        const bill = Array.isArray(rows) ? rows[0] : rows;
-        if (bill) {
-          bill.items = normalizeItems(bill.items);
-        }
-        try {
-          await syncBillToCalendar(database, resolvedClinicId, bill);
-        } catch (error) {
-          console.error("Failed to sync bill to calendar:", error);
-        }
-        if (shouldDecrement) {
-          const itemsForStock = items !== null ? items : bill?.items;
-          try {
-            await decrementInventoryForBillItems(database, resolvedClinicId, itemsForStock);
-          } catch (error) {
-            console.error("Failed to decrement inventory for paid bill:", error);
-          }
-        }
-        res.json(bill);
-        return;
-      }
 
       const updates: any = {
         clinicId: resolvedClinicId,
@@ -2496,8 +2400,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         billable: body.billable,
         pdfUrl: body.pdfUrl,
         status: body.status || body.paymentStatus,
-        paidAmount: body.paidAmount,
-        balanceAmount: body.balanceAmount,
+        paidAmount: body.paidAmount !== undefined ? toCents(body.paidAmount, 0) : undefined,
+        balanceAmount: body.balanceAmount !== undefined ? toCents(body.balanceAmount, 0) : undefined,
         ref: body.ref,
         date: body.date,
         time: body.time,
@@ -2506,8 +2410,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         isInsuranceClaim: body.isInsuranceClaim,
         insurancePolicyId: body.insurancePolicyId,
         insuranceProviderName: body.insuranceProviderName,
-        insuranceCoveragePercent: body.insuranceCoveragePercent,
-        insuranceClaimAmount: body.insuranceClaimAmount,
+        insuranceCoveragePercent: body.insuranceCoveragePercent !== undefined ? toPctHundredths(body.insuranceCoveragePercent, 0) : undefined,
+        insuranceClaimAmount: body.insuranceClaimAmount !== undefined ? toCents(body.insuranceClaimAmount, 0) : undefined,
       };
 
       Object.keys(updates).forEach((key) => updates[key] === undefined && delete updates[key]);
@@ -2528,8 +2432,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const normalizedItems = normalizeItems(body.items);
         await database.delete(billItems).where(eq(billItems.billId, bill.id));
         const billItemRows = buildBillItemRows(bill.id, normalizedItems);
-        if (billItemRows.length) {
-          await database.insert(billItems).values(billItemRows as any);
+        const resolvedBillItemRows = await resolveInventoryItemIds(database, resolvedClinicId, billItemRows as any);
+        if (resolvedBillItemRows.length) {
+          await database.insert(billItems).values(resolvedBillItemRows as any);
         }
         itemsForResponse = normalizedItems;
       } else if (bill?.id) {
@@ -2582,8 +2487,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [bill] = await database.select().from(bills).where(eq(bills.id, id));
       if (!bill) return res.status(404).json({ error: "Bill not found" });
 
-      await database.insert(archivedBills).values({ ...bill, archivedAt: new Date() });
-      await database.delete(bills).where(eq(bills.id, id));
+      // Phase B (FK enforcement): move the bill's items to
+      // archived_bill_items BEFORE deleting the live bill — bill_items
+      // references bills.id, and archived_bill_items references
+      // archived_bills.id.
+      database.transaction((tx: any) => {
+        tx.insert(archivedBills).values({ ...bill, archivedAt: new Date().toISOString() }).run();
+        const items = tx.select().from(billItems).where(eq(billItems.billId, id)).all();
+        if (items.length) {
+          tx.insert(archivedBillItems).values(items.map((row: any) => ({ ...row, archivedAt: new Date().toISOString() }))).run();
+          tx.delete(billItems).where(eq(billItems.billId, id)).run();
+        }
+        tx.delete(bills).where(eq(bills.id, id)).run();
+      });
 
       if (clinicId) {
         try {
@@ -2614,8 +2530,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [bill] = await database.select().from(bills).where(eq(bills.id, id));
       if (!bill) return res.status(404).json({ error: "Bill not found" });
 
-      await database.insert(archivedBills).values({ ...bill, archivedAt: new Date() });
-      await database.delete(bills).where(eq(bills.id, id));
+      // Phase B (FK enforcement): move the bill's items to
+      // archived_bill_items BEFORE deleting the live bill — bill_items
+      // references bills.id, and archived_bill_items references
+      // archived_bills.id.
+      database.transaction((tx: any) => {
+        tx.insert(archivedBills).values({ ...bill, archivedAt: new Date().toISOString() }).run();
+        const items = tx.select().from(billItems).where(eq(billItems.billId, id)).all();
+        if (items.length) {
+          tx.insert(archivedBillItems).values(items.map((row: any) => ({ ...row, archivedAt: new Date().toISOString() }))).run();
+          tx.delete(billItems).where(eq(billItems.billId, id)).run();
+        }
+        tx.delete(bills).where(eq(bills.id, id)).run();
+      });
 
       if (clinicId) {
         try {
@@ -2671,8 +2598,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [archived] = await database.select().from(archivedBills).where(eq(archivedBills.id, id));
       if (!archived) return res.status(404).json({ error: "Archived bill not found" });
 
-      await database.insert(bills).values({ ...archived });
-      await database.delete(archivedBills).where(eq(archivedBills.id, id));
+      // Phase B (FK enforcement): move archived items to bill_items
+      // BEFORE deleting the archived bill (archived_bill_items references
+      // it), and strip archivedAt (bills has no such column).
+      const { archivedAt: _archivedAt, ...liveBill } = archived as any;
+      database.transaction((tx: any) => {
+        tx.insert(bills).values(liveBill).run();
+        const items = tx.select().from(archivedBillItems).where(eq(archivedBillItems.billId, id)).all();
+        if (items.length) {
+          tx.insert(billItems).values(items.map(({ archivedAt: _a, ...row }: any) => row)).run();
+          tx.delete(archivedBillItems).where(eq(archivedBillItems.billId, id)).run();
+        }
+        tx.delete(archivedBills).where(eq(archivedBills.id, id)).run();
+      });
 
       res.json({ success: true });
     } catch (error) {
@@ -2764,9 +2702,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         reminderInterval: body.reminderInterval || body.interval,
         customInterval: body.customInterval || body.custom_interval,
         billable: body.billable,
-        cost: toNumber(body.cost, toNumber(firstItem?.cost, 0)),
-        adminFee: toNumber(body.adminFee, 0),
-        total: toNumber(body.total, 0),
+        cost: toCents(body.cost, toCents(firstItem?.cost, 0)),
+        adminFee: toCents(body.adminFee, 0),
+        total: toCents(body.total, 0),
         quantity: toNumber(body.quantity, 0),
         billRef: body.billRef || body.bill_ref,
         status: body.status || body.paymentStatus,
@@ -2849,9 +2787,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         reminderInterval: body.reminderInterval || body.interval,
         customInterval: body.customInterval || body.custom_interval,
         billable: body.billable,
-        cost: body.cost !== undefined ? toNumber(body.cost, 0) : undefined,
-        adminFee: body.adminFee !== undefined ? toNumber(body.adminFee, 0) : undefined,
-        total: body.total !== undefined ? toNumber(body.total, 0) : undefined,
+        cost: body.cost !== undefined ? toCents(body.cost, 0) : undefined,
+        adminFee: body.adminFee !== undefined ? toCents(body.adminFee, 0) : undefined,
+        total: body.total !== undefined ? toCents(body.total, 0) : undefined,
         quantity: body.quantity !== undefined ? toNumber(body.quantity, 0) : undefined,
         billRef: body.billRef || body.bill_ref,
         status: body.status,
@@ -2999,7 +2937,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const totalCost = Array.isArray(body.items)
         ? body.items.reduce((sum: number, item: any) => {
             const qty = Math.max(1, Number(item?.quantity || 1));
-            return sum + (toNumber(item?.cost, 0) * qty);
+            return sum + toCents(item?.cost, 0) * qty;
           }, 0)
         : undefined;
 
@@ -3019,8 +2957,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         reminderEnabled: body.reminderEnabled,
         reminderInterval: body.reminderInterval || body.interval,
         billable: body.billable,
-        cost: toNumber(body.cost, toNumber(totalCost, toNumber(firstItem?.cost, 0))),
-        adminFee: toNumber(body.adminFee, 0),
+        cost: toCents(body.cost, totalCost !== undefined ? totalCost : toCents(firstItem?.cost, 0)),
+        adminFee: toCents(body.adminFee, 0),
         items: Array.isArray(body.items) ? body.items : undefined,
       };
 
@@ -3094,7 +3032,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const totalCost = Array.isArray(body.items)
         ? body.items.reduce((sum: number, item: any) => {
             const qty = Math.max(1, Number(item?.quantity || 1));
-            return sum + (toNumber(item?.cost, 0) * qty);
+            return sum + toCents(item?.cost, 0) * qty;
           }, 0)
         : undefined;
 
@@ -3114,8 +3052,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         reminderEnabled: body.reminderEnabled,
         reminderInterval: body.reminderInterval || body.interval,
         billable: body.billable,
-        cost: body.cost !== undefined ? toNumber(body.cost, 0) : (totalCost !== undefined ? toNumber(totalCost, 0) : undefined),
-        adminFee: body.adminFee !== undefined ? toNumber(body.adminFee, 0) : undefined,
+        cost: body.cost !== undefined ? toCents(body.cost, 0) : (totalCost !== undefined ? totalCost : undefined),
+        adminFee: body.adminFee !== undefined ? toCents(body.adminFee, 0) : undefined,
         items: Array.isArray(body.items) ? body.items : undefined,
       };
 
@@ -3265,7 +3203,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           diagnosticCertainty: body.diagnosticCertainty || null,
           attachments: body.attachments || null,
           notes: body.notes || null,
-          diagnosedAt,
+          diagnosedAt: diagnosedAt && !isNaN(diagnosedAt.getTime()) ? diagnosedAt.toISOString() : undefined,
         })
         .returning();
 
@@ -3307,7 +3245,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         diagnosticCertainty: body.diagnosticCertainty,
         attachments: body.attachments,
         notes: body.notes,
-        diagnosedAt,
+        diagnosedAt: diagnosedAt && !isNaN(diagnosedAt.getTime()) ? diagnosedAt.toISOString() : undefined,
       };
 
       Object.keys(updates).forEach((key) => updates[key] === undefined && delete updates[key]);
@@ -3408,7 +3346,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           durationMinutes,
           outcome,
           notes,
-          scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+          scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,
           status,
         })
         .returning();
@@ -3459,7 +3397,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         durationMinutes: body.durationMinutes ?? null,
         outcome: body.outcome ?? null,
         notes: body.notes || body.description || null,
-        scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+        scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,
         status: body.status ?? null,
       };
 
@@ -3534,14 +3472,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const result = await database.execute(sql`
+      const rows = (await database.all(sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
           AND pet_id = ${petId}
         ORDER BY created_at DESC
-      `);
-      res.json(result.rows || []);
+      `)) as any[];
+      res.json(rows);
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3563,16 +3501,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const result = await database.execute(sql`
+      const rows = (await database.all(sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
           AND pet_id = ${petId}
-          AND COALESCE(active_status, false) = true
+          AND COALESCE(active_status, 0) = 1
         ORDER BY updated_at DESC, created_at DESC
         LIMIT 1
-      `);
-      const active = (result.rows || [])[0] || null;
+      `)) as any[];
+      const active = rows[0] || null;
       res.json(active);
     } catch (error) {
       console.error(error);
@@ -3601,31 +3539,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await ensureInsuranceTables(database);
 
       if (body.activeStatus) {
-        await database.execute(sql`
+        await database.run(sql`
           UPDATE pet_insurance
-          SET active_status = false,
+          SET active_status = 0,
               updated_at = CURRENT_TIMESTAMP
           WHERE clinic_id = ${clinicId}
             AND pet_id = ${body.petId}
         `);
       }
 
-      const result = await database.execute(sql`
+      // Phase B: raw INSERT must supply the id (no gen_random_uuid()),
+      // attachments as a JSON string, money in INTEGER cents, percents in
+      // hundredths, booleans as 1/0 (better-sqlite3 cannot bind booleans).
+      const rows = (await database.all(sql`
         INSERT INTO pet_insurance (
-          clinic_id, pet_id, provider_name, policy_number, coverage_type,
+          id, clinic_id, pet_id, provider_name, policy_number, coverage_type,
           start_date, end_date, claim_contact_email, policy_document_url, attachments,
           notes, deductible_amount, annual_limit, co_pay_percentage, active_status,
           created_at, updated_at
         ) VALUES (
-          ${clinicId}, ${body.petId}, ${body.providerName}, ${body.policyNumber}, ${toNullable(body.coverageType)},
-          ${toNullable(body.startDate)}, ${toNullable(body.endDate)}, ${toNullable(body.claimContactEmail)}, ${toNullable(body.policyDocumentUrl)}, ${toNullable(body.attachments)},
-          ${toNullable(body.notes)}, ${toNullable(body.deductibleAmount)}, ${toNullable(body.annualLimit)}, ${toNullable(body.coPayPercentage)}, ${body.activeStatus !== false},
+          ${crypto.randomUUID()}, ${clinicId}, ${body.petId}, ${body.providerName}, ${body.policyNumber}, ${toNullable(body.coverageType)},
+          ${toNullable(body.startDate)}, ${toNullable(body.endDate)}, ${toNullable(body.claimContactEmail)}, ${toNullable(body.policyDocumentUrl)}, ${toJson(body.attachments)},
+          ${toNullable(body.notes)}, ${body.deductibleAmount !== undefined ? toCents(body.deductibleAmount, 0) : null}, ${body.annualLimit !== undefined ? toCents(body.annualLimit, 0) : null}, ${body.coPayPercentage !== undefined ? toPctHundredths(body.coPayPercentage, 0) : null}, ${body.activeStatus !== false ? 1 : 0},
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
         )
         RETURNING *
-      `);
+      `)) as any[];
 
-      res.json((result.rows || [])[0] || null);
+      res.json(rows[0] || null);
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3654,9 +3595,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await ensureInsuranceTables(database);
 
       if (body.activeStatus) {
-        await database.execute(sql`
+        await database.run(sql`
           UPDATE pet_insurance
-          SET active_status = false,
+          SET active_status = 0,
               updated_at = CURRENT_TIMESTAMP
           WHERE clinic_id = ${clinicId}
             AND pet_id = ${body.petId}
@@ -3664,7 +3605,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         `);
       }
 
-      const result = await database.execute(sql`
+      const rows = (await database.all(sql`
         UPDATE pet_insurance
         SET provider_name = ${body.providerName},
             policy_number = ${body.policyNumber},
@@ -3673,19 +3614,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
             end_date = ${toNullable(body.endDate)},
             claim_contact_email = ${toNullable(body.claimContactEmail)},
             policy_document_url = ${toNullable(body.policyDocumentUrl)},
-          attachments = ${toNullable(body.attachments)},
+          attachments = ${toJson(body.attachments)},
             notes = ${toNullable(body.notes)},
-            deductible_amount = ${toNullable(body.deductibleAmount)},
-            annual_limit = ${toNullable(body.annualLimit)},
-            co_pay_percentage = ${toNullable(body.coPayPercentage)},
-            active_status = ${body.activeStatus !== false},
+            deductible_amount = ${body.deductibleAmount !== undefined ? toCents(body.deductibleAmount, 0) : null},
+            annual_limit = ${body.annualLimit !== undefined ? toCents(body.annualLimit, 0) : null},
+            co_pay_percentage = ${body.coPayPercentage !== undefined ? toPctHundredths(body.coPayPercentage, 0) : null},
+            active_status = ${body.activeStatus !== false ? 1 : 0},
             updated_at = CURRENT_TIMESTAMP
         WHERE id = ${id}
           AND clinic_id = ${clinicId}
         RETURNING *
-      `);
+      `)) as any[];
 
-      res.json((result.rows || [])[0] || null);
+      res.json(rows[0] || null);
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3731,8 +3672,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const documentUrl = `/uploads/insurance/${serverFileName}`;
 
-      const insertedDocument = await database.execute(sql`
+      const insertedRows = (await database.all(sql`
         INSERT INTO insurance_documents (
+          id,
           clinic_id,
           insurance_id,
           file_name,
@@ -3740,6 +3682,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           document_url,
           created_at
         ) VALUES (
+          ${crypto.randomUUID()},
           ${clinicId},
           ${insuranceId},
           ${fileName},
@@ -3748,9 +3691,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           CURRENT_TIMESTAMP
         )
         RETURNING *
-      `);
+      `)) as any[];
 
-      await database.execute(sql`
+      await database.run(sql`
         UPDATE pet_insurance
         SET policy_document_url = ${documentUrl},
             updated_at = CURRENT_TIMESTAMP
@@ -3759,11 +3702,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       `);
 
       res.json({
-        id: (insertedDocument.rows || [])[0]?.id,
+        id: insertedRows[0]?.id,
         documentUrl,
         mimeType,
         fileName,
-        createdAt: (insertedDocument.rows || [])[0]?.created_at || new Date().toISOString(),
+        createdAt: insertedRows[0]?.created_at || new Date().toISOString(),
       });
     } catch (error) {
       console.error(error);
@@ -3790,15 +3733,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       await ensureInsuranceTables(database);
 
-      const result = await database.execute(sql`
+      const rows = (await database.all(sql`
         SELECT *
         FROM insurance_documents
         WHERE clinic_id = ${String(clinicId)}
           AND insurance_id = ${insuranceId}
         ORDER BY created_at DESC
-      `);
+      `)) as any[];
 
-      res.json(result.rows || []);
+      res.json(rows);
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3825,38 +3768,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       await ensureInsuranceTables(database);
 
-      const existing = await database.execute(sql`
+      const existingRows = (await database.all(sql`
         SELECT *
         FROM insurance_documents
         WHERE id = ${documentId}
           AND insurance_id = ${insuranceId}
           AND clinic_id = ${String(clinicId)}
         LIMIT 1
-      `);
+      `)) as any[];
 
-      const row = (existing.rows || [])[0] as any;
+      const row = existingRows[0] as any;
       if (!row) {
         return res.status(404).json({ error: "Document not found" });
       }
 
-      await database.execute(sql`
+      await database.run(sql`
         DELETE FROM insurance_documents
         WHERE id = ${documentId}
           AND insurance_id = ${insuranceId}
           AND clinic_id = ${String(clinicId)}
       `);
 
-      const nextLatest = await database.execute(sql`
+      const nextLatestRows = (await database.all(sql`
         SELECT document_url
         FROM insurance_documents
         WHERE insurance_id = ${insuranceId}
           AND clinic_id = ${String(clinicId)}
         ORDER BY created_at DESC
         LIMIT 1
-      `);
+      `)) as any[];
 
-      const latestUrl = (nextLatest.rows || [])[0]?.document_url || null;
-      await database.execute(sql`
+      const latestUrl = nextLatestRows[0]?.document_url || null;
+      await database.run(sql`
         UPDATE pet_insurance
         SET policy_document_url = ${toNullable(latestUrl)},
             updated_at = CURRENT_TIMESTAMP
@@ -3896,14 +3839,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const result = await database.execute(sql`
+      const rows = (await database.all(sql`
         SELECT *
         FROM insurance_claims
         WHERE clinic_id = ${clinicId}
           AND pet_id = ${petId}
         ORDER BY created_at DESC
-      `);
-      res.json(result.rows || []);
+      `)) as any[];
+      res.json(rows);
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3931,103 +3874,101 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       await ensureInsuranceTables(database);
 
-      const insuranceResult = await database.execute(sql`
+      const insuranceRows = (await database.all(sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
           AND pet_id = ${petId}
-          AND COALESCE(active_status, false) = true
+          AND COALESCE(active_status, 0) = 1
         ORDER BY updated_at DESC, created_at DESC
         LIMIT 1
-      `);
-      const insurance = (insuranceResult.rows || [])[0] as any;
+      `)) as any[];
+      const insurance = insuranceRows[0] as any;
       if (!insurance) {
         return res.status(400).json({ error: "No active insurance policy for this pet" });
       }
 
-      const petResult = await database.execute(sql`
+      const petRows = (await database.all(sql`
         SELECT *
         FROM patients
         WHERE clinic_id = ${clinicId}
           AND id = ${petId}
         LIMIT 1
-      `);
-      const pet = (petResult.rows || [])[0] as any;
+      `)) as any[];
+      const pet = petRows[0] as any;
       if (!pet) {
         return res.status(404).json({ error: "Pet not found" });
       }
 
-      const clinicResult = await database.execute(sql`
+      const clinicRows = (await database.all(sql`
         SELECT *
         FROM clinics
         WHERE id = ${clinicId}
         LIMIT 1
-      `);
-      const clinic = (clinicResult.rows || [])[0] as any;
+      `)) as any[];
+      const clinic = clinicRows[0] as any;
 
-      const billResult = await database.execute(sql`
+      const billRows = (await database.all(sql`
         SELECT *
         FROM bills
         WHERE clinic_id = ${clinicId}
           AND id = ${billId}
           AND patient_id = ${petId}
         LIMIT 1
-      `);
-      const bill = (billResult.rows || [])[0] as any;
+      `)) as any[];
+      const bill = billRows[0] as any;
       if (!bill) {
         return res.status(404).json({ error: "Bill not found for this pet" });
       }
 
-      const billItemsResult = await database.execute(sql`
+      const items = (await database.all(sql`
         SELECT *
         FROM bill_items
         WHERE bill_id = ${billId}
-      `);
-      const items = (billItemsResult.rows || []) as any[];
+      `)) as any[];
 
-      const diagnosisResult = await database.execute(sql`
+      const diagnosisRows = (await database.all(sql`
         SELECT *
         FROM diagnoses
         WHERE clinic_id = ${clinicId}
           AND patient_id = ${petId}
         ORDER BY diagnosed_at DESC, created_at DESC
         LIMIT 1
-      `);
-      const latestDiagnosis = (diagnosisResult.rows || [])[0] as any;
+      `)) as any[];
+      const latestDiagnosis = diagnosisRows[0] as any;
 
-      const proceduresResult = await database.execute(sql`
+      const latestProcedures = (await database.all(sql`
         SELECT *
         FROM procedures
         WHERE clinic_id = ${clinicId}
           AND patient_id = ${petId}
-          AND (scheduled_at::text LIKE ${`${bill.date || ""}%`} OR status = 'completed')
+          AND (CAST(scheduled_at AS TEXT) LIKE ${`${bill.date || ""}%`} OR status = 'completed')
         ORDER BY created_at DESC
         LIMIT 5
-      `);
-      const latestProcedures = (proceduresResult.rows || []) as any[];
+      `)) as any[];
 
-      const prescriptionsResult = await database.execute(sql`
+      const latestPrescriptions = (await database.all(sql`
         SELECT *
         FROM prescriptions
         WHERE clinic_id = ${clinicId}
           AND patient_id = ${petId}
         ORDER BY created_at DESC
         LIMIT 5
-      `);
-      const latestPrescriptions = (prescriptionsResult.rows || []) as any[];
+      `)) as any[];
 
+      // bill.total is INTEGER cents in the DB — the claim amount is cents too.
       const amount = Number(bill.total || 0);
-      const claimInsert = await database.execute(sql`
+      const claimRows = (await database.all(sql`
         INSERT INTO insurance_claims (
-          clinic_id, pet_id, visit_id, insurance_id, bill_id,
+          id, clinic_id, pet_id, visit_id, insurance_id, bill_id,
           claim_date, claim_amount, claim_status, claim_document_url, created_at
         ) VALUES (
-          ${clinicId}, ${petId}, ${toNullable(latestDiagnosis?.id || null)}, ${insurance.id}, ${billId},
+          ${crypto.randomUUID()}, ${clinicId}, ${petId}, ${toNullable(latestDiagnosis?.id || null)}, ${insurance.id}, ${billId},
           CURRENT_TIMESTAMP, ${amount}, 'Draft', NULL, CURRENT_TIMESTAMP
         )
         RETURNING *
-      `);
-      const claim = (claimInsert.rows || [])[0] || null;
+      `)) as any[];
+      const claim = claimRows[0] || null;
 
       const payload = {
         clinic: {
@@ -4132,8 +4073,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const normalized = {
         ...body,
         clinicId,
-        startDate: body.startDate ? new Date(body.startDate) : new Date(),
-        endDate: body.endDate ? new Date(body.endDate) : null,
+        startDate: body.startDate ? new Date(body.startDate).toISOString() : new Date().toISOString(),
+        endDate: body.endDate ? new Date(body.endDate).toISOString() : null,
         active: body.active !== false,
       };
 
@@ -4194,7 +4135,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const body = req.body || {};
       const normalized = {
         ...body,
-        reminderDate: body.reminderDate ? new Date(body.reminderDate) : body.reminderDate,
+        reminderDate: body.reminderDate ? new Date(body.reminderDate).toISOString() : body.reminderDate,
       };
       const inserted = await database
         .insert(reminders)
@@ -4232,7 +4173,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const body = req.body || {};
       const normalized = {
         ...body,
-        reminderDate: body.reminderDate ? new Date(body.reminderDate) : body.reminderDate,
+        reminderDate: body.reminderDate ? new Date(body.reminderDate).toISOString() : body.reminderDate,
       };
       const updated = await database
         .update(reminders)
@@ -4273,7 +4214,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [reminder] = await database.select().from(reminders).where(eq(reminders.id, id));
       if (!reminder) return res.status(404).json({ error: "Reminder not found" });
 
-      await database.insert(archivedReminders).values({ ...reminder, archivedAt: new Date() });
+      await database.insert(archivedReminders).values({ ...reminder, archivedAt: new Date().toISOString() });
       await database.delete(reminders).where(eq(reminders.id, id));
 
       if (clinicId) {
@@ -4330,7 +4271,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [archived] = await database.select().from(archivedReminders).where(eq(archivedReminders.id, id));
       if (!archived) return res.status(404).json({ error: "Archived reminder not found" });
 
-      await database.insert(reminders).values({ ...archived });
+      const { archivedAt: _archivedAt, ...liveReminder } = archived as any;
+      await database.insert(reminders).values(liveReminder);
       await database.delete(archivedReminders).where(eq(archivedReminders.id, id));
 
       res.json({ success: true });
@@ -4355,38 +4297,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         database = await getTenantDb(clinicId);
       }
 
-      if (clinicId === CLINIC_001) {
-        const result = await database.execute(sql`
-          select
-            id,
-            clinic_id as "clinicId",
-            patient_id as "patientId",
-            total,
-            status,
-            ref,
-            date,
-            responsible,
-            notes,
-            items,
-            subtotal,
-            discount_amount as "discountAmount",
-            discount_percent as "discountPercent",
-            tax_percent as "taxPercent",
-            tax,
-            created_at as "createdAt"
-          from estimates
-          where clinic_id = ${clinicId}
-        `);
-        const rows = (result as any).rows ?? result;
-        const list = Array.isArray(rows)
-          ? rows.map((row: any) => ({
-              ...row,
-              items: normalizeItems(row.items),
-            }))
-          : [];
-        res.json(list);
-        return;
-      }
 
       const list = await database
         .select()
@@ -4417,106 +4327,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         body.pet_id ||
         "unknown";
 
-      if (resolvedClinicId === CLINIC_001) {
-        const toNumber = (value: any, fallback = 0) => {
-          const num = Number(value);
-          return Number.isFinite(num) ? num : fallback;
-        };
-        const total = toNumber(body.total, 0);
-        const subtotal = toNullable(body.subtotal);
-        const discountAmount = toNullable(body.discountAmount);
-        const discountPercent = toNullable(body.discountPercent);
-        const taxPercent = toNullable(body.taxPercent);
-        const tax = toNullable(body.tax);
-        const items = Array.isArray(body.items) ? body.items : [];
-        const itemsSql = toJsonbSql(items);
-        const responsible = toNullable(body.responsible || body.staff || body.staffId || body.responsibleStaffId);
-        const ref = toNullable(body.ref);
-        const date = toNullable(body.date);
-        const notes = toNullable(body.notes);
-        const status = toNullable(body.status || "draft");
-        const providedId = body.id ? String(body.id) : null;
-        const result = providedId
-          ? await database.execute(sql`
-              insert into estimates (
-                id,
-                clinic_id,
-                patient_id,
-                total,
-                status,
-                ref,
-                date,
-                responsible,
-                notes,
-                items,
-                subtotal,
-                discount_amount,
-                discount_percent,
-                tax_percent,
-                tax
-              ) values (
-                ${providedId},
-                ${resolvedClinicId},
-                ${resolvedPatientId},
-                ${total},
-                ${status},
-                ${ref},
-                ${date},
-                ${responsible},
-                ${notes},
-                ${itemsSql},
-                ${subtotal},
-                ${discountAmount},
-                ${discountPercent},
-                ${taxPercent},
-                ${tax}
-              ) returning *
-            `)
-          : await database.execute(sql`
-              insert into estimates (
-                clinic_id,
-                patient_id,
-                total,
-                status,
-                ref,
-                date,
-                responsible,
-                notes,
-                items,
-                subtotal,
-                discount_amount,
-                discount_percent,
-                tax_percent,
-                tax
-              ) values (
-                ${resolvedClinicId},
-                ${resolvedPatientId},
-                ${total},
-                ${status},
-                ${ref},
-                ${date},
-                ${responsible},
-                ${notes},
-                ${itemsSql},
-                ${subtotal},
-                ${discountAmount},
-                ${discountPercent},
-                ${taxPercent},
-                ${tax}
-              ) returning *
-            `);
-        const rows = (result as any).rows ?? result;
-        const estimate = Array.isArray(rows) ? rows[0] : rows;
-        if (estimate) {
-          estimate.items = normalizeItems(estimate.items);
-        }
-        res.json(estimate);
-        return;
-      }
 
       const inserted = await database
         .insert(estimates)
-        .values(req.body)
+        .values({ ...req.body, total: toCents(req.body.total, 0) })
         .returning();
 
       const estimate = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
@@ -4534,40 +4348,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const body = req.body || {};
       const resolvedClinicId = body.clinicId || (req as any).clinicId;
 
-      if (resolvedClinicId === CLINIC_001) {
-        const items = body.items === undefined ? null : (Array.isArray(body.items) ? body.items : []);
-        const itemsSql = toJsonbSql(items);
-        const result = await database.execute(sql`
-          update estimates set
-            clinic_id = coalesce(${toNullable(body.clinicId)}, clinic_id),
-            patient_id = coalesce(${toNullable(body.patientId || body.petId || body.patient?.id || body.pet?.id)}, patient_id),
-            total = coalesce(${toNullable(body.total)}, total),
-            status = coalesce(${toNullable(body.status)}, status),
-            ref = coalesce(${toNullable(body.ref)}, ref),
-            date = coalesce(${toNullable(body.date)}, date),
-            responsible = coalesce(${toNullable(body.responsible || body.staff || body.staffId || body.responsibleStaffId)}, responsible),
-            notes = coalesce(${toNullable(body.notes)}, notes),
-            items = coalesce(${itemsSql}, items),
-            subtotal = coalesce(${toNullable(body.subtotal)}, subtotal),
-            discount_amount = coalesce(${toNullable(body.discountAmount)}, discount_amount),
-            discount_percent = coalesce(${toNullable(body.discountPercent)}, discount_percent),
-            tax_percent = coalesce(${toNullable(body.taxPercent)}, tax_percent),
-            tax = coalesce(${toNullable(body.tax)}, tax)
-          where id = ${id}
-          returning *
-        `);
-        const rows = (result as any).rows ?? result;
-        const estimate = Array.isArray(rows) ? rows[0] : rows;
-        if (estimate) {
-          estimate.items = normalizeItems(estimate.items);
-        }
-        res.json(estimate);
-        return;
-      }
 
       const updated = await database
         .update(estimates)
-        .set(req.body)
+        .set({ ...req.body, ...(req.body.total !== undefined ? { total: toCents(req.body.total, 0) } : {}) })
         .where(eq(estimates.id, id))
         .returning();
 
@@ -4677,18 +4461,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const database = (req as any).tenantDb ? (req as any).tenantDb : db;
       const body = req.body || {};
 
-      const subtotal = toFiniteNumber(body.subtotal, 0);
-      const discountAmount = toFiniteNumber(body.discountAmount ?? body.discount, 0);
-      const discountPercent = toFiniteNumber(body.discountPercent, 0);
-      const taxPercent = toFiniteNumber(body.taxPercent, 0);
+      const subtotal = toCents(body.subtotal, 0);
+      const discountAmount = toCents(body.discountAmount ?? body.discount, 0);
+      const discountPercent = toPctHundredths(body.discountPercent, 0);
+      const taxPercent = toPctHundredths(body.taxPercent, 0);
       const preTax = Math.max(0, subtotal - discountAmount);
-      const computedTax = Math.max(0, preTax * (taxPercent / 100));
-      const taxAmount = toFiniteNumber(body.tax ?? body.taxAmount, computedTax);
-      const totalAmount = toFiniteNumber(body.total, Math.max(0, preTax + taxAmount));
+      const computedTax = Math.max(0, Math.round((preTax * taxPercent) / 10000));
+      const taxAmount = toCents(body.tax ?? body.taxAmount, computedTax);
+      const totalAmount = toCents(body.total, Math.max(0, preTax + taxAmount));
       const paymentStatus = body.paymentStatus || body.status || "issued";
       const paymentMode = body.paymentMode || null;
-      const paidAmount = toFiniteNumber(body.paidAmount, 0);
-      const balanceAmount = toFiniteNumber(body.balanceAmount, Math.max(0, totalAmount - paidAmount));
+      const paidAmount = toCents(body.paidAmount, 0);
+      const balanceAmount = toCents(body.balanceAmount, Math.max(0, totalAmount - paidAmount));
 
       console.log('[WALKIN-INVOICE] 💰 PAYMENT FIELDS RECEIVED:', {
         'body.paymentStatus': body.paymentStatus,
@@ -4739,8 +4523,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           isInsuranceClaim: Boolean(body.isInsuranceClaim),
           insurancePolicyId: body.insurancePolicyId || null,
           insuranceProviderName: body.insuranceProviderName || null,
-          insuranceCoveragePercent: body.insuranceCoveragePercent ?? null,
-          insuranceClaimAmount: body.insuranceClaimAmount ?? null,
+          insuranceCoveragePercent: body.insuranceCoveragePercent !== undefined && body.insuranceCoveragePercent !== null ? toPctHundredths(body.insuranceCoveragePercent, 0) : null,
+          insuranceClaimAmount: body.insuranceClaimAmount !== undefined && body.insuranceClaimAmount !== null ? toCents(body.insuranceClaimAmount, 0) : null,
           paidAmount,
           balanceAmount,
           registeredPatientId: body.registeredPatientId || null,
@@ -4763,16 +4547,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Add items if provided
       if (Array.isArray(body.items) && body.items.length > 0) {
-        await database.insert(walkinInvoiceItems).values(
-          body.items.map((item: any, index: number) => {
+        const itemRows = body.items.map((item: any, index: number) => {
             const quantity = getInventoryQty(item) || 1;
-            const unitPrice = toFiniteNumber(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
+            const unitPrice = toCents(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
             const baseTotal = quantity * unitPrice;
-            const itemDiscountPercent = toFiniteNumber(item?.discountPercent, 0);
-            const itemDiscountAmount = toFiniteNumber(item?.discountAmount, 0);
-            const percentDiscount = itemDiscountPercent > 0 ? baseTotal * (itemDiscountPercent / 100) : 0;
+            const itemDiscountPercent = toPctHundredths(item?.discountPercent, 0);
+            const itemDiscountAmount = toCents(item?.discountAmount, 0);
+            const percentDiscount = itemDiscountPercent > 0 ? Math.round((baseTotal * itemDiscountPercent) / 10000) : 0;
             const appliedDiscount = itemDiscountAmount > 0 ? itemDiscountAmount : percentDiscount;
-            const lineTotal = toFiniteNumber(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
+            const lineTotal = toCents(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
             const inventoryItemId =
               getInventoryItemId(item) || item?.id || `misc-${invoice.id}-${index}`;
 
@@ -4787,8 +4570,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
               discountAmount: itemDiscountAmount,
               lineTotal,
             };
-          })
-        );
+          });
+        const resolvedItemRows = await resolveInventoryItemIds(database, body.clinicId || (req as any).clinicId, itemRows);
+        await database.insert(walkinInvoiceItems).values(resolvedItemRows);
       }
 
       res.json(invoice);
@@ -4806,19 +4590,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const body = req.body || {};
       await ensureBillingInsuranceColumns(database);
 
-      const subtotal = toFiniteNumber(body.subtotal, undefined as any);
-      const discountAmount = toFiniteNumber(body.discountAmount ?? body.discount, undefined as any);
-      const taxPercent = toFiniteNumber(body.taxPercent, undefined as any);
+      const subtotal = toCents(body.subtotal, undefined as any);
+      const discountAmount = toCents(body.discountAmount ?? body.discount, undefined as any);
+      const taxPercent = toPctHundredths(body.taxPercent, undefined as any);
       const preTax =
         typeof subtotal === "number" && typeof discountAmount === "number"
           ? Math.max(0, subtotal - discountAmount)
           : undefined;
       const computedTax =
         typeof preTax === "number" && typeof taxPercent === "number"
-          ? Math.max(0, preTax * (taxPercent / 100))
+          ? Math.max(0, Math.round((preTax * taxPercent) / 10000))
           : undefined;
-      const taxAmount = toFiniteNumber(body.tax ?? body.taxAmount, computedTax as any);
-      const totalAmount = toFiniteNumber(body.total, undefined as any);
+      const taxAmount = toCents(body.tax ?? body.taxAmount, computedTax as any);
+      const totalAmount = toCents(body.total, undefined as any);
       const paymentStatus = body.paymentStatus || body.status;
 
       const updates: any = {};
@@ -4827,9 +4611,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if ("clinicId" in body) updates.clinicId = body.clinicId;
       if ("subtotal" in body) updates.subtotal = subtotal;
       if ("discount" in body || "discountAmount" in body) updates.discount = discountAmount;
-      if ("discountPercent" in body) updates.discountPercent = toFiniteNumber(body.discountPercent, undefined as any);
+      if ("discountPercent" in body) updates.discountPercent = toPctHundredths(body.discountPercent, undefined as any);
       if ("tax" in body || "taxAmount" in body || "taxPercent" in body) updates.tax = taxAmount;
-      if ("taxPercent" in body) updates.taxPercent = toFiniteNumber(body.taxPercent, undefined as any);
+      if ("taxPercent" in body) updates.taxPercent = toPctHundredths(body.taxPercent, undefined as any);
       if ("total" in body) updates.total = totalAmount;
       if ("ref" in body) updates.ref = body.ref;
       if ("date" in body) updates.date = body.date;
@@ -4839,11 +4623,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if ("isInsuranceClaim" in body) updates.isInsuranceClaim = body.isInsuranceClaim;
       if ("insurancePolicyId" in body) updates.insurancePolicyId = body.insurancePolicyId;
       if ("insuranceProviderName" in body) updates.insuranceProviderName = body.insuranceProviderName;
-      if ("insuranceCoveragePercent" in body) updates.insuranceCoveragePercent = toFiniteNumber(body.insuranceCoveragePercent, undefined as any);
-      if ("insuranceClaimAmount" in body) updates.insuranceClaimAmount = toFiniteNumber(body.insuranceClaimAmount, undefined as any);
+      if ("insuranceCoveragePercent" in body) updates.insuranceCoveragePercent = toPctHundredths(body.insuranceCoveragePercent, undefined as any);
+      if ("insuranceClaimAmount" in body) updates.insuranceClaimAmount = toCents(body.insuranceClaimAmount, undefined as any);
       if ("registeredPatientId" in body) updates.registeredPatientId = body.registeredPatientId;
-      if ("paidAmount" in body) updates.paidAmount = body.paidAmount;
-      if ("balanceAmount" in body) updates.balanceAmount = body.balanceAmount;
+      if ("paidAmount" in body) updates.paidAmount = toCents(body.paidAmount, 0);
+      if ("balanceAmount" in body) updates.balanceAmount = toCents(body.balanceAmount, 0);
       if ("paymentStatus" in body || "status" in body) updates.status = paymentStatus;
 
       const updated = await database
@@ -4863,13 +4647,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (body.items.length > 0) {
           const itemRows = body.items.map((item: any, index: number) => {
             const quantity = getInventoryQty(item) || 1;
-            const unitPrice = toFiniteNumber(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
+            const unitPrice = toCents(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
             const baseTotal = quantity * unitPrice;
-            const itemDiscountPercent = toFiniteNumber(item?.discountPercent, 0);
-            const itemDiscountAmount = toFiniteNumber(item?.discountAmount, 0);
-            const percentDiscount = itemDiscountPercent > 0 ? baseTotal * (itemDiscountPercent / 100) : 0;
+            const itemDiscountPercent = toPctHundredths(item?.discountPercent, 0);
+            const itemDiscountAmount = toCents(item?.discountAmount, 0);
+            const percentDiscount = itemDiscountPercent > 0 ? Math.round((baseTotal * itemDiscountPercent) / 10000) : 0;
             const appliedDiscount = itemDiscountAmount > 0 ? itemDiscountAmount : percentDiscount;
-            const lineTotal = toFiniteNumber(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
+            const lineTotal = toCents(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
             const inventoryItemId =
               getInventoryItemId(item) || item?.id || `misc-${invoice.id}-${index}`;
 
@@ -4885,7 +4669,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
               lineTotal,
             };
           });
-          await database.insert(walkinInvoiceItems).values(itemRows);
+          const resolvedItemRows = await resolveInventoryItemIds(database, body.clinicId || (req as any).clinicId, itemRows);
+          await database.insert(walkinInvoiceItems).values(resolvedItemRows);
           itemsForResponse = itemRows;
         } else {
           itemsForResponse = [];
@@ -5007,14 +4792,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await ensureWalkinEstimateColumns(database);
       const body = req.body || {};
 
-      const subtotal = toFiniteNumber(body.subtotal, 0);
-      const discountAmount = toFiniteNumber(body.discountAmount ?? body.discount, 0);
-      const discountPercent = toFiniteNumber(body.discountPercent, 0);
-      const taxPercent = toFiniteNumber(body.taxPercent, 0);
+      const subtotal = toCents(body.subtotal, 0);
+      const discountAmount = toCents(body.discountAmount ?? body.discount, 0);
+      const discountPercent = toPctHundredths(body.discountPercent, 0);
+      const taxPercent = toPctHundredths(body.taxPercent, 0);
       const preTax = Math.max(0, subtotal - discountAmount);
-      const computedTax = Math.max(0, preTax * (taxPercent / 100));
-      const taxAmount = toFiniteNumber(body.tax ?? body.taxAmount, computedTax);
-      const totalAmount = toFiniteNumber(body.total, Math.max(0, preTax + taxAmount));
+      const computedTax = Math.max(0, Math.round((preTax * taxPercent) / 10000));
+      const taxAmount = toCents(body.tax ?? body.taxAmount, computedTax);
+      const totalAmount = toCents(body.total, Math.max(0, preTax + taxAmount));
 
       const inserted = await database
         .insert(walkinEstimates)
@@ -5041,16 +4826,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Add items if provided
       if (Array.isArray(body.items) && body.items.length > 0) {
-        await database.insert(walkinEstimateItems).values(
-          body.items.map((item: any, index: number) => {
+        const itemRows = body.items.map((item: any, index: number) => {
             const quantity = getInventoryQty(item) || 1;
-            const unitPrice = toFiniteNumber(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
+            const unitPrice = toCents(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
             const baseTotal = quantity * unitPrice;
-            const itemDiscountPercent = toFiniteNumber(item?.discountPercent, 0);
-            const itemDiscountAmount = toFiniteNumber(item?.discountAmount, 0);
-            const percentDiscount = itemDiscountPercent > 0 ? baseTotal * (itemDiscountPercent / 100) : 0;
+            const itemDiscountPercent = toPctHundredths(item?.discountPercent, 0);
+            const itemDiscountAmount = toCents(item?.discountAmount, 0);
+            const percentDiscount = itemDiscountPercent > 0 ? Math.round((baseTotal * itemDiscountPercent) / 10000) : 0;
             const appliedDiscount = itemDiscountAmount > 0 ? itemDiscountAmount : percentDiscount;
-            const lineTotal = toFiniteNumber(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
+            const lineTotal = toCents(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
             const inventoryItemId =
               getInventoryItemId(item) || item?.id || `misc-${estimate.id}-${index}`;
 
@@ -5065,8 +4849,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
               discountAmount: itemDiscountAmount,
               lineTotal,
             };
-          })
-        );
+          });
+        const resolvedItemRows = await resolveInventoryItemIds(database, body.clinicId || (req as any).clinicId, itemRows);
+        await database.insert(walkinEstimateItems).values(resolvedItemRows);
       }
 
       res.json(estimate);
@@ -5084,19 +4869,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await ensureWalkinEstimateColumns(database);
       const body = req.body || {};
 
-      const subtotal = toFiniteNumber(body.subtotal, undefined as any);
-      const discountAmount = toFiniteNumber(body.discountAmount ?? body.discount, undefined as any);
-      const taxPercent = toFiniteNumber(body.taxPercent, undefined as any);
+      const subtotal = toCents(body.subtotal, undefined as any);
+      const discountAmount = toCents(body.discountAmount ?? body.discount, undefined as any);
+      const taxPercent = toPctHundredths(body.taxPercent, undefined as any);
       const preTax =
         typeof subtotal === "number" && typeof discountAmount === "number"
           ? Math.max(0, subtotal - discountAmount)
           : undefined;
       const computedTax =
         typeof preTax === "number" && typeof taxPercent === "number"
-          ? Math.max(0, preTax * (taxPercent / 100))
+          ? Math.max(0, Math.round((preTax * taxPercent) / 10000))
           : undefined;
-      const taxAmount = toFiniteNumber(body.tax ?? body.taxAmount, computedTax as any);
-      const totalAmount = toFiniteNumber(body.total, undefined as any);
+      const taxAmount = toCents(body.tax ?? body.taxAmount, computedTax as any);
+      const totalAmount = toCents(body.total, undefined as any);
 
       const updates: any = {};
       if ("clientName" in body) updates.clientName = body.clientName;
@@ -5104,9 +4889,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if ("clinicId" in body) updates.clinicId = body.clinicId;
       if ("subtotal" in body) updates.subtotal = subtotal;
       if ("discount" in body || "discountAmount" in body) updates.discount = discountAmount;
-      if ("discountPercent" in body) updates.discountPercent = toFiniteNumber(body.discountPercent, undefined as any);
+      if ("discountPercent" in body) updates.discountPercent = toPctHundredths(body.discountPercent, undefined as any);
       if ("tax" in body || "taxAmount" in body || "taxPercent" in body) updates.tax = taxAmount;
-      if ("taxPercent" in body) updates.taxPercent = toFiniteNumber(body.taxPercent, undefined as any);
+      if ("taxPercent" in body) updates.taxPercent = toPctHundredths(body.taxPercent, undefined as any);
       if ("total" in body) updates.total = totalAmount;
       if ("ref" in body) updates.ref = body.ref;
       if ("date" in body) updates.date = body.date;
@@ -5132,13 +4917,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (body.items.length > 0) {
           const itemRows = body.items.map((item: any, index: number) => {
             const quantity = getInventoryQty(item) || 1;
-            const unitPrice = toFiniteNumber(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
+            const unitPrice = toCents(item?.unitPrice ?? item?.unit_price ?? item?.price ?? item?.rate, 0);
             const baseTotal = quantity * unitPrice;
-            const itemDiscountPercent = toFiniteNumber(item?.discountPercent, 0);
-            const itemDiscountAmount = toFiniteNumber(item?.discountAmount, 0);
-            const percentDiscount = itemDiscountPercent > 0 ? baseTotal * (itemDiscountPercent / 100) : 0;
+            const itemDiscountPercent = toPctHundredths(item?.discountPercent, 0);
+            const itemDiscountAmount = toCents(item?.discountAmount, 0);
+            const percentDiscount = itemDiscountPercent > 0 ? Math.round((baseTotal * itemDiscountPercent) / 10000) : 0;
             const appliedDiscount = itemDiscountAmount > 0 ? itemDiscountAmount : percentDiscount;
-            const lineTotal = toFiniteNumber(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
+            const lineTotal = toCents(item?.lineTotal ?? item?.line_total, Math.max(0, baseTotal - appliedDiscount));
             const inventoryItemId =
               getInventoryItemId(item) || item?.id || `misc-${estimate.id}-${index}`;
 
@@ -5154,7 +4939,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
               lineTotal,
             };
           });
-          await database.insert(walkinEstimateItems).values(itemRows);
+          const resolvedItemRows = await resolveInventoryItemIds(database, body.clinicId || (req as any).clinicId, itemRows);
+          await database.insert(walkinEstimateItems).values(resolvedItemRows);
           itemsForResponse = itemRows;
         } else {
           itemsForResponse = [];

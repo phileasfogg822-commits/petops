@@ -19,7 +19,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import express from "express";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
-import { eq, and, gt, sql } from "drizzle-orm";
+import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { db } from "../db";
 import { clinics, localSessions, appConfig } from "../../shared/schema";
 
@@ -28,7 +28,15 @@ router.use(express.json());
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
+// Phase B (Phase A gap): expired sessions were never pruned. Prune on
+// every new session plus an hourly sweep (below) so the table cannot
+// grow unboundedly and stale rows are never mistaken for live ones.
+async function pruneExpiredSessions(): Promise<void> {
+  await db.delete(localSessions).where(lt(localSessions.expiresAt, new Date().toISOString()));
+}
+
 async function createSession(clinicId: string, isDemo: boolean) {
+  await pruneExpiredSessions().catch((error) => console.error("Session prune error:", error));
   const token = crypto.randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   // Phase B: timestamps are TEXT ISO strings in SQLite (shared/schema.ts).
@@ -48,8 +56,25 @@ export async function validateLocalSession(token: string): Promise<LocalSession 
     .where(and(eq(localSessions.token, token), gt(localSessions.expiresAt, new Date().toISOString())))
     .limit(1);
   if (!row) return null;
+  // Phase B (Phase A gap): a deactivated clinic's sessions stayed valid
+  // until expiry. Re-check isActive on every validation, so deactivation
+  // (and demo removal) revokes immediately. (Per-user is_active checks
+  // come with the roles step — sessions here are still clinic-level.)
+  const [clinic] = await db
+    .select({ isActive: clinics.isActive })
+    .from(clinics)
+    .where(eq(clinics.id, row.clinicId))
+    .limit(1);
+  if (!clinic || clinic.isActive === false) return null;
   return { clinicId: row.clinicId, isDemo: row.isDemo };
 }
+
+// Hourly sweep for sessions that expired without a login in between.
+// unref() so the timer never keeps the server process alive on its own.
+const sessionPruneTimer = setInterval(() => {
+  pruneExpiredSessions().catch((error) => console.error("Session prune error:", error));
+}, 60 * 60 * 1000);
+sessionPruneTimer.unref();
 
 /** Express middleware: require a valid local session; bind the clinic. */
 export async function requireLocalAuth(req: Request, res: Response, next: NextFunction) {

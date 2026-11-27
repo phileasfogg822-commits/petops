@@ -276,34 +276,6 @@ export function closeDb(): void {
   drizzleDb = null;
 }
 
-/**
- * TRANSITIONAL SHIM — DELETE WITH THE ROUTES WORKER'S REWRITE.
- * Phase A exported the pg Pool as `pool`; routes.ts:413/:440 (demo
- * reset/remove) still import it. There is no pool in the SQLite world —
- * one synchronous better-sqlite3 connection. This object exists only so
- * `npx tsc --noEmit` and `npm run server:build` succeed until routes.ts
- * is rewritten; connect() always rejects, because those two endpoints
- * must be rewritten on better-sqlite3 transactions + server/demoSeed.ts,
- * not transliterated (plan §1.2). The client type mirrors what the two
- * endpoints call (query/release) so they keep typechecking until then.
- */
-export interface DeadPoolClient {
-  query(_sql: string, _params?: unknown[]): Promise<{ rows: unknown[] }>;
-  release(): void;
-}
-export const pool = {
-  connect(): Promise<DeadPoolClient> {
-    return Promise.reject(
-      new Error(
-        "pool.connect() is gone with Postgres — demo reset/remove must be rewritten on SQLite (see server/db.ts)",
-      ),
-    );
-  },
-  end(): Promise<void> {
-    return Promise.resolve();
-  },
-};
-
 /** The `db` handle every server module already imports. A Proxy — not a
  *  captured instance — so a restore that closes + reopens the file does
  *  not strand importers on a closed handle: every property access resolves

@@ -258,6 +258,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
     console.log("🔴 Logout initiated");
     stopHealthCheckInterval();
     stopClinicIdRetry();
+    // Phase B: revoke the session server-side (POST /api/auth/logout) so
+    // the token stops working — previously logout only cleared local
+    // state and the server session stayed valid until expiry. Local
+    // state is cleared even if the backend is unreachable.
+    if (token) {
+      try {
+        await api.logout(token);
+      } catch (error) {
+        console.warn("⚠️ Server logout failed; clearing local session anyway:", error);
+      }
+    }
     await clearAuthState();
   };
 
