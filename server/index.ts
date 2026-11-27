@@ -324,9 +324,17 @@ function setupErrorHandler(app: express.Application) {
     console.log("[STARTUP] walkin-invoices route registered:", !!walkinRoute, walkinRoute);
 
     const port = parseInt(process.env.PORT || "5000", 10);
+    // Windows: bind 127.0.0.1, NOT "localhost". Node resolves "localhost"
+    // to ::1 first on Windows, so the server would listen on IPv6 only —
+    // while everything that talks to it uses IPv4 127.0.0.1 (the Electron
+    // shell polls http://127.0.0.1:5002/api/health, the window loads
+    // http://127.0.0.1:5002/, the smoke test polls the same). That
+    // mismatch made CI run 5 fail: the server was up, but the health
+    // poll got ECONNREFUSED for the full 90s. 127.0.0.1 is loopback-only
+    // like "localhost", so it still triggers no firewall prompt.
     const listenOptions: any = {
       port,
-      host: process.platform === "win32" ? "localhost" : "0.0.0.0",
+      host: process.platform === "win32" ? "127.0.0.1" : "0.0.0.0",
     };
     
     // Only use reusePort on non-Windows systems

@@ -5849,7 +5849,7 @@ function setupErrorHandler(app2) {
     const port = parseInt(process.env.PORT || "5000", 10);
     const listenOptions = {
       port,
-      host: process.platform === "win32" ? "localhost" : "0.0.0.0"
+      host: process.platform === "win32" ? "127.0.0.1" : "0.0.0.0"
     };
     if (process.platform !== "win32") {
       listenOptions.reusePort = true;
