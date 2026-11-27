@@ -41,25 +41,41 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'initdb failed' }
 
   Write-Host "pg_ctl start on 127.0.0.1:$pgPort ..."
-  # NOTE: do NOT pipe pg_ctl start to Out-Null (or capture its output
-  # in a pipeline). pg_ctl spawns the postgres daemon, which inherits
-  # the pipe's write handle, so PowerShell waits forever for EOF on a
-  # pipe a never-exiting server holds open — the CI run hung here for
-  # 45+ minutes (run 2). Redirecting to FILES is safe: a file has no
-  # EOF to wait on, so the call returns when pg_ctl itself exits.
-  # (Start-Process -Wait was tried in run 3 and pg_ctl exited 1 in 4s
-  # with no visible reason — the logs below are now printed on failure
-  # instead of being deleted unseen by the finally block.)
+  # NOTE — the pg_ctl pipe trap, third round (runs 2–4):
+  # pg_ctl spawns the postgres daemon, which inherits whatever stdout
+  # handle pg_ctl was given. PowerShell waits for EOF on that handle
+  # before the call returns, and a live server never closes it.
+  # - Run 2: `pg_ctl ... | Out-Null` — hung 45+ min (anonymous pipe).
+  # - Run 3: Start-Process with an ARRAY -ArgumentList — pg_ctl exited
+  #   1 in 4s; the array form re-quotes the `-o "-h ... -p ..."` value
+  #   so pg_ctl no longer sees it as one option string.
+  # - Run 4: `pg_ctl ... > file 2> file` — hung again, because
+  #   PowerShell implements `>` for native commands as a pipeline too.
+  # Working form: Start-Process with a SINGLE STRING -ArgumentList
+  # (passed verbatim to CreateProcess, so the -o quoting survives)
+  # and .NET file redirection (a real file handle, not a pipe — the
+  # daemon inheriting it blocks nothing). WaitForExit is capped at
+  # 120s (pg_ctl -w itself gives up after 60s), and on failure the
+  # logs are printed into the CI log instead of being deleted unseen.
   $pgLogPath = Join-Path $work 'postgres.log'
   $pgCtlLog = Join-Path $work 'pg_ctl.log'
   $pgCtlErr = Join-Path $work 'pg_ctl.err.log'
-  & "$PgBin\pg_ctl.exe" -D $dataDir -l $pgLogPath -o "-h 127.0.0.1 -p $pgPort" -w start > $pgCtlLog 2> $pgCtlErr
-  if ($LASTEXITCODE -ne 0) {
-    Write-Host "pg_ctl start failed (exit $LASTEXITCODE)"
+  $pgCtlArgs = "-D `"$dataDir`" -l `"$pgLogPath`" -o `"-h 127.0.0.1 -p $pgPort`" -w start"
+  Write-Host "pg_ctl args: $pgCtlArgs"
+  $p = Start-Process -FilePath "$PgBin\pg_ctl.exe" -ArgumentList $pgCtlArgs -NoNewWindow -PassThru -RedirectStandardOutput $pgCtlLog -RedirectStandardError $pgCtlErr
+  if (-not $p.WaitForExit(120000)) {
+    try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
     Show-LogFile 'pg_ctl stdout' $pgCtlLog
     Show-LogFile 'pg_ctl stderr' $pgCtlErr
     Show-LogFile 'postgres.log' $pgLogPath
-    throw "pg_ctl start failed (exit $LASTEXITCODE)"
+    throw 'pg_ctl start did not return within 120s'
+  }
+  if ($p.ExitCode -ne 0) {
+    Write-Host "pg_ctl start failed (exit $($p.ExitCode))"
+    Show-LogFile 'pg_ctl stdout' $pgCtlLog
+    Show-LogFile 'pg_ctl stderr' $pgCtlErr
+    Show-LogFile 'postgres.log' $pgLogPath
+    throw "pg_ctl start failed (exit $($p.ExitCode))"
   }
   Write-Host 'pg_ctl start OK'
 
