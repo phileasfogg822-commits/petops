@@ -1,14 +1,45 @@
+/*
+ * PetOps shared schema — SQLite (Phase B).
+ *
+ * Ported from Drizzle pg-core (Phase A). Conventions, plan §1.2:
+ * - Money is INTEGER cents everywhere (was numeric(10,2)); percent columns
+ *   are INTEGER hundredths of a percent (750 = 7.50%). Decimal text only
+ *   at the API/CSV boundary; never mix representations.
+ * - Timestamps are TEXT ISO strings; defaults are CURRENT_TIMESTAMP.
+ * - JSON columns are text({ mode: 'json' }) — stored whole, parsed in JS.
+ * - Booleans are integer({ mode: 'boolean' }) (0/1).
+ * - PKs are text with crypto.randomUUID() via $defaultFn (SQLite has no
+ *   gen_random_uuid()).
+ * - Foreign keys are declared with .references() for every column that
+ *   provably holds a real id (see the transform script header for the
+ *   deliberate omissions: staffId / assignedStaffId / estimates.patientId
+ *   hold free-text names or 'unknown'/'default' sentinels in live code).
+ *   Archived tables carry NO patientId FK: a row archived on its own
+ *   (single bill / single reminder) still points at a LIVE patient, while
+ *   a patient-archive moves everything together — no single target table
+ *   is correct for both flows. Archived child tables (bill_items,
+ *   prescription_items) still reference their archived parents.
+ *   Enforced at runtime with PRAGMA foreign_keys = ON (server/db.ts).
+ * - Indexes on clinic_id / patient_id / bill_id / staff_id (+ parent ids).
+ * - All 41 Phase A tables are kept (the plan's §1.1 cut of
+ *   super_admin_accounts / activity_logs / daily_reports / admin_sessions
+ *   is NOT applied here — the routes worker owns that call; activity_logs
+ *   is also the shape reused for the Phase B audit log). Added in Phase B:
+ *   users (§5), pet_insurance / insurance_documents / insurance_claims
+ *   (runtime tables, §1.1), user_id + role on local_sessions (§5).
+ */
+
 import { sql } from "drizzle-orm";
 import {
-  pgTable,
+  sqliteTable,
   text,
-  varchar,
-  boolean,
-  timestamp,
   integer,
-  jsonb,
-  numeric,
-} from "drizzle-orm/pg-core";
+  index,
+  uniqueIndex,
+  check,
+  foreignKey,
+} from "drizzle-orm/sqlite-core";
+import { randomUUID } from "node:crypto";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -16,87 +47,156 @@ import { z } from "zod";
    CLINIC (AUTH ROOT)
 ============================ */
 
-export const clinics = pgTable("clinics", {
-  id: varchar("id")
+export const clinics = sqliteTable("clinics", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
+    .$defaultFn(() => randomUUID()),
   name: text("name").notNull(),
   username: text("username").notNull().unique(),
   password: text("password").notNull(),
-  isActive: boolean("is_active").default(true),
+  isActive: integer("is_active", { mode: "boolean" }).default(true),
   // Desktop (Phase A): true for the built-in demo clinic (clinic-demo).
   // Demo sessions are bound to this clinic only and can never see real rows.
-  isDemo: boolean("is_demo").default(false).notNull(),
-  createdAt: timestamp("created_at").defaultNow(),
-  lastLoginAt: timestamp("last_login_at"),
+  isDemo: integer("is_demo", { mode: "boolean" }).default(false).notNull(),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  lastLoginAt: text("last_login_at"),
 });
+
+/* ============================
+   USERS (Phase B §5 — per-person logins)
+   One row per login user inside a clinic. Roles: admin | doctor | cashier
+   (enforced by the DB CHECK below, not just TS). The demo clinic never
+   owns users — demo is a passwordless pseudo-role via local_sessions.isDemo.
+   The original owner login is migrated from clinics.username/password
+   (bcrypt hash copied verbatim) at first Phase B launch; clinics.password
+   is NOT dropped in this release.
+============================ */
+
+export const users = sqliteTable(
+  "users",
+  {
+    id: text("id").primaryKey().$defaultFn(() => randomUUID()),
+    clinicId: text("clinic_id")
+      .notNull()
+      .references(() => clinics.id),
+    username: text("username").notNull(),
+    passwordHash: text("password_hash").notNull(),
+    role: text("role").notNull(),
+    displayName: text("display_name").notNull(),
+    staffId: text("staff_id").references(() => staff.id),
+    isActive: integer("is_active", { mode: "boolean" }).default(true),
+    mustChangePassword: integer("must_change_password", { mode: "boolean" }).default(false),
+    // Self-reference via a table-level foreignKey() (not .references(() =>
+    // users.id) on the column): a column-level self-reference makes the
+    // `users` const reference itself in its own initializer (TS7022).
+    createdBy: text("created_by"),
+    createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+    lastLoginAt: text("last_login_at"),
+  },
+  (table) => ({
+    clinicUsernameUnique: uniqueIndex("users_clinic_username_unique").on(
+      table.clinicId,
+      sql`lower(${table.username})`,
+    ),
+    clinicIdx: index("idx_users_clinic_id").on(table.clinicId),
+    staffIdx: index("idx_users_staff_id").on(table.staffId),
+    roleCheck: check("users_role_check", sql`role IN ('admin', 'doctor', 'cashier')`),
+    createdByFk: foreignKey({
+      name: "users_created_by_fk",
+      columns: [table.createdBy],
+      foreignColumns: [table.id],
+    }),
+  }),
+);
+
 
 /* ============================
    LOCAL SESSIONS (desktop login)
    One row per login; token is a random 32-byte hex string.
    Replaces the old unsigned `session_<id>_<Date.now()>` tokens.
 ============================ */
-export const localSessions = pgTable("local_sessions", {
-  id: varchar("id")
+export const localSessions = sqliteTable("local_sessions", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  token: varchar("token").notNull().unique(),
-  clinicId: varchar("clinic_id").notNull(),
-  isDemo: boolean("is_demo").default(false).notNull(),
-  expiresAt: timestamp("expires_at").notNull(),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+    .$defaultFn(() => randomUUID()),
+  token: text("token").notNull().unique(),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  isDemo: integer("is_demo", { mode: "boolean" }).default(false).notNull(),
+  // Phase B (§5): per-user login. NULL = legacy clinic-level session
+  // or the passwordless demo session (which also keeps role NULL).
+  userId: text("user_id").references(() => users.id),
+  role: text("role"),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_local_sessions_clinic_id").on(table.clinicId),
+    userIdIdx: index("idx_local_sessions_user_id").on(table.userId),
+  })
+);
 
-export const appConfig = pgTable("app_config", {
-  id: varchar("id")
+export const appConfig = sqliteTable("app_config", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   clinicName: text("clinic_name"),
   logoUrl: text("logo_url"),
   theme: text("theme"),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_app_config_clinic_id").on(table.clinicId),
+  })
+);
 
-export const homeAnnouncements = pgTable("home_announcements", {
-  id: varchar("id")
+export const homeAnnouncements = sqliteTable("home_announcements", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   title: text("title"),
   message: text("message"),
   priority: integer("priority").default(0),
-  isActive: boolean("is_active").default(true),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  isActive: integer("is_active", { mode: "boolean" }).default(true),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_home_announcements_clinic_id").on(table.clinicId),
+  })
+);
 
 /* ============================
    STAFF (Doctors, Nurses, etc.)
 ============================ */
 
-export const staff = pgTable("staff", {
-  id: varchar("id")
+export const staff = sqliteTable("staff", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   name: text("name").notNull(),
   role: text("role").notNull(), // doctor | nurse | surgeon | attendant
   email: text("email"),
   phone: text("phone"),
-  isActive: boolean("is_active").default(true),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  isActive: integer("is_active", { mode: "boolean" }).default(true),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_staff_clinic_id").on(table.clinicId),
+  })
+);
 
 /* ============================
    PATIENTS (Pets)
 ============================ */
 
-export const patients = pgTable("patients", {
-  id: varchar("id")
+export const patients = sqliteTable("patients", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
 
   petName: text("pet_name").notNull(),
   species: text("species").notNull(),
@@ -108,42 +208,46 @@ export const patients = pgTable("patients", {
   weightUnit: text("weight_unit"),
   color: text("color"),
   microchipId: text("microchip_id"),
-  neutered: boolean("neutered"),
+  neutered: integer("neutered", { mode: "boolean" }),
 
   ownerName: text("owner_name").notNull(),
   ownerPhone: text("owner_phone"),
   ownerEmail: text("owner_email"),
   ownerAddress: text("owner_address"),
-  ownerAddressStructured: jsonb("owner_address_structured"),
-  emergencyContact: jsonb("emergency_contact"),
+  ownerAddressStructured: text("owner_address_structured", { mode: "json" }),
+  emergencyContact: text("emergency_contact", { mode: "json" }),
 
-  assignedStaffId: varchar("assigned_staff_id").notNull(), // MANDATORY
+  assignedStaffId: text("assigned_staff_id").notNull(), // MANDATORY
 
   registrationDate: text("registration_date"),
   clinic: text("clinic"),
   photoUrl: text("photo_url"),
 
-  medicalAlerts: jsonb("medical_alerts"),
-  allergies: jsonb("allergies"),
-  chronicConditions: jsonb("chronic_conditions"),
-  behavioralWarnings: jsonb("behavioral_warnings"),
-  vaccinated: boolean("vaccinated"),
+  medicalAlerts: text("medical_alerts", { mode: "json" }),
+  allergies: text("allergies", { mode: "json" }),
+  chronicConditions: text("chronic_conditions", { mode: "json" }),
+  behavioralWarnings: text("behavioral_warnings", { mode: "json" }),
+  vaccinated: integer("vaccinated", { mode: "boolean" }),
   dewormingLastDate: text("deworming_last_date"),
   dewormingNotes: text("deworming_notes"),
-  insurance: jsonb("insurance"),
+  insurance: text("insurance", { mode: "json" }),
 
-  isWalkIn: boolean("is_walk_in").default(false), // Walk-in customer flag
+  isWalkIn: integer("is_walk_in", { mode: "boolean" }).default(false), // Walk-in customer flag
 
   status: text("status").default("active"),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_patients_clinic_id").on(table.clinicId),
+  })
+);
 
-export const archivedPatients = pgTable("archived_patients", {
-  id: varchar("id")
+export const archivedPatients = sqliteTable("archived_patients", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
 
   petName: text("pet_name").notNull(),
   species: text("species").notNull(),
@@ -155,349 +259,509 @@ export const archivedPatients = pgTable("archived_patients", {
   weightUnit: text("weight_unit"),
   color: text("color"),
   microchipId: text("microchip_id"),
-  neutered: boolean("neutered"),
+  neutered: integer("neutered", { mode: "boolean" }),
 
   ownerName: text("owner_name").notNull(),
   ownerPhone: text("owner_phone"),
   ownerEmail: text("owner_email"),
   ownerAddress: text("owner_address"),
-  ownerAddressStructured: jsonb("owner_address_structured"),
-  emergencyContact: jsonb("emergency_contact"),
+  ownerAddressStructured: text("owner_address_structured", { mode: "json" }),
+  emergencyContact: text("emergency_contact", { mode: "json" }),
 
-  assignedStaffId: varchar("assigned_staff_id").notNull(),
+  assignedStaffId: text("assigned_staff_id").notNull(),
 
   registrationDate: text("registration_date"),
   clinic: text("clinic"),
   photoUrl: text("photo_url"),
 
-  medicalAlerts: jsonb("medical_alerts"),
-  allergies: jsonb("allergies"),
-  chronicConditions: jsonb("chronic_conditions"),
-  behavioralWarnings: jsonb("behavioral_warnings"),
-  vaccinated: boolean("vaccinated"),
+  medicalAlerts: text("medical_alerts", { mode: "json" }),
+  allergies: text("allergies", { mode: "json" }),
+  chronicConditions: text("chronic_conditions", { mode: "json" }),
+  behavioralWarnings: text("behavioral_warnings", { mode: "json" }),
+  vaccinated: integer("vaccinated", { mode: "boolean" }),
   dewormingLastDate: text("deworming_last_date"),
   dewormingNotes: text("deworming_notes"),
-  insurance: jsonb("insurance"),
+  insurance: text("insurance", { mode: "json" }),
 
-  isWalkIn: boolean("is_walk_in").default(false), // Walk-in customer flag
+  isWalkIn: integer("is_walk_in", { mode: "boolean" }).default(false), // Walk-in customer flag
 
   status: text("status").default("archived"),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_patients_clinic_id").on(table.clinicId),
+  })
+);
 
 /* ============================
    INVENTORY
 ============================ */
 
-export const inventoryItems = pgTable("inventory_items", {
-  id: varchar("id")
+export const inventoryItems = sqliteTable("inventory_items", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
 
   type: text("type").notNull(), // medicine | test | surgery | procedure
   name: text("name").notNull(),
   category: text("category"),
   barcode: text("barcode"),
-  price: numeric("price", { precision: 10, scale: 2 }).notNull(),
+  price: integer("price").notNull(),
 
   stockQty: integer("stock_qty").default(0),
   minStock: integer("min_stock").default(0),
-  isActive: boolean("is_active").default(true),
+  isActive: integer("is_active", { mode: "boolean" }).default(true),
 
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_inventory_items_clinic_id").on(table.clinicId),
+  })
+);
 
 /* ============================
    PRESCRIPTIONS (Rx)
 ============================ */
 
-export const prescriptions = pgTable("prescriptions", {
-  id: varchar("id")
+export const prescriptions = sqliteTable("prescriptions", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull().references(() => patients.id),
   medicineName: text("medicine_name").notNull(),
   dosage: text("dosage"),
   frequency: text("frequency"),
   duration: text("duration"),
-  staffId: varchar("staff_id").notNull(),
+  staffId: text("staff_id").notNull(),
   date: text("prescription_date"),
   status: text("status"),
-  medications: jsonb("medications"),
+  medications: text("medications", { mode: "json" }),
 
   diagnosis: text("diagnosis"),
   notes: text("notes"),
 
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_prescriptions_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_prescriptions_patient_id").on(table.patientId),
+    staffIdIdx: index("idx_prescriptions_staff_id").on(table.staffId),
+  })
+);
 
-export const archivedPrescriptions = pgTable("archived_prescriptions", {
-  id: varchar("id")
+export const archivedPrescriptions = sqliteTable("archived_prescriptions", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
   medicineName: text("medicine_name").notNull(),
   dosage: text("dosage"),
   frequency: text("frequency"),
   duration: text("duration"),
-  staffId: varchar("staff_id").notNull(),
+  staffId: text("staff_id").notNull(),
   date: text("prescription_date"),
   status: text("status"),
-  medications: jsonb("medications"),
+  medications: text("medications", { mode: "json" }),
 
   diagnosis: text("diagnosis"),
   notes: text("notes"),
 
-  createdAt: timestamp("created_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_prescriptions_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_prescriptions_patient_id").on(table.patientId),
+    staffIdIdx: index("idx_archived_prescriptions_staff_id").on(table.staffId),
+  })
+);
 
 /* ============================
    APPOINTMENTS
 ============================ */
 
-export const appointments = pgTable("appointments", {
-  id: varchar("id")
+export const appointments = sqliteTable("appointments", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  scheduledAt: timestamp("scheduled_at"),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull().references(() => patients.id),
+  scheduledAt: text("scheduled_at"),
   type: text("type"),
   assignedStaff: text("assigned_staff"),
   notes: text("notes"),
   status: text("status").default("pending"),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_appointments_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_appointments_patient_id").on(table.patientId),
+  })
+);
 
-export const archivedAppointments = pgTable("archived_appointments", {
-  id: varchar("id")
+export const archivedAppointments = sqliteTable("archived_appointments", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  scheduledAt: timestamp("scheduled_at"),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
+  scheduledAt: text("scheduled_at"),
   type: text("type"),
   assignedStaff: text("assigned_staff"),
   notes: text("notes"),
   status: text("status").default("pending"),
-  createdAt: timestamp("created_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_appointments_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_appointments_patient_id").on(table.patientId),
+  })
+);
 
-export const prescriptionItems = pgTable("prescription_items", {
-  id: varchar("id")
+export const prescriptionItems = sqliteTable("prescription_items", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  prescriptionId: varchar("prescription_id").notNull(),
-  inventoryItemId: varchar("inventory_item_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  prescriptionId: text("prescription_id").notNull().references(() => prescriptions.id),
+  inventoryItemId: text("inventory_item_id").notNull().references(() => inventoryItems.id),
 
   qty: integer("qty").default(1),
-  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
-  lineTotal: numeric("line_total", { precision: 10, scale: 2 }).notNull(),
-});
+  unitPrice: integer("unit_price").notNull(),
+  lineTotal: integer("line_total").notNull(),
+},
+  (table) => ({
+    prescriptionIdIdx: index("idx_prescription_items_prescription_id").on(table.prescriptionId),
+    inventoryItemIdIdx: index("idx_prescription_items_inventory_item_id").on(table.inventoryItemId),
+  })
+);
 
-export const archivedPrescriptionItems = pgTable("archived_prescription_items", {
-  id: varchar("id")
+export const archivedPrescriptionItems = sqliteTable("archived_prescription_items", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  prescriptionId: varchar("prescription_id").notNull(),
-  inventoryItemId: varchar("inventory_item_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  prescriptionId: text("prescription_id").notNull().references(() => archivedPrescriptions.id),
+  inventoryItemId: text("inventory_item_id").notNull().references(() => inventoryItems.id),
 
   qty: integer("qty").default(1),
-  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
-  lineTotal: numeric("line_total", { precision: 10, scale: 2 }).notNull(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  unitPrice: integer("unit_price").notNull(),
+  lineTotal: integer("line_total").notNull(),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    prescriptionIdIdx: index("idx_archived_prescription_items_prescription_id").on(table.prescriptionId),
+    inventoryItemIdIdx: index("idx_archived_prescription_items_inventory_item_id").on(table.inventoryItemId),
+  })
+);
+
+/* ============================
+   PET INSURANCE (runtime tables, plan §1.1/§1.4)
+   Created at runtime by ensureInsuranceTables() in Phase A; declared here
+   in Phase B so the Drizzle schema and the runtime DDL agree. Money is
+   INTEGER cents; co_pay_percentage is INTEGER hundredths of a percent.
+============================ */
+
+export const petInsurance = sqliteTable(
+  "pet_insurance",
+  {
+    id: text("id").primaryKey().$defaultFn(() => randomUUID()),
+    clinicId: text("clinic_id")
+      .notNull()
+      .references(() => clinics.id),
+    petId: text("pet_id")
+      .notNull()
+      .references(() => patients.id),
+    providerName: text("provider_name").notNull(),
+    policyNumber: text("policy_number").notNull(),
+    coverageType: text("coverage_type"),
+    startDate: text("start_date"),
+    endDate: text("end_date"),
+    claimContactEmail: text("claim_contact_email"),
+    policyDocumentUrl: text("policy_document_url"),
+    notes: text("notes"),
+    deductibleAmount: integer("deductible_amount"),
+    annualLimit: integer("annual_limit"),
+    coPayPercentage: integer("co_pay_percentage"),
+    activeStatus: integer("active_status", { mode: "boolean" }).default(true),
+    attachments: text("attachments", { mode: "json" }),
+    createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    clinicIdx: index("idx_pet_insurance_clinic_id").on(table.clinicId),
+    petIdx: index("idx_pet_insurance_pet_id").on(table.petId),
+  }),
+);
+
+export const insuranceDocuments = sqliteTable(
+  "insurance_documents",
+  {
+    id: text("id").primaryKey().$defaultFn(() => randomUUID()),
+    clinicId: text("clinic_id")
+      .notNull()
+      .references(() => clinics.id),
+    insuranceId: text("insurance_id")
+      .notNull()
+      .references(() => petInsurance.id),
+    fileName: text("file_name").notNull(),
+    mimeType: text("mime_type"),
+    documentUrl: text("document_url").notNull(),
+    createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    clinicIdx: index("idx_insurance_documents_clinic_id").on(table.clinicId),
+    insuranceIdx: index("idx_insurance_documents_insurance_id").on(table.insuranceId),
+  }),
+);
 
 /* ============================
    BILLING
 ============================ */
 
-export const bills = pgTable("bills", {
-  id: varchar("id")
+export const bills = sqliteTable("bills", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
+    .$defaultFn(() => randomUUID()),
 
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  staffId: varchar("staff_id").notNull(),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull().references(() => patients.id),
+  staffId: text("staff_id").notNull(),
 
-  subtotal: numeric("subtotal", { precision: 10, scale: 2 }).notNull(),
-  discount: numeric("discount", { precision: 10, scale: 2 }).default("0"),
-  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).default("0"),
-  tax: numeric("tax", { precision: 10, scale: 2 }).default("0"),
-  taxPercent: numeric("tax_percent", { precision: 5, scale: 2 }).default("0"),
-  total: numeric("total", { precision: 10, scale: 2 }).notNull(),
-  billable: boolean("billable").default(true),
+  subtotal: integer("subtotal").notNull(),
+  discount: integer("discount").default(0),
+  discountPercent: integer("discount_percent").default(0),
+  tax: integer("tax").default(0),
+  taxPercent: integer("tax_percent").default(0),
+  total: integer("total").notNull(),
+  billable: integer("billable", { mode: "boolean" }).default(true),
 
   status: text("status"),
-  paidAmount: numeric("paid_amount", { precision: 10, scale: 2 }),
-  balanceAmount: numeric("balance_amount", { precision: 10, scale: 2 }),
+  paidAmount: integer("paid_amount"),
+  balanceAmount: integer("balance_amount"),
   ref: text("ref"),
   date: text("date"),
   time: text("time"),
   notes: text("notes"),
   paymentMode: text("payment_mode"),
-  isInsuranceClaim: boolean("is_insurance_claim").default(false),
-  insurancePolicyId: varchar("insurance_policy_id"),
+  isInsuranceClaim: integer("is_insurance_claim", { mode: "boolean" }).default(false),
+  insurancePolicyId: text("insurance_policy_id"),
   insuranceProviderName: text("insurance_provider_name"),
-  insuranceCoveragePercent: numeric("insurance_coverage_percent", { precision: 5, scale: 2 }),
-  insuranceClaimAmount: numeric("insurance_claim_amount", { precision: 10, scale: 2 }),
+  insuranceCoveragePercent: integer("insurance_coverage_percent"),
+  insuranceClaimAmount: integer("insurance_claim_amount"),
 
   pdfUrl: text("pdf_url"),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_bills_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_bills_patient_id").on(table.patientId),
+    staffIdIdx: index("idx_bills_staff_id").on(table.staffId),
+  })
+);
 
-export const billItems = pgTable("bill_items", {
-  id: varchar("id")
+export const billItems = sqliteTable("bill_items", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  billId: varchar("bill_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  billId: text("bill_id").notNull().references(() => bills.id),
 
-  inventoryItemId: varchar("inventory_item_id").notNull(),
+  inventoryItemId: text("inventory_item_id").notNull().references(() => inventoryItems.id),
   description: text("description"),
   category: text("category"),
   qty: integer("qty").default(1),
-  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
-  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).default("0"),
-  discountAmount: numeric("discount_amount", { precision: 10, scale: 2 }).default("0"),
-  lineTotal: numeric("line_total", { precision: 10, scale: 2 }).notNull(),
-});
+  unitPrice: integer("unit_price").notNull(),
+  discountPercent: integer("discount_percent").default(0),
+  discountAmount: integer("discount_amount").default(0),
+  lineTotal: integer("line_total").notNull(),
+},
+  (table) => ({
+    billIdIdx: index("idx_bill_items_bill_id").on(table.billId),
+    inventoryItemIdIdx: index("idx_bill_items_inventory_item_id").on(table.inventoryItemId),
+  })
+);
 
-export const archivedBillItems = pgTable("archived_bill_items", {
-  id: varchar("id")
+export const archivedBillItems = sqliteTable("archived_bill_items", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  billId: varchar("bill_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  billId: text("bill_id").notNull().references(() => archivedBills.id),
 
-  inventoryItemId: varchar("inventory_item_id").notNull(),
+  inventoryItemId: text("inventory_item_id").notNull().references(() => inventoryItems.id),
   description: text("description"),
   category: text("category"),
   qty: integer("qty").default(1),
-  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
-  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).default("0"),
-  discountAmount: numeric("discount_amount", { precision: 10, scale: 2 }).default("0"),
-  lineTotal: numeric("line_total", { precision: 10, scale: 2 }).notNull(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  unitPrice: integer("unit_price").notNull(),
+  discountPercent: integer("discount_percent").default(0),
+  discountAmount: integer("discount_amount").default(0),
+  lineTotal: integer("line_total").notNull(),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    billIdIdx: index("idx_archived_bill_items_bill_id").on(table.billId),
+    inventoryItemIdIdx: index("idx_archived_bill_items_inventory_item_id").on(table.inventoryItemId),
+  })
+);
 
-export const archivedBills = pgTable("archived_bills", {
-  id: varchar("id")
+export const archivedBills = sqliteTable("archived_bills", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
+    .$defaultFn(() => randomUUID()),
 
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  staffId: varchar("staff_id").notNull(),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
+  staffId: text("staff_id").notNull(),
 
-  subtotal: numeric("subtotal", { precision: 10, scale: 2 }).notNull(),
-  discount: numeric("discount", { precision: 10, scale: 2 }).default("0"),
-  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).default("0"),
-  tax: numeric("tax", { precision: 10, scale: 2 }).default("0"),
-  taxPercent: numeric("tax_percent", { precision: 5, scale: 2 }).default("0"),
-  total: numeric("total", { precision: 10, scale: 2 }).notNull(),
-  billable: boolean("billable").default(true),
+  subtotal: integer("subtotal").notNull(),
+  discount: integer("discount").default(0),
+  discountPercent: integer("discount_percent").default(0),
+  tax: integer("tax").default(0),
+  taxPercent: integer("tax_percent").default(0),
+  total: integer("total").notNull(),
+  billable: integer("billable", { mode: "boolean" }).default(true),
 
   status: text("status"),
-  paidAmount: numeric("paid_amount", { precision: 10, scale: 2 }),
-  balanceAmount: numeric("balance_amount", { precision: 10, scale: 2 }),
+  paidAmount: integer("paid_amount"),
+  balanceAmount: integer("balance_amount"),
   ref: text("ref"),
   date: text("date"),
   time: text("time"),
   notes: text("notes"),
   paymentMode: text("payment_mode"),
-  isInsuranceClaim: boolean("is_insurance_claim").default(false),
-  insurancePolicyId: varchar("insurance_policy_id"),
+  isInsuranceClaim: integer("is_insurance_claim", { mode: "boolean" }).default(false),
+  insurancePolicyId: text("insurance_policy_id"),
   insuranceProviderName: text("insurance_provider_name"),
-  insuranceCoveragePercent: numeric("insurance_coverage_percent", { precision: 5, scale: 2 }),
-  insuranceClaimAmount: numeric("insurance_claim_amount", { precision: 10, scale: 2 }),
+  insuranceCoveragePercent: integer("insurance_coverage_percent"),
+  insuranceClaimAmount: integer("insurance_claim_amount"),
 
   pdfUrl: text("pdf_url"),
-  createdAt: timestamp("created_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_bills_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_bills_patient_id").on(table.patientId),
+    staffIdIdx: index("idx_archived_bills_staff_id").on(table.staffId),
+  })
+);
+
+export const insuranceClaims = sqliteTable(
+  "insurance_claims",
+  {
+    id: text("id").primaryKey().$defaultFn(() => randomUUID()),
+    clinicId: text("clinic_id")
+      .notNull()
+      .references(() => clinics.id),
+    petId: text("pet_id")
+      .notNull()
+      .references(() => patients.id),
+    visitId: text("visit_id"),
+    insuranceId: text("insurance_id").references(() => petInsurance.id),
+    billId: text("bill_id").references(() => bills.id),
+    claimDate: text("claim_date").default(sql`CURRENT_TIMESTAMP`),
+    claimAmount: integer("claim_amount").default(0),
+    claimStatus: text("claim_status").default("Draft"),
+    claimDocumentUrl: text("claim_document_url"),
+    createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    clinicIdx: index("idx_insurance_claims_clinic_id").on(table.clinicId),
+    petIdx: index("idx_insurance_claims_pet_id").on(table.petId),
+    insuranceIdx: index("idx_insurance_claims_insurance_id").on(table.insuranceId),
+    billIdx: index("idx_insurance_claims_bill_id").on(table.billId),
+  }),
+);
+
 
 /* ============================
    WALK-IN INVOICES (Non-Patient Invoices)
 ============================ */
 
-export const walkinInvoices = pgTable("walkin_invoices", {
-  id: varchar("id")
+export const walkinInvoices = sqliteTable("walkin_invoices", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
+    .$defaultFn(() => randomUUID()),
 
-  clinicId: varchar("clinic_id").notNull(),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   clientName: text("client_name").notNull(), // Name of walk-in client
-  staffId: varchar("staff_id").notNull(),
+  staffId: text("staff_id").notNull(),
 
-  subtotal: numeric("subtotal", { precision: 10, scale: 2 }).notNull(),
-  discount: numeric("discount", { precision: 10, scale: 2 }).default("0"),
-  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).default("0"),
-  tax: numeric("tax", { precision: 10, scale: 2 }).default("0"),
-  taxPercent: numeric("tax_percent", { precision: 5, scale: 2 }).default("0"),
-  total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+  subtotal: integer("subtotal").notNull(),
+  discount: integer("discount").default(0),
+  discountPercent: integer("discount_percent").default(0),
+  tax: integer("tax").default(0),
+  taxPercent: integer("tax_percent").default(0),
+  total: integer("total").notNull(),
 
   status: text("status").default("issued"), // issued | partially_paid | paid | cancelled
-  paidAmount: numeric("paid_amount", { precision: 10, scale: 2 }).default("0"),
-  balanceAmount: numeric("balance_amount", { precision: 10, scale: 2 }).default("0"),
+  paidAmount: integer("paid_amount").default(0),
+  balanceAmount: integer("balance_amount").default(0),
   ref: text("ref"),
   date: text("date"),
   time: text("time"),
   notes: text("notes"),
   paymentMode: text("payment_mode"),
-  isInsuranceClaim: boolean("is_insurance_claim").default(false),
-  insurancePolicyId: varchar("insurance_policy_id"),
+  isInsuranceClaim: integer("is_insurance_claim", { mode: "boolean" }).default(false),
+  insurancePolicyId: text("insurance_policy_id"),
   insuranceProviderName: text("insurance_provider_name"),
-  insuranceCoveragePercent: numeric("insurance_coverage_percent", { precision: 5, scale: 2 }),
-  insuranceClaimAmount: numeric("insurance_claim_amount", { precision: 10, scale: 2 }),
+  insuranceCoveragePercent: integer("insurance_coverage_percent"),
+  insuranceClaimAmount: integer("insurance_claim_amount"),
 
-  registeredPatientId: varchar("registered_patient_id"), // If the client was registered as a patient after invoice creation
+  registeredPatientId: text("registered_patient_id").references(() => patients.id), // If the client was registered as a patient after invoice creation
 
   pdfUrl: text("pdf_url"),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_walkin_invoices_clinic_id").on(table.clinicId),
+    staffIdIdx: index("idx_walkin_invoices_staff_id").on(table.staffId),
+  })
+);
 
-export const walkinInvoiceItems = pgTable("walkin_invoice_items", {
-  id: varchar("id")
+export const walkinInvoiceItems = sqliteTable("walkin_invoice_items", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  invoiceId: varchar("invoice_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  invoiceId: text("invoice_id").notNull().references(() => walkinInvoices.id),
 
-  inventoryItemId: varchar("inventory_item_id").notNull(),
+  inventoryItemId: text("inventory_item_id").notNull().references(() => inventoryItems.id),
   description: text("description"),
   category: text("category"), // medication | procedure | vaccination | deworming | service | other
   quantity: integer("quantity").default(1),
-  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
-  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).default("0"),
-  discountAmount: numeric("discount_amount", { precision: 10, scale: 2 }).default("0"),
-  lineTotal: numeric("line_total", { precision: 10, scale: 2 }).notNull(),
-});
+  unitPrice: integer("unit_price").notNull(),
+  discountPercent: integer("discount_percent").default(0),
+  discountAmount: integer("discount_amount").default(0),
+  lineTotal: integer("line_total").notNull(),
+},
+  (table) => ({
+    invoiceIdIdx: index("idx_walkin_invoice_items_invoice_id").on(table.invoiceId),
+    inventoryItemIdIdx: index("idx_walkin_invoice_items_inventory_item_id").on(table.inventoryItemId),
+  })
+);
 
 /* ============================
    WALK-IN ESTIMATES
 ============================ */
 
-export const walkinEstimates = pgTable("walkin_estimates", {
-  id: varchar("id")
+export const walkinEstimates = sqliteTable("walkin_estimates", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
+    .$defaultFn(() => randomUUID()),
 
-  clinicId: varchar("clinic_id").notNull(),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   clientName: text("client_name").notNull(), // Name of walk-in client
-  staffId: varchar("staff_id").notNull(),
+  staffId: text("staff_id").notNull(),
 
-  subtotal: numeric("subtotal", { precision: 10, scale: 2 }).notNull(),
-  discount: numeric("discount", { precision: 10, scale: 2 }).default("0"),
-  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).default("0"),
-  tax: numeric("tax", { precision: 10, scale: 2 }).default("0"),
-  taxPercent: numeric("tax_percent", { precision: 5, scale: 2 }).default("0"),
-  total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+  subtotal: integer("subtotal").notNull(),
+  discount: integer("discount").default(0),
+  discountPercent: integer("discount_percent").default(0),
+  tax: integer("tax").default(0),
+  taxPercent: integer("tax_percent").default(0),
+  total: integer("total").notNull(),
 
   status: text("status").default("draft"), // draft | quoted | accepted | rejected | cancelled
   ref: text("ref"),
@@ -505,41 +769,51 @@ export const walkinEstimates = pgTable("walkin_estimates", {
   time: text("time"),
   notes: text("notes"),
 
-  registeredPatientId: varchar("registered_patient_id"), // If the client was registered as a patient after estimate creation
+  registeredPatientId: text("registered_patient_id").references(() => patients.id), // If the client was registered as a patient after estimate creation
 
   pdfUrl: text("pdf_url"),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_walkin_estimates_clinic_id").on(table.clinicId),
+    staffIdIdx: index("idx_walkin_estimates_staff_id").on(table.staffId),
+  })
+);
 
-export const walkinEstimateItems = pgTable("walkin_estimate_items", {
-  id: varchar("id")
+export const walkinEstimateItems = sqliteTable("walkin_estimate_items", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  estimateId: varchar("estimate_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  estimateId: text("estimate_id").notNull().references(() => walkinEstimates.id),
 
-  inventoryItemId: varchar("inventory_item_id").notNull(),
+  inventoryItemId: text("inventory_item_id").notNull().references(() => inventoryItems.id),
   description: text("description"),
   category: text("category"), // medication | procedure | vaccination | deworming | service | other
   quantity: integer("quantity").default(1),
-  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
-  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).default("0"),
-  discountAmount: numeric("discount_amount", { precision: 10, scale: 2 }).default("0"),
-  lineTotal: numeric("line_total", { precision: 10, scale: 2 }).notNull(),
-});
+  unitPrice: integer("unit_price").notNull(),
+  discountPercent: integer("discount_percent").default(0),
+  discountAmount: integer("discount_amount").default(0),
+  lineTotal: integer("line_total").notNull(),
+},
+  (table) => ({
+    estimateIdIdx: index("idx_walkin_estimate_items_estimate_id").on(table.estimateId),
+    inventoryItemIdIdx: index("idx_walkin_estimate_items_inventory_item_id").on(table.inventoryItemId),
+  })
+);
 
 /* ============================
    VACCINATIONS
 ============================ */
 
-export const vaccinations = pgTable("vaccinations", {
-  id: varchar("id")
+export const vaccinations = sqliteTable("vaccinations", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  staffId: varchar("staff_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull().references(() => patients.id),
+  staffId: text("staff_id").notNull(),
 
-  vaccineId: varchar("vaccine_id"), // Reference to inventory item
+  vaccineId: text("vaccine_id").references(() => inventoryItems.id), // Reference to inventory item
   vaccineName: text("vaccine_name").notNull(),
   category: text("category").default("Core"), // Core | Non-Core | Optional
   adminDate: text("admin_date"),
@@ -548,31 +822,37 @@ export const vaccinations = pgTable("vaccinations", {
   injectionSite: text("injection_site"),
   notes: text("notes"),
   nextDueDate: text("next_due_date"),
-  reminderEnabled: boolean("reminder_enabled").default(true),
+  reminderEnabled: integer("reminder_enabled", { mode: "boolean" }).default(true),
   reminderInterval: text("reminder_interval"), // 1y | 3y | custom
   customInterval: text("custom_interval"),
-  billable: boolean("billable").default(true),
-  cost: numeric("cost", { precision: 10, scale: 2 }).default("0"),
-  adminFee: numeric("admin_fee", { precision: 10, scale: 2 }).default("0"),
-  total: numeric("total", { precision: 10, scale: 2 }).default("0"),
+  billable: integer("billable", { mode: "boolean" }).default(true),
+  cost: integer("cost").default(0),
+  adminFee: integer("admin_fee").default(0),
+  total: integer("total").default(0),
   quantity: integer("quantity").default(0),
   billRef: text("bill_ref"),
   status: text("status"),
-  items: jsonb("items"),
+  items: text("items", { mode: "json" }),
 
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_vaccinations_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_vaccinations_patient_id").on(table.patientId),
+    staffIdIdx: index("idx_vaccinations_staff_id").on(table.staffId),
+  })
+);
 
-export const archivedVaccinations = pgTable("archived_vaccinations", {
-  id: varchar("id")
+export const archivedVaccinations = sqliteTable("archived_vaccinations", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  staffId: varchar("staff_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
+  staffId: text("staff_id").notNull(),
 
-  vaccineId: varchar("vaccine_id"),
+  vaccineId: text("vaccine_id").references(() => inventoryItems.id),
   vaccineName: text("vaccine_name").notNull(),
   category: text("category").default("Core"),
   adminDate: text("admin_date"),
@@ -581,36 +861,42 @@ export const archivedVaccinations = pgTable("archived_vaccinations", {
   injectionSite: text("injection_site"),
   notes: text("notes"),
   nextDueDate: text("next_due_date"),
-  reminderEnabled: boolean("reminder_enabled").default(true),
+  reminderEnabled: integer("reminder_enabled", { mode: "boolean" }).default(true),
   reminderInterval: text("reminder_interval"),
   customInterval: text("custom_interval"),
-  billable: boolean("billable").default(true),
-  cost: numeric("cost", { precision: 10, scale: 2 }).default("0"),
-  adminFee: numeric("admin_fee", { precision: 10, scale: 2 }).default("0"),
-  total: numeric("total", { precision: 10, scale: 2 }).default("0"),
+  billable: integer("billable", { mode: "boolean" }).default(true),
+  cost: integer("cost").default(0),
+  adminFee: integer("admin_fee").default(0),
+  total: integer("total").default(0),
   quantity: integer("quantity").default(0),
   billRef: text("bill_ref"),
   status: text("status"),
-  items: jsonb("items"),
+  items: text("items", { mode: "json" }),
 
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_vaccinations_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_vaccinations_patient_id").on(table.patientId),
+    staffIdIdx: index("idx_archived_vaccinations_staff_id").on(table.staffId),
+  })
+);
 
 /* ============================
    DEWORMINGS
 ============================ */
 
-export const dewormings = pgTable("dewormings", {
-  id: varchar("id")
+export const dewormings = sqliteTable("dewormings", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  staffId: varchar("staff_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull().references(() => patients.id),
+  staffId: text("staff_id").notNull(),
 
-  dewormingId: varchar("deworming_id"), // Reference to inventory item
+  dewormingId: text("deworming_id").references(() => inventoryItems.id), // Reference to inventory item
   productName: text("product_name").notNull(),
   dewormingName: text("deworming_name").notNull(),
   type: text("type").default("Oral"), // Oral | Injection | Topical
@@ -619,26 +905,32 @@ export const dewormings = pgTable("dewormings", {
   expiryDate: text("expiry_date"),
   notes: text("notes"),
   nextDueDate: text("next_due_date"),
-  reminderEnabled: boolean("reminder_enabled").default(true),
+  reminderEnabled: integer("reminder_enabled", { mode: "boolean" }).default(true),
   reminderInterval: text("reminder_interval"), // Monthly | Quarterly | Custom
-  billable: boolean("billable").default(true),
-  cost: numeric("cost", { precision: 10, scale: 2 }).default("0"),
-  adminFee: numeric("admin_fee", { precision: 10, scale: 2 }).default("0"),
-  items: jsonb("items"),
+  billable: integer("billable", { mode: "boolean" }).default(true),
+  cost: integer("cost").default(0),
+  adminFee: integer("admin_fee").default(0),
+  items: text("items", { mode: "json" }),
 
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_dewormings_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_dewormings_patient_id").on(table.patientId),
+    staffIdIdx: index("idx_dewormings_staff_id").on(table.staffId),
+  })
+);
 
-export const archivedDewormings = pgTable("archived_dewormings", {
-  id: varchar("id")
+export const archivedDewormings = sqliteTable("archived_dewormings", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  staffId: varchar("staff_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
+  staffId: text("staff_id").notNull(),
 
-  dewormingId: varchar("deworming_id"),
+  dewormingId: text("deworming_id").references(() => inventoryItems.id),
   productName: text("product_name").notNull(),
   dewormingName: text("deworming_name").notNull(),
   type: text("type").default("Oral"),
@@ -647,28 +939,34 @@ export const archivedDewormings = pgTable("archived_dewormings", {
   expiryDate: text("expiry_date"),
   notes: text("notes"),
   nextDueDate: text("next_due_date"),
-  reminderEnabled: boolean("reminder_enabled").default(true),
+  reminderEnabled: integer("reminder_enabled", { mode: "boolean" }).default(true),
   reminderInterval: text("reminder_interval"),
-  billable: boolean("billable").default(true),
-  cost: numeric("cost", { precision: 10, scale: 2 }).default("0"),
-  adminFee: numeric("admin_fee", { precision: 10, scale: 2 }).default("0"),
-  items: jsonb("items"),
+  billable: integer("billable", { mode: "boolean" }).default(true),
+  cost: integer("cost").default(0),
+  adminFee: integer("admin_fee").default(0),
+  items: text("items", { mode: "json" }),
 
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_dewormings_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_dewormings_patient_id").on(table.patientId),
+    staffIdIdx: index("idx_archived_dewormings_staff_id").on(table.staffId),
+  })
+);
 
 /* ============================
    DIAGNOSES
 ============================ */
 
-export const diagnoses = pgTable("diagnoses", {
-  id: varchar("id")
+export const diagnoses = sqliteTable("diagnoses", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull().references(() => patients.id),
   diagnosisName: text("diagnosis_name").notNull(),
   diagnosis: text("diagnosis"),
   date: text("diagnosis_date"),
@@ -677,22 +975,27 @@ export const diagnoses = pgTable("diagnoses", {
   diagnosedBy: text("diagnosed_by"),
   visitType: text("visit_type"),
   reasonForVisit: text("reason_for_visit"),
-  subjective: jsonb("subjective"),
-  objective: jsonb("objective"),
-  differentials: jsonb("differentials"),
+  subjective: text("subjective", { mode: "json" }),
+  objective: text("objective", { mode: "json" }),
+  differentials: text("differentials", { mode: "json" }),
   diagnosticCertainty: text("diagnostic_certainty"),
-  attachments: jsonb("attachments"),
+  attachments: text("attachments", { mode: "json" }),
   notes: text("notes"),
-  diagnosedAt: timestamp("diagnosed_at").defaultNow(),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  diagnosedAt: text("diagnosed_at").default(sql`CURRENT_TIMESTAMP`),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_diagnoses_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_diagnoses_patient_id").on(table.patientId),
+  })
+);
 
-export const archivedDiagnoses = pgTable("archived_diagnoses", {
-  id: varchar("id")
+export const archivedDiagnoses = sqliteTable("archived_diagnoses", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
   diagnosisName: text("diagnosis_name").notNull(),
   diagnosis: text("diagnosis"),
   date: text("diagnosis_date"),
@@ -701,233 +1004,288 @@ export const archivedDiagnoses = pgTable("archived_diagnoses", {
   diagnosedBy: text("diagnosed_by"),
   visitType: text("visit_type"),
   reasonForVisit: text("reason_for_visit"),
-  subjective: jsonb("subjective"),
-  objective: jsonb("objective"),
-  differentials: jsonb("differentials"),
+  subjective: text("subjective", { mode: "json" }),
+  objective: text("objective", { mode: "json" }),
+  differentials: text("differentials", { mode: "json" }),
   diagnosticCertainty: text("diagnostic_certainty"),
-  attachments: jsonb("attachments"),
+  attachments: text("attachments", { mode: "json" }),
   notes: text("notes"),
-  diagnosedAt: timestamp("diagnosed_at").defaultNow(),
-  createdAt: timestamp("created_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  diagnosedAt: text("diagnosed_at").default(sql`CURRENT_TIMESTAMP`),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_diagnoses_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_diagnoses_patient_id").on(table.patientId),
+  })
+);
 
 /* ============================
    PROCEDURES
 ============================ */
 
-export const procedures = pgTable("procedures", {
-  id: varchar("id")
+export const procedures = sqliteTable("procedures", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull().references(() => patients.id),
   procedureName: text("procedure_name").notNull(),
   performedBy: text("performed_by"),
   category: text("category"),
   description: text("description"),
   followUpNotes: text("follow_up_notes"),
   clinicalNotes: text("clinical_notes"),
-  procedureItems: jsonb("procedure_items"),
-  usedInventoryIds: jsonb("used_inventory_ids"),
+  procedureItems: text("procedure_items", { mode: "json" }),
+  usedInventoryIds: text("used_inventory_ids", { mode: "json" }),
   durationMinutes: integer("duration_minutes"),
   outcome: text("outcome"),
   notes: text("notes"),
-  scheduledAt: timestamp("scheduled_at"),
+  scheduledAt: text("scheduled_at"),
   status: text("status").default("scheduled"), // scheduled | completed | cancelled
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_procedures_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_procedures_patient_id").on(table.patientId),
+  })
+);
 
-export const archivedProcedures = pgTable("archived_procedures", {
-  id: varchar("id")
+export const archivedProcedures = sqliteTable("archived_procedures", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
   procedureName: text("procedure_name").notNull(),
   performedBy: text("performed_by"),
   category: text("category"),
   description: text("description"),
   followUpNotes: text("follow_up_notes"),
   clinicalNotes: text("clinical_notes"),
-  procedureItems: jsonb("procedure_items"),
-  usedInventoryIds: jsonb("used_inventory_ids"),
+  procedureItems: text("procedure_items", { mode: "json" }),
+  usedInventoryIds: text("used_inventory_ids", { mode: "json" }),
   durationMinutes: integer("duration_minutes"),
   outcome: text("outcome"),
   notes: text("notes"),
-  scheduledAt: timestamp("scheduled_at"),
+  scheduledAt: text("scheduled_at"),
   status: text("status").default("scheduled"),
-  createdAt: timestamp("created_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_procedures_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_procedures_patient_id").on(table.patientId),
+  })
+);
 
 /* ============================
    REMINDERS
 ============================ */
 
-export const reminders = pgTable("reminders", {
-  id: varchar("id")
+export const reminders = sqliteTable("reminders", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull().references(() => patients.id),
   reminderType: text("reminder_type").notNull(),
-  reminderDate: timestamp("reminder_date").notNull(),
+  reminderDate: text("reminder_date").notNull(),
   message: text("message"),
-  tomorrow: boolean("tomorrow").default(false),
+  tomorrow: integer("tomorrow", { mode: "boolean" }).default(false),
   status: text("status").default("pending"), // pending | sent | completed
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_reminders_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_reminders_patient_id").on(table.patientId),
+  })
+);
 
-export const archivedReminders = pgTable("archived_reminders", {
-  id: varchar("id")
+export const archivedReminders = sqliteTable("archived_reminders", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
   reminderType: text("reminder_type").notNull(),
-  reminderDate: timestamp("reminder_date").notNull(),
+  reminderDate: text("reminder_date").notNull(),
   message: text("message"),
-  tomorrow: boolean("tomorrow").default(false),
+  tomorrow: integer("tomorrow", { mode: "boolean" }).default(false),
   status: text("status").default("pending"),
-  createdAt: timestamp("created_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_reminders_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_reminders_patient_id").on(table.patientId),
+  })
+);
 
 /* ============================
    BROADCASTS / NOTIFICATIONS
 ============================ */
 
-export const broadcasts = pgTable("broadcasts", {
-  id: varchar("id")
+export const broadcasts = sqliteTable("broadcasts", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   title: text("title").notNull(),
   description: text("description"),
   imageUrl: text("image_url"),
   type: text("type").default("announcement"), // offer | announcement | news | emergency | other
-  startDate: timestamp("start_date").notNull().defaultNow(),
-  endDate: timestamp("end_date"),
-  active: boolean("active").default(true),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  startDate: text("start_date").notNull().default(sql`CURRENT_TIMESTAMP`),
+  endDate: text("end_date"),
+  active: integer("active", { mode: "boolean" }).default(true),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_broadcasts_clinic_id").on(table.clinicId),
+  })
+);
 
 /* ============================
    GOOGLE CALENDAR
 ============================ */
 
-export const googleCalendarTokens = pgTable("google_calendar_tokens", {
-  id: varchar("id")
+export const googleCalendarTokens = sqliteTable("google_calendar_tokens", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   accessToken: text("access_token"),
   refreshToken: text("refresh_token"),
   scope: text("scope"),
   tokenType: text("token_type"),
-  expiryDate: timestamp("expiry_date"),
+  expiryDate: text("expiry_date"),
   calendarId: text("calendar_id"),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_google_calendar_tokens_clinic_id").on(table.clinicId),
+  })
+);
 
-export const googleCalendarEvents = pgTable("google_calendar_events", {
-  id: varchar("id")
+export const googleCalendarEvents = sqliteTable("google_calendar_events", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   sourceType: text("source_type").notNull(),
   sourceId: text("source_id").notNull(),
   eventId: text("event_id").notNull(),
   calendarId: text("calendar_id").notNull(),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_google_calendar_events_clinic_id").on(table.clinicId),
+  })
+);
 
 /* ============================
    ESTIMATES
 ============================ */
 
-export const estimates = pgTable("estimates", {
-  id: varchar("id")
+export const estimates = sqliteTable("estimates", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
+  total: integer("total").notNull(),
   status: text("status").default("draft"), // draft | approved | rejected
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_estimates_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_estimates_patient_id").on(table.patientId),
+  })
+);
 
-export const archivedEstimates = pgTable("archived_estimates", {
-  id: varchar("id")
+export const archivedEstimates = sqliteTable("archived_estimates", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
-  patientId: varchar("patient_id").notNull(),
-  total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
+  patientId: text("patient_id").notNull(),
+  total: integer("total").notNull(),
   status: text("status").default("draft"),
-  createdAt: timestamp("created_at").defaultNow(),
-  archivedAt: timestamp("archived_at").defaultNow(),
-});
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  archivedAt: text("archived_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_archived_estimates_clinic_id").on(table.clinicId),
+    patientIdIdx: index("idx_archived_estimates_patient_id").on(table.patientId),
+  })
+);
 
 /* ============================
    SUPER ADMIN TABLES (PetOps Only)
 ============================ */
 
-export const superAdminAccounts = pgTable("super_admin_accounts", {
-  id: varchar("id")
+export const superAdminAccounts = sqliteTable("super_admin_accounts", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
+    .$defaultFn(() => randomUUID()),
   username: text("username").notNull().unique(),
   email: text("email"),
   password: text("password").notNull(),
   name: text("name"),
   role: text("role").default("super_admin"),
-  isActive: boolean("is_active").default(true),
-  lastLoginAt: timestamp("last_login_at"),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
+  isActive: integer("is_active", { mode: "boolean" }).default(true),
+  lastLoginAt: text("last_login_at"),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").default(sql`CURRENT_TIMESTAMP`),
 });
 
-export const activityLogs = pgTable("activity_logs", {
-  id: varchar("id")
+export const activityLogs = sqliteTable("activity_logs", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  clinicId: varchar("clinic_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  clinicId: text("clinic_id").notNull().references(() => clinics.id),
   actionType: text("action_type").notNull(), // login | create_patient | create_appointment | create_bill | update_bill | delete_patient | etc
   actionUser: text("action_user"), // Clinic username or staff name
   entityType: text("entity_type"), // patient | appointment | bill | staff | etc
-  entityId: varchar("entity_id"),
+  entityId: text("entity_id"),
   description: text("description"),
   ipAddress: text("ip_address"),
   userAgent: text("user_agent"),
-  timestamp: timestamp("timestamp").defaultNow(),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  timestamp: text("timestamp").default(sql`CURRENT_TIMESTAMP`),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_activity_logs_clinic_id").on(table.clinicId),
+  })
+);
 
-export const dailyReports = pgTable("daily_reports", {
-  id: varchar("id")
+export const dailyReports = sqliteTable("daily_reports", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
+    .$defaultFn(() => randomUUID()),
   reportDate: text("report_date").notNull(), // YYYY-MM-DD
-  clinicId: varchar("clinic_id"), // NULL for platform-wide aggregate
-  metricsData: jsonb("metrics_data").notNull(), // {totalPatients, newPatients, totalAppointments, newAppointments, totalVaccinations, totalDewormings, totalBills, totalRevenue, ...}
-  createdAt: timestamp("created_at").defaultNow(),
-});
+  clinicId: text("clinic_id").references(() => clinics.id), // NULL for platform-wide aggregate
+  metricsData: text("metrics_data", { mode: "json" }).notNull(), // {totalPatients, newPatients, totalAppointments, newAppointments, totalVaccinations, totalDewormings, totalBills, totalRevenue, ...}
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
+},
+  (table) => ({
+    clinicIdIdx: index("idx_daily_reports_clinic_id").on(table.clinicId),
+  })
+);
 
-export const AdminSessions = pgTable("admin_sessions", {
-  id: varchar("id")
+export const AdminSessions = sqliteTable("admin_sessions", {
+  id: text("id")
     .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  adminId: varchar("admin_id").notNull(),
+    .$defaultFn(() => randomUUID()),
+  adminId: text("admin_id").notNull().references(() => superAdminAccounts.id),
   sessionToken: text("session_token").notNull().unique(),
   ipAddress: text("ip_address"),
   userAgent: text("user_agent"),
-  expiresAt: timestamp("expires_at").notNull(),
-  createdAt: timestamp("created_at").defaultNow(),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").default(sql`CURRENT_TIMESTAMP`),
 });
 
 /* ============================

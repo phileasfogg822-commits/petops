@@ -31,7 +31,8 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 async function createSession(clinicId: string, isDemo: boolean) {
   const token = crypto.randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-  await db.insert(localSessions).values({ token, clinicId, isDemo, expiresAt });
+  // Phase B: timestamps are TEXT ISO strings in SQLite (shared/schema.ts).
+  await db.insert(localSessions).values({ token, clinicId, isDemo, expiresAt: expiresAt.toISOString() });
   return { token, expiresAt };
 }
 
@@ -44,7 +45,7 @@ export async function validateLocalSession(token: string): Promise<LocalSession 
   const [row] = await db
     .select()
     .from(localSessions)
-    .where(and(eq(localSessions.token, token), gt(localSessions.expiresAt, new Date())))
+    .where(and(eq(localSessions.token, token), gt(localSessions.expiresAt, new Date().toISOString())))
     .limit(1);
   if (!row) return null;
   return { clinicId: row.clinicId, isDemo: row.isDemo };
@@ -154,7 +155,7 @@ router.post("/login", async (req: Request, res: Response) => {
     if (clinic.isActive === false) {
       return res.status(403).json({ error: "Account is deactivated" });
     }
-    await db.update(clinics).set({ lastLoginAt: new Date() }).where(eq(clinics.id, clinic.id));
+    await db.update(clinics).set({ lastLoginAt: new Date().toISOString() }).where(eq(clinics.id, clinic.id));
     const { token } = await createSession(clinic.id, clinic.isDemo);
     res.json({ success: true, doctor: publicClinic(clinic), token });
   } catch (error) {
