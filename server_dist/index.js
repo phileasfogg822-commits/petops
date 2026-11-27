@@ -1860,18 +1860,18 @@ var init_db = __esm({
 
 // server/index.ts
 var import_dotenv = __toESM(require("dotenv"));
-var import_express4 = __toESM(require("express"));
-var import_drizzle_orm7 = require("drizzle-orm");
+var import_express5 = __toESM(require("express"));
+var import_drizzle_orm8 = require("drizzle-orm");
 
 // server/routes.ts
 var import_node_http = require("node:http");
 var import_node_fs = require("node:fs");
-var path2 = __toESM(require("node:path"));
+var path4 = __toESM(require("node:path"));
 init_db();
-var import_node_crypto3 = __toESM(require("node:crypto"));
+var import_node_crypto4 = __toESM(require("node:crypto"));
 init_demoSeed();
 init_schema();
-var import_drizzle_orm6 = require("drizzle-orm");
+var import_drizzle_orm7 = require("drizzle-orm");
 
 // server/auth/auth.routes.ts
 var import_express = require("express");
@@ -2141,6 +2141,12 @@ var ROLE_RULES = [
   // Users & roles — admin only, every method (defense in depth: the
   // users router enforces this too).
   { method: "*", pattern: /^\/api\/users(\/|$)/, roles: ["admin"] },
+  // Export / import / backup / restore — admin only (defense in depth:
+  // the export/import router enforces requireRole('admin') too).
+  { method: "*", pattern: /^\/api\/export(\/|$)/, roles: ["admin"] },
+  { method: "*", pattern: /^\/api\/import(\/|$)/, roles: ["admin"] },
+  { method: "*", pattern: /^\/api\/backup(\/|$)/, roles: ["admin"] },
+  { method: "*", pattern: /^\/api\/restore(\/|$)/, roles: ["admin"] },
   // Demo management — admin only (demo sessions are barred separately).
   { method: "*", pattern: /^\/api\/demo\/(reset|remove)$/, roles: ["admin"] },
   // Clinic settings / config writes — admin only.
@@ -2216,12 +2222,12 @@ var DEMO_BARRED = [
   { method: "*", pattern: /^\/api\/restore(\/|$)/ }
 ];
 function enforceRouteRole(req, res) {
-  const path4 = req.path;
+  const path6 = req.path;
   const method = req.method.toUpperCase();
   const isDemo = req.sessionIsDemo === true;
   if (isDemo) {
     const barred = DEMO_BARRED.some(
-      (rule) => (rule.method === "*" || rule.method === method) && rule.pattern.test(path4)
+      (rule) => (rule.method === "*" || rule.method === method) && rule.pattern.test(path6)
     );
     if (barred) {
       res.status(403).json({ error: "Demo sessions cannot perform this action" });
@@ -2231,7 +2237,7 @@ function enforceRouteRole(req, res) {
   }
   const role = req.sessionRole;
   for (const rule of ROLE_RULES) {
-    if ((rule.method === "*" || rule.method === method) && rule.pattern.test(path4)) {
+    if ((rule.method === "*" || rule.method === method) && rule.pattern.test(path6)) {
       if (!role || !rule.roles.includes(role)) {
         res.status(403).json({ error: "Your role does not allow this action" });
         return false;
@@ -2489,6 +2495,1879 @@ router2.delete("/:id", async (req, res) => {
 });
 var users_routes_default = router2;
 
+// server/exportImport.routes.ts
+var import_express4 = require("express");
+var fs3 = __toESM(require("node:fs"));
+var os = __toESM(require("node:os"));
+var path3 = __toESM(require("node:path"));
+
+// server/backup.ts
+var fs2 = __toESM(require("node:fs"));
+var path2 = __toESM(require("node:path"));
+var import_better_sqlite33 = __toESM(require("better-sqlite3"));
+init_db();
+var REQUIRED_TABLES = [
+  "clinics",
+  "patients",
+  "staff",
+  "inventory_items",
+  "appointments",
+  "bills",
+  "vaccinations",
+  "local_sessions"
+];
+function defaultBackupPath() {
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
+  return path2.join(path2.dirname(getDbPath()), `petops-backup-${stamp}.db`);
+}
+function checkIntegrity(dbPath) {
+  const ro = new import_better_sqlite33.default(dbPath, { readonly: true });
+  try {
+    const integrityRow = ro.prepare("PRAGMA integrity_check").get();
+    const integrity = integrityRow?.integrity_check ?? "unknown";
+    const foreignKeyViolations = ro.prepare("PRAGMA foreign_key_check").all();
+    const present = new Set(
+      ro.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
+    );
+    const missingTables = REQUIRED_TABLES.filter((t) => !present.has(t));
+    return {
+      ok: integrity === "ok" && foreignKeyViolations.length === 0 && missingTables.length === 0,
+      integrity,
+      foreignKeyViolations,
+      missingTables
+    };
+  } finally {
+    ro.close();
+  }
+}
+async function backupDatabase(destPath = defaultBackupPath()) {
+  fs2.mkdirSync(path2.dirname(destPath), { recursive: true });
+  await getSqlite().backup(destPath);
+  const result = checkIntegrity(destPath);
+  if (!result.ok) {
+    throw new Error(
+      `Backup failed integrity check (${destPath}): integrity=${result.integrity}, fkViolations=${result.foreignKeyViolations.length}, missingTables=${result.missingTables.join(",")}`
+    );
+  }
+  return { path: destPath, bytes: fs2.statSync(destPath).size, integrity: result.integrity };
+}
+function restoreDatabase(backupPath) {
+  if (!fs2.existsSync(backupPath)) {
+    throw new Error(`Restore file not found: ${backupPath}`);
+  }
+  const fd = fs2.openSync(backupPath, "r");
+  try {
+    const buf = Buffer.alloc(16);
+    fs2.readSync(fd, buf, 0, 16, 0);
+    if (buf.toString("latin1") !== "SQLite format 3\0") {
+      throw new Error(`Restore file is not a SQLite database: ${backupPath}`);
+    }
+  } finally {
+    fs2.closeSync(fd);
+  }
+  const result = checkIntegrity(backupPath);
+  if (!result.ok) {
+    throw new Error(
+      `Restore file failed validation (${backupPath}): integrity=${result.integrity}, fkViolations=${result.foreignKeyViolations.length}, missingTables=${result.missingTables.join(",")}`
+    );
+  }
+  const livePath = getDbPath();
+  const previousBackupPath = `${livePath}.bak`;
+  closeDb();
+  try {
+    if (fs2.existsSync(livePath)) {
+      fs2.copyFileSync(livePath, previousBackupPath);
+    }
+    fs2.copyFileSync(backupPath, livePath);
+    const reopened = reopenDbAfterRestore();
+    getSqlite().prepare("SELECT 1").get();
+    void reopened;
+    const post = checkIntegrity(livePath);
+    if (!post.ok) {
+      throw new Error(`Restored database failed post-restore check: ${post.integrity}`);
+    }
+  } catch (err) {
+    try {
+      if (fs2.existsSync(previousBackupPath)) {
+        fs2.copyFileSync(previousBackupPath, livePath);
+      }
+      closeDb();
+      reopenDbAfterRestore();
+    } catch {
+    }
+    throw err;
+  }
+  return { path: livePath, bytes: fs2.statSync(livePath).size, previousBackupPath };
+}
+
+// server/exportImport.routes.ts
+init_db();
+init_demoSeed();
+
+// server/exportImport.ts
+var import_node_crypto3 = require("node:crypto");
+var import_sqlite_core3 = require("drizzle-orm/sqlite-core");
+var import_drizzle_orm5 = require("drizzle-orm");
+init_schema();
+init_db();
+var FORMAT_VERSION = 1;
+function toCentsExact(value) {
+  if (value === null || value === void 0) return null;
+  let text2;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    text2 = String(value);
+  } else {
+    text2 = String(value).trim();
+  }
+  if (!text2) return null;
+  text2 = text2.replace(/[£$\s]/g, "");
+  if (!text2) return null;
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(text2);
+  if (!match) {
+    const num = Number(text2);
+    if (!Number.isFinite(num)) return null;
+    return Math.round(num * 100);
+  }
+  const sign = match[1] === "-" ? -1 : 1;
+  const whole = match[2] || "0";
+  const frac = match[3] || "";
+  const centsPart = (frac + "00").slice(0, 2);
+  let cents = parseInt(whole, 10) * 100 + parseInt(centsPart, 10);
+  if (frac.length > 2 && frac[2] >= "5") cents += 1;
+  const result = sign * cents;
+  return result < 0 ? null : result;
+}
+function formatCentsText(cents) {
+  const c = typeof cents === "number" && Number.isFinite(cents) ? Math.trunc(cents) : 0;
+  const sign = c < 0 ? "-" : "";
+  const abs = Math.abs(c);
+  return `${sign}${Math.trunc(abs / 100)}.${String(abs % 100).padStart(2, "0")}`;
+}
+function remappedIdFor(sourceId, clinicId) {
+  const hex = (0, import_node_crypto3.createHash)("sha256").update(`${clinicId}:${sourceId}`).digest("hex").slice(0, 32);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+function parseCsv(text2) {
+  const src = text2.replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+  let fieldStarted = false;
+  let i = 0;
+  const pushField = () => {
+    row.push(field);
+    field = "";
+    fieldStarted = false;
+  };
+  const pushRow = () => {
+    pushField();
+    rows.push(row);
+    row = [];
+  };
+  while (i < src.length) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i += 2;
+        } else {
+          inQuotes = false;
+          i += 1;
+        }
+      } else {
+        field += ch;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"' && !fieldStarted && field === "") {
+      inQuotes = true;
+      fieldStarted = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      pushField();
+      i += 1;
+      continue;
+    }
+    if (ch === "\r") {
+      if (src[i + 1] === "\n") i += 1;
+      pushRow();
+      i += 1;
+      continue;
+    }
+    if (ch === "\n") {
+      pushRow();
+      i += 1;
+      continue;
+    }
+    field += ch;
+    fieldStarted = true;
+    i += 1;
+  }
+  if (inQuotes) throw new Error("CSV parse error: unterminated quoted field");
+  if (field !== "" || fieldStarted || row.length > 0) pushRow();
+  while (rows.length > 0) {
+    const last = rows[rows.length - 1];
+    if (last.length === 1 && last[0] === "") rows.pop();
+    else break;
+  }
+  return rows;
+}
+function csvEscape(cell) {
+  if (/[",\n\r]/.test(cell)) return `"${cell.replace(/"/g, '""')}"`;
+  return cell;
+}
+function toCsv(rows) {
+  return rows.map((r) => r.map(csvEscape).join(",")).join("\r\n") + "\r\n";
+}
+function buildTableMeta() {
+  const map = /* @__PURE__ */ new Map();
+  for (const v of Object.values(schema_exports)) {
+    if (!(0, import_drizzle_orm5.isTable)(v)) continue;
+    const cfg = (0, import_sqlite_core3.getTableConfig)(v);
+    const columns = [];
+    for (const [jsKey, col] of Object.entries(v)) {
+      const c = col;
+      if (!c || typeof c !== "object" || typeof c.getSQLType !== "function") continue;
+      if (typeof c.name !== "string") continue;
+      columns.push({
+        jsKey,
+        dbName: c.name,
+        dataType: c.dataType ?? "string",
+        notNull: !!c.notNull,
+        hasDefault: !!c.hasDefault
+      });
+    }
+    map.set(cfg.name, {
+      tableName: cfg.name,
+      table: v,
+      columns,
+      byDb: new Map(columns.map((c) => [c.dbName, c])),
+      byJs: new Map(columns.map((c) => [c.jsKey, c]))
+    });
+  }
+  return map;
+}
+var TABLE_META = buildTableMeta();
+function buildFkMeta() {
+  const map = /* @__PURE__ */ new Map();
+  for (const v of Object.values(schema_exports)) {
+    if (!(0, import_drizzle_orm5.isTable)(v)) continue;
+    const cfg = (0, import_sqlite_core3.getTableConfig)(v);
+    const fks = (cfg.foreignKeys ?? []).map((fk) => {
+      const r = fk.reference();
+      return {
+        columns: r.columns.map((c) => c.name),
+        foreignTable: (0, import_drizzle_orm5.getTableName)(r.foreignTable),
+        foreignColumns: r.foreignColumns.map((c) => c.name)
+      };
+    });
+    map.set(cfg.name, fks);
+  }
+  return map;
+}
+var FK_META = buildFkMeta();
+var MONEY_COLUMNS = {
+  inventory_items: ["price"],
+  prescription_items: ["unit_price", "line_total"],
+  archived_prescription_items: ["unit_price", "line_total"],
+  bill_items: ["unit_price", "discount_amount", "line_total"],
+  archived_bill_items: ["unit_price", "discount_amount", "line_total"],
+  bills: ["subtotal", "discount", "tax", "total", "paid_amount", "balance_amount", "insurance_claim_amount"],
+  archived_bills: ["subtotal", "discount", "tax", "total", "paid_amount", "balance_amount", "insurance_claim_amount"],
+  walkin_invoices: ["subtotal", "discount", "tax", "total", "paid_amount", "balance_amount", "insurance_claim_amount"],
+  walkin_invoice_items: ["unit_price", "discount_amount", "line_total"],
+  walkin_estimates: ["subtotal", "discount", "tax", "total"],
+  walkin_estimate_items: ["unit_price", "discount_amount", "line_total"],
+  vaccinations: ["cost", "admin_fee", "total"],
+  archived_vaccinations: ["cost", "admin_fee", "total"],
+  dewormings: ["cost", "admin_fee"],
+  archived_dewormings: ["cost", "admin_fee"],
+  estimates: ["total"],
+  archived_estimates: ["total"],
+  pet_insurance: ["deductible_amount", "annual_limit"],
+  insurance_claims: ["claim_amount"]
+};
+var PERCENT_COLUMNS = {
+  bill_items: ["discount_percent"],
+  archived_bill_items: ["discount_percent"],
+  bills: ["discount_percent", "tax_percent", "insurance_coverage_percent"],
+  archived_bills: ["discount_percent", "tax_percent", "insurance_coverage_percent"],
+  walkin_invoices: ["discount_percent", "tax_percent", "insurance_coverage_percent"],
+  walkin_invoice_items: ["discount_percent"],
+  walkin_estimates: ["discount_percent", "tax_percent"],
+  walkin_estimate_items: ["discount_percent"],
+  pet_insurance: ["co_pay_percentage"]
+};
+var MONEY_SET = new Map(
+  Object.entries(MONEY_COLUMNS).map(([t, cols]) => [t, new Set(cols)])
+);
+var PERCENT_SET = new Map(
+  Object.entries(PERCENT_COLUMNS).map(([t, cols]) => [t, new Set(cols)])
+);
+function isMoneyColumn(table, dbName) {
+  return MONEY_SET.get(table)?.has(dbName) ?? false;
+}
+function isPercentColumn(table, dbName) {
+  return PERCENT_SET.get(table)?.has(dbName) ?? false;
+}
+var EXPORT_TABLES = [
+  "clinics",
+  "staff",
+  "inventory_items",
+  "patients",
+  "appointments",
+  "prescriptions",
+  "prescription_items",
+  "bills",
+  "bill_items",
+  "vaccinations",
+  "dewormings",
+  "diagnoses",
+  "procedures",
+  "reminders",
+  "broadcasts",
+  "home_announcements",
+  "app_config",
+  "estimates",
+  "walkin_invoices",
+  "walkin_invoice_items",
+  "walkin_estimates",
+  "walkin_estimate_items",
+  "pet_insurance",
+  "insurance_documents",
+  "insurance_claims"
+];
+var ARCHIVED_TABLES = [
+  "archived_patients",
+  "archived_prescriptions",
+  "archived_prescription_items",
+  "archived_appointments",
+  "archived_bills",
+  "archived_bill_items",
+  "archived_vaccinations",
+  "archived_dewormings",
+  "archived_diagnoses",
+  "archived_procedures",
+  "archived_reminders",
+  "archived_estimates"
+];
+var NEVER_TABLES = [
+  "local_sessions",
+  "users",
+  "google_calendar_tokens",
+  "google_calendar_events",
+  "super_admin_accounts",
+  "activity_logs",
+  "daily_reports",
+  "admin_sessions"
+];
+var CHILD_PARENT = {
+  bill_items: { parentTable: "bills", parentKeyDb: "bill_id", parentKeyJs: "billId" },
+  archived_bill_items: { parentTable: "archived_bills", parentKeyDb: "bill_id", parentKeyJs: "billId" },
+  prescription_items: { parentTable: "prescriptions", parentKeyDb: "prescription_id", parentKeyJs: "prescriptionId" },
+  archived_prescription_items: { parentTable: "archived_prescriptions", parentKeyDb: "prescription_id", parentKeyJs: "prescriptionId" },
+  walkin_invoice_items: { parentTable: "walkin_invoices", parentKeyDb: "invoice_id", parentKeyJs: "invoiceId" },
+  walkin_estimate_items: { parentTable: "walkin_estimates", parentKeyDb: "estimate_id", parentKeyJs: "estimateId" }
+};
+var ImportValidationError = class extends Error {
+  failures;
+  constructor(failures) {
+    super(`Import validation failed: ${failures.length} row(s) rejected`);
+    this.name = "ImportValidationError";
+    this.failures = failures;
+  }
+};
+function writeAudit(clinicId, actionType, userId, entityType, entityId, description) {
+  try {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    getSqlite().prepare(
+      `INSERT INTO activity_logs (id, clinic_id, action_type, action_user, entity_type, entity_id, description, timestamp, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run((0, import_node_crypto3.randomUUID)(), clinicId, actionType, userId ?? null, entityType ?? null, entityId ?? null, description, now, now);
+  } catch (err) {
+    console.error("[exportImport] audit write failed:", err);
+  }
+}
+function isMissing(v) {
+  return v === void 0 || v === null || typeof v === "string" && v.trim() === "";
+}
+function coerceBool(value) {
+  if (value === true || value === 1 || value === "1") return 1;
+  if (value === false || value === 0 || value === "0") return 0;
+  if (typeof value === "string") {
+    const t = value.trim().toLowerCase();
+    if (t === "true" || t === "yes" || t === "y") return 1;
+    if (t === "false" || t === "no" || t === "n") return 0;
+  }
+  return null;
+}
+var DATE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+function normalizeDate(value) {
+  if (typeof value !== "string") return null;
+  const text2 = value.trim();
+  if (!DATE_RE.test(text2)) return null;
+  const d = new Date(text2.replace(" ", "T"));
+  if (Number.isNaN(d.getTime())) return null;
+  const datePart = text2.slice(0, 10);
+  const y = Number(datePart.slice(0, 4));
+  const m = Number(datePart.slice(5, 7));
+  const day = Number(datePart.slice(8, 10));
+  const check2 = new Date(Date.UTC(y, m - 1, day));
+  if (check2.getUTCFullYear() !== y || check2.getUTCMonth() !== m - 1 || check2.getUTCDate() !== day) {
+    return null;
+  }
+  if (text2.length === 10) return datePart;
+  const timeMatch = /[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(text2);
+  if (!timeMatch) return datePart;
+  const hh = Number(timeMatch[1]);
+  const mm = Number(timeMatch[2]);
+  const ss = Number(timeMatch[3] ?? "0");
+  if (hh > 23 || mm > 59 || ss > 59) return null;
+  return `${datePart} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+}
+function normalizeRowForDb(tableName, record, clinicId, failures, rowNum, tableLabel) {
+  const meta = TABLE_META.get(tableName);
+  if (!meta) {
+    failures.push({ row: rowNum, table: tableLabel ?? tableName, reason: `Unknown table '${tableName}'` });
+    return null;
+  }
+  const fail = (column, reason) => {
+    failures.push({ row: rowNum, table: tableLabel ?? tableName, column, reason });
+  };
+  for (const key of Object.keys(record)) {
+    if (!meta.byDb.has(key)) {
+      fail(key, `Unknown column '${key}' for table '${tableName}'`);
+    }
+  }
+  const out = {};
+  const idRaw = record["id"];
+  out["id"] = typeof idRaw === "string" && idRaw.trim() !== "" ? idRaw.trim() : (0, import_node_crypto3.randomUUID)();
+  if (meta.byDb.has("clinic_id")) out["clinic_id"] = clinicId;
+  for (const col of meta.columns) {
+    const dbName = col.dbName;
+    if (dbName === "id" || dbName === "clinic_id") continue;
+    const raw = record[dbName];
+    if (isMissing(raw)) {
+      if (col.notNull && !col.hasDefault) {
+        fail(dbName, `Missing required value for '${dbName}'`);
+      }
+      continue;
+    }
+    if (isMoneyColumn(tableName, dbName) || isPercentColumn(tableName, dbName)) {
+      const cents = toCentsExact(raw);
+      if (cents === null) {
+        fail(dbName, `Invalid money value '${String(raw)}' \u2014 use a decimal like 1250.00`);
+      } else {
+        out[dbName] = cents;
+      }
+      continue;
+    }
+    if (col.dataType === "boolean") {
+      const b = coerceBool(raw);
+      if (b === null) fail(dbName, `Invalid yes/no value '${String(raw)}'`);
+      else out[dbName] = b;
+      continue;
+    }
+    if (col.dataType === "json") {
+      if (raw === null) {
+        out[dbName] = null;
+      } else if (typeof raw === "object") {
+        out[dbName] = JSON.stringify(raw);
+      } else if (typeof raw === "string") {
+        try {
+          JSON.parse(raw);
+          out[dbName] = raw;
+        } catch {
+          out[dbName] = JSON.stringify(raw);
+        }
+      } else {
+        out[dbName] = JSON.stringify(raw);
+      }
+      continue;
+    }
+    if (col.dataType === "number") {
+      const n = typeof raw === "number" ? raw : /^-?\d+$/.test(String(raw).trim()) ? parseInt(String(raw).trim(), 10) : NaN;
+      if (!Number.isInteger(n)) fail(dbName, `Invalid whole number '${String(raw)}'`);
+      else out[dbName] = n;
+      continue;
+    }
+    if (typeof raw === "string") {
+      out[dbName] = raw;
+    } else if (typeof raw === "number" || typeof raw === "boolean") {
+      out[dbName] = String(raw);
+    } else {
+      fail(dbName, `Invalid text value for '${dbName}'`);
+    }
+  }
+  for (const ts of ["created_at", "updated_at"]) {
+    if (typeof record[ts] === "string" && record[ts].trim() !== "") {
+      out[ts] = record[ts].trim();
+    }
+  }
+  return out;
+}
+function encodeValue(tableName, dbName, value) {
+  const meta = TABLE_META.get(tableName)?.byDb.get(dbName);
+  if (value === null || value === void 0) return null;
+  if (meta?.dataType === "json") {
+    return typeof value === "string" ? value : JSON.stringify(value);
+  }
+  return value;
+}
+function upsertRow(tableName, row) {
+  const sqlite2 = getSqlite();
+  const cols = Object.keys(row);
+  if (cols.length === 0) return;
+  const placeholders = cols.map(() => "?").join(", ");
+  const assignments = cols.filter((c) => c !== "id").map((c) => `"${c}" = excluded."${c}"`).join(", ");
+  const sql6 = assignments.length > 0 ? `INSERT INTO "${tableName}" (${cols.map((c) => `"${c}"`).join(", ")}) VALUES (${placeholders}) ON CONFLICT("id") DO UPDATE SET ${assignments}` : `INSERT OR IGNORE INTO "${tableName}" (${cols.map((c) => `"${c}"`).join(", ")}) VALUES (${placeholders})`;
+  sqlite2.prepare(sql6).run(...cols.map((c) => encodeValue(tableName, c, row[c])));
+}
+function insertRow(tableName, row) {
+  const sqlite2 = getSqlite();
+  const cols = Object.keys(row);
+  const placeholders = cols.map(() => "?").join(", ");
+  sqlite2.prepare(
+    `INSERT INTO "${tableName}" (${cols.map((c) => `"${c}"`).join(", ")}) VALUES (${placeholders})`
+  ).run(...cols.map((c) => encodeValue(tableName, c, row[c])));
+}
+function owningClinicOf(tableName, id) {
+  const sqlite2 = getSqlite();
+  const child = CHILD_PARENT[tableName];
+  if (child) {
+    const row = sqlite2.prepare(
+      `SELECT p."clinic_id" AS clinic_id FROM "${tableName}" c JOIN "${child.parentTable}" p ON p."id" = c."${child.parentKeyDb}" WHERE c."id" = ?`
+    ).get(id);
+    return row?.clinic_id ?? null;
+  }
+  const meta = TABLE_META.get(tableName);
+  if (meta?.byDb.has("clinic_id")) {
+    const row = sqlite2.prepare(`SELECT "clinic_id" FROM "${tableName}" WHERE "id" = ?`).get(id);
+    return row?.clinic_id ?? null;
+  }
+  return null;
+}
+function rowExists(tableName, id) {
+  const row = getSqlite().prepare(`SELECT 1 AS one FROM "${tableName}" WHERE "id" = ?`).get(id);
+  return !!row;
+}
+function readTableRows(tableName, clinicId) {
+  const sqlite2 = getSqlite();
+  const meta = TABLE_META.get(tableName);
+  if (!meta) return [];
+  let rawRows;
+  const child = CHILD_PARENT[tableName];
+  if (child) {
+    rawRows = sqlite2.prepare(
+      `SELECT c.* FROM "${tableName}" c JOIN "${child.parentTable}" p ON p."id" = c."${child.parentKeyDb}" WHERE p."clinic_id" = ?`
+    ).all(clinicId);
+  } else if (tableName === "clinics") {
+    rawRows = sqlite2.prepare(`SELECT * FROM "clinics" WHERE "id" = ?`).all(clinicId);
+  } else {
+    rawRows = sqlite2.prepare(`SELECT * FROM "${tableName}" WHERE "clinic_id" = ?`).all(clinicId);
+  }
+  return rawRows.map((raw) => {
+    const out = {};
+    for (const [dbName, value] of Object.entries(raw)) {
+      const col = meta.byDb.get(dbName);
+      if (value === null || value === void 0) {
+        out[dbName] = null;
+        continue;
+      }
+      if (col?.dataType === "json" && typeof value === "string") {
+        try {
+          out[dbName] = JSON.parse(value);
+        } catch {
+          out[dbName] = value;
+        }
+      } else if (col?.dataType === "boolean") {
+        out[dbName] = value === 1 || value === true;
+      } else if (isMoneyColumn(tableName, dbName) || isPercentColumn(tableName, dbName)) {
+        out[dbName] = formatCentsText(value);
+      } else {
+        out[dbName] = value;
+      }
+    }
+    return out;
+  });
+}
+function buildFullExport(clinicId, userId, appVersion2) {
+  const sqlite2 = getSqlite();
+  const clinic = sqlite2.prepare(`SELECT "name", "is_demo" FROM "clinics" WHERE "id" = ?`).get(clinicId);
+  const tables = {};
+  const archived = {};
+  const counts = {};
+  for (const tableName of EXPORT_TABLES) {
+    const rows = readTableRows(tableName, clinicId);
+    if (tableName === "clinics") {
+      for (const row of rows) {
+        delete row["password"];
+        row["passwordHashPresent"] = true;
+      }
+    }
+    tables[tableName] = rows;
+    counts[tableName] = rows.length;
+  }
+  for (const tableName of ARCHIVED_TABLES) {
+    const rows = readTableRows(tableName, clinicId);
+    archived[tableName] = rows;
+    counts[tableName] = rows.length;
+  }
+  return {
+    formatVersion: FORMAT_VERSION,
+    appVersion: appVersion2,
+    clinicId,
+    clinicName: clinic?.name ?? "",
+    isDemo: false,
+    exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    exportedByUserId: userId,
+    tables,
+    archived,
+    counts
+  };
+}
+function importFullBundle(bundle, clinicId, userId) {
+  const failures = [];
+  const skipped = [];
+  const warnings = [];
+  if (!bundle || typeof bundle !== "object") {
+    throw new ImportValidationError([{ reason: "Import file is not a JSON object" }]);
+  }
+  const b = bundle;
+  if (b["formatVersion"] !== FORMAT_VERSION) {
+    failures.push({ reason: `Unsupported formatVersion '${String(b["formatVersion"])}' \u2014 expected ${FORMAT_VERSION}` });
+  }
+  if (b["isDemo"] === true) {
+    failures.push({ reason: "This bundle is stamped isDemo: true (demo data) and can never be imported into a real clinic" });
+  }
+  if (typeof b["clinicId"] !== "string" || b["clinicId"].trim() === "") {
+    failures.push({ reason: "Bundle has no clinicId in its manifest" });
+  }
+  const tablesRaw = b["tables"];
+  if (!tablesRaw || typeof tablesRaw !== "object" || Array.isArray(tablesRaw)) {
+    failures.push({ reason: "Bundle has no 'tables' object" });
+  }
+  const archivedRaw = b["archived"];
+  if (archivedRaw !== void 0 && (typeof archivedRaw !== "object" || archivedRaw === null || Array.isArray(archivedRaw))) {
+    failures.push({ reason: "Bundle 'archived' section must be an object" });
+  }
+  const tables = tablesRaw ?? {};
+  const archived = archivedRaw ?? {};
+  for (const key of Object.keys(tables)) {
+    if (NEVER_TABLES.includes(key)) {
+      failures.push({ table: key, reason: `Table '${key}' is never importable (sessions/credentials/secrets)` });
+    } else if (!EXPORT_TABLES.includes(key)) {
+      failures.push({ table: key, reason: `Unknown table '${key}' in bundle` });
+    } else if (!Array.isArray(tables[key])) {
+      failures.push({ table: key, reason: `Table '${key}' must be an array of rows` });
+    }
+  }
+  for (const key of Object.keys(archived)) {
+    if (NEVER_TABLES.includes(key)) {
+      failures.push({ table: key, reason: `Table '${key}' is never importable (sessions/credentials/secrets)` });
+    } else if (!ARCHIVED_TABLES.includes(key)) {
+      failures.push({ table: key, reason: `Unknown archived table '${key}' in bundle` });
+    } else if (!Array.isArray(archived[key])) {
+      failures.push({ table: key, reason: `Table '${key}' must be an array of rows` });
+    }
+  }
+  for (const t of EXPORT_TABLES) {
+    if (!(t in tables)) {
+      failures.push({ table: t, reason: `Missing required table '${t}' in bundle` });
+    }
+  }
+  if (failures.length > 0) throw new ImportValidationError(failures);
+  const prepared = /* @__PURE__ */ new Map();
+  const bundleIds = /* @__PURE__ */ new Map();
+  const sourceClinicId = b["clinicId"];
+  for (const tableName of [...EXPORT_TABLES, ...ARCHIVED_TABLES]) {
+    const rawRows = (tableName.startsWith("archived_") ? archived : tables)[tableName] ?? [];
+    const rows = [];
+    const ids = /* @__PURE__ */ new Set();
+    rawRows.forEach((raw, idx) => {
+      const rowNum = idx + 1;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        failures.push({ table: tableName, row: rowNum, reason: "Row is not an object" });
+        return;
+      }
+      const record = { ...raw };
+      if (tableName === "clinics") {
+        delete record["passwordHashPresent"];
+        delete record["password"];
+      }
+      const norm = normalizeRowForDb(tableName, record, clinicId, failures, rowNum, tableName);
+      if (!norm) return;
+      if (tableName === "clinics") {
+        const dropIdx = failures.findIndex(
+          (f) => f.table === tableName && f.row === rowNum && f.column === "password"
+        );
+        if (dropIdx >= 0) failures.splice(dropIdx, 1);
+      }
+      const id = String(norm["id"]);
+      if (ids.has(id)) {
+        failures.push({ table: tableName, row: rowNum, reason: `Duplicate id '${id}' in this file` });
+        return;
+      }
+      ids.add(id);
+      rows.push(norm);
+    });
+    prepared.set(tableName, rows);
+    bundleIds.set(tableName, ids);
+  }
+  if (failures.length > 0) throw new ImportValidationError(failures);
+  const idRemap = /* @__PURE__ */ new Map();
+  const remappedCounts = /* @__PURE__ */ new Map();
+  for (const tableName of [...EXPORT_TABLES, ...ARCHIVED_TABLES]) {
+    if (tableName === "clinics") continue;
+    const tableRemap = /* @__PURE__ */ new Map();
+    for (const row of prepared.get(tableName) ?? []) {
+      const oldId = String(row["id"]);
+      const owner = owningClinicOf(tableName, oldId);
+      if (owner !== null && owner !== clinicId) {
+        let newId = remappedIdFor(oldId, clinicId);
+        if (rowExists(tableName, newId) && owningClinicOf(tableName, newId) !== clinicId) {
+          newId = (0, import_node_crypto3.randomUUID)();
+          while (rowExists(tableName, newId)) newId = (0, import_node_crypto3.randomUUID)();
+        }
+        tableRemap.set(oldId, newId);
+        row["id"] = newId;
+        remappedCounts.set(tableName, (remappedCounts.get(tableName) ?? 0) + 1);
+      }
+    }
+    if (tableRemap.size > 0) idRemap.set(tableName, tableRemap);
+  }
+  for (const [tableName, n] of remappedCounts) {
+    warnings.push(
+      `${n} id(s) in '${tableName}' already existed in another clinic on this install and were given fresh ids (values unchanged)`
+    );
+  }
+  const sqlite2 = getSqlite();
+  const resolveFinalId = (foreignTable, value) => idRemap.get(foreignTable)?.get(value) ?? value;
+  const targetExists = (foreignTable, value) => {
+    if (bundleIds.get(foreignTable)?.has(value)) return true;
+    const meta = TABLE_META.get(foreignTable);
+    if (!meta) return false;
+    if (foreignTable === "clinics") return value === clinicId;
+    const child = CHILD_PARENT[foreignTable];
+    if (child) {
+      const hit2 = sqlite2.prepare(
+        `SELECT 1 AS one FROM "${foreignTable}" c JOIN "${child.parentTable}" p ON p."id" = c."${child.parentKeyDb}" WHERE c."id" = ? AND p."clinic_id" = ?`
+      ).get(value, clinicId);
+      return !!hit2;
+    }
+    if (meta.byDb.has("clinic_id")) {
+      const hit2 = sqlite2.prepare(`SELECT 1 AS one FROM "${foreignTable}" WHERE "id" = ? AND "clinic_id" = ?`).get(value, clinicId);
+      return !!hit2;
+    }
+    const hit = sqlite2.prepare(`SELECT 1 AS one FROM "${foreignTable}" WHERE "id" = ?`).get(value);
+    return !!hit;
+  };
+  for (const tableName of [...EXPORT_TABLES, ...ARCHIVED_TABLES]) {
+    if (tableName === "clinics") continue;
+    const fks = FK_META.get(tableName) ?? [];
+    (prepared.get(tableName) ?? []).forEach((row, idx) => {
+      for (const fk of fks) {
+        if (fk.foreignTable === "clinics") continue;
+        for (const col of fk.columns) {
+          const value = row[col];
+          if (value === null || value === void 0) continue;
+          const finalId = resolveFinalId(fk.foreignTable, String(value));
+          if (!targetExists(fk.foreignTable, String(value)) && !targetExists(fk.foreignTable, finalId)) {
+            failures.push({
+              table: tableName,
+              row: idx + 1,
+              column: col,
+              reason: `References missing ${fk.foreignTable} id '${String(value)}' (not in this file or this clinic)`
+            });
+          } else if (finalId !== String(value)) {
+            row[col] = finalId;
+          }
+        }
+      }
+    });
+  }
+  if (failures.length > 0) throw new ImportValidationError(failures);
+  const report = [];
+  const run = sqlite2.transaction(() => {
+    for (const tableName of [...EXPORT_TABLES, ...ARCHIVED_TABLES]) {
+      const rows = prepared.get(tableName) ?? [];
+      if (tableName === "clinics") {
+        const sourceRow = rows.find((r) => String(r["id"]) === sourceClinicId) ?? rows[0];
+        if (sourceRow && typeof sourceRow["name"] === "string") {
+          sqlite2.prepare(`UPDATE "clinics" SET "name" = ? WHERE "id" = ?`).run(sourceRow["name"], clinicId);
+          report.push({ table: tableName, inserted: 0, updated: 1, skipped: rows.length > 1 ? rows.length - 1 : 0, remapped: 0 });
+          if (rows.length > 1) {
+            warnings.push(`Bundle contained ${rows.length} clinics rows; only the manifest clinic's name was applied`);
+          }
+        } else if (rows.length > 0) {
+          report.push({ table: tableName, inserted: 0, updated: 0, skipped: rows.length, remapped: 0 });
+          warnings.push("Clinics row in bundle had no usable name \u2014 clinic name left unchanged");
+        } else {
+          report.push({ table: tableName, inserted: 0, updated: 0, skipped: 0, remapped: 0 });
+        }
+        continue;
+      }
+      let inserted = 0;
+      let updated = 0;
+      if (tableName === "app_config" && rows.length > 0) {
+        sqlite2.prepare(`DELETE FROM "app_config" WHERE "clinic_id" = ?`).run(clinicId);
+      }
+      for (const row of rows) {
+        const existed = rowExists(tableName, String(row["id"]));
+        upsertRow(tableName, row);
+        if (existed) updated += 1;
+        else inserted += 1;
+      }
+      report.push({ table: tableName, inserted, updated, skipped: 0, remapped: remappedCounts.get(tableName) ?? 0 });
+    }
+    const violations = sqlite2.prepare("PRAGMA foreign_key_check").all();
+    if (violations.length > 0) {
+      throw new Error(`Import violates foreign keys: ${JSON.stringify(violations.slice(0, 5))}`);
+    }
+  });
+  try {
+    run();
+  } catch (err) {
+    if (err instanceof ImportValidationError) throw err;
+    throw new ImportValidationError([
+      { reason: `Import failed during write (nothing was saved): ${err.message}` }
+    ]);
+  }
+  const total = report.reduce((n, r) => n + r.inserted + r.updated, 0);
+  writeAudit(
+    clinicId,
+    "import",
+    userId,
+    "full_bundle",
+    null,
+    `Full data import: ${total} rows across ${report.filter((r) => r.inserted + r.updated > 0).length} tables` + (warnings.length ? `; warnings: ${warnings.join("; ")}` : "")
+  );
+  return { clinicId, tables: report, skipped, warnings };
+}
+var SAMPLE_PATIENT = "Bella|03001234567";
+var SAMPLE_STAFF = "Ayesha Khan";
+var SAMPLE_BARCODE = "8901234567890";
+var ID_COL = { key: "id", type: "text", sample: "" };
+var CSV_ENTITIES = {
+  staff: {
+    entity: "staff",
+    label: "Staff",
+    table: "staff",
+    columns: [
+      ID_COL,
+      { key: "name", required: true, type: "text", sample: "Ayesha Khan" },
+      { key: "role", required: true, type: "text", sample: "doctor" },
+      { key: "email", type: "text", sample: "ayesha@clinic.pk" },
+      { key: "phone", type: "text", sample: "03001234567" },
+      { key: "isActive", type: "bool", sample: "true" }
+    ]
+  },
+  inventory: {
+    entity: "inventory",
+    label: "Products / Inventory",
+    table: "inventory_items",
+    columns: [
+      ID_COL,
+      { key: "type", required: true, type: "text", sample: "medicine" },
+      { key: "name", required: true, type: "text", sample: "Amoxicillin 250mg" },
+      { key: "price", required: true, type: "money", sample: "450.00" },
+      { key: "category", type: "text", sample: "Antibiotics" },
+      { key: "barcode", type: "text", sample: SAMPLE_BARCODE },
+      { key: "stockQty", type: "int", sample: "100", min: 0 },
+      { key: "minStock", type: "int", sample: "10", min: 0 },
+      { key: "isActive", type: "bool", sample: "true" }
+    ]
+  },
+  patients: {
+    entity: "patients",
+    label: "Patients (pets)",
+    table: "patients",
+    columns: [
+      ID_COL,
+      { key: "petName", required: true, type: "text", sample: "Bella" },
+      { key: "species", required: true, type: "text", sample: "Dog" },
+      { key: "breed", type: "text", sample: "Labrador" },
+      { key: "dob", type: "date", sample: "2023-05-01" },
+      { key: "gender", type: "text", sample: "Female" },
+      { key: "weight", type: "text", sample: "24" },
+      { key: "weightUnit", type: "text", sample: "kg" },
+      { key: "color", type: "text", sample: "Golden" },
+      { key: "microchipId", type: "text", sample: "900123456789012" },
+      { key: "neutered", type: "bool", sample: "true" },
+      { key: "ownerName", required: true, type: "text", sample: "Ahmed Raza" },
+      { key: "ownerPhone", type: "text", sample: "03001234567" },
+      { key: "ownerEmail", type: "text", sample: "ahmed@example.com" },
+      { key: "ownerAddress", type: "text", sample: "12 Main Street, Islamabad" },
+      { key: "ownerAddressStructured", type: "json", sample: '{"street":"12 Main Street","city":"Islamabad"}' },
+      { key: "emergencyContact", type: "json", sample: '{"name":"Sara Raza","phone":"03009876543"}' },
+      { key: "assignedStaffId", required: true, type: "fkStaff", sample: SAMPLE_STAFF },
+      { key: "registrationDate", type: "date", sample: "2026-02-01" },
+      { key: "status", type: "text", sample: "active" },
+      { key: "medicalAlerts", type: "json", sample: '["allergy: penicillin"]' },
+      { key: "allergies", type: "json", sample: '["penicillin"]' },
+      { key: "chronicConditions", type: "json", sample: "[]" },
+      { key: "behavioralWarnings", type: "json", sample: "[]" },
+      { key: "vaccinated", type: "bool", sample: "true" },
+      { key: "insurance", type: "json", sample: '{"provider":"PetCare","policy":"PC-1001"}' }
+    ]
+  },
+  home_announcements: {
+    entity: "home_announcements",
+    label: "Home announcements",
+    table: "home_announcements",
+    columns: [
+      ID_COL,
+      { key: "title", required: true, type: "text", sample: "Eid timings" },
+      { key: "message", type: "text", sample: "The clinic closes early on Eid day." },
+      { key: "priority", type: "int", sample: "1", min: 0 },
+      { key: "isActive", type: "bool", sample: "true" }
+    ]
+  },
+  broadcasts: {
+    entity: "broadcasts",
+    label: "Broadcasts",
+    table: "broadcasts",
+    columns: [
+      ID_COL,
+      { key: "title", required: true, type: "text", sample: "Free vaccination camp" },
+      { key: "description", type: "text", sample: "Free rabies vaccinations all weekend." },
+      { key: "type", type: "text", sample: "announcement" },
+      { key: "startDate", required: true, type: "date", sample: "2026-03-01" },
+      { key: "endDate", type: "date", sample: "2026-03-31" },
+      { key: "active", type: "bool", sample: "true" }
+    ]
+  },
+  appointments: {
+    entity: "appointments",
+    label: "Appointments",
+    table: "appointments",
+    columns: [
+      ID_COL,
+      { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "scheduledAt", type: "date", sample: "2026-03-01 10:00:00" },
+      { key: "type", type: "text", sample: "checkup" },
+      { key: "assignedStaff", type: "text", sample: SAMPLE_STAFF },
+      { key: "notes", type: "text", sample: "Annual checkup" },
+      { key: "status", type: "text", sample: "scheduled" }
+    ]
+  },
+  prescriptions: {
+    entity: "prescriptions",
+    label: "Prescriptions",
+    table: "prescriptions",
+    columns: [
+      ID_COL,
+      { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "medicineName", required: true, type: "text", sample: "Amoxicillin" },
+      { key: "staffId", required: true, type: "fkStaff", sample: SAMPLE_STAFF },
+      { key: "dosage", type: "text", sample: "250mg" },
+      { key: "frequency", type: "text", sample: "Twice daily" },
+      { key: "duration", type: "text", sample: "7 days" },
+      { key: "date", type: "date", sample: "2026-03-01" },
+      { key: "status", type: "text", sample: "active" },
+      { key: "medications", type: "json", sample: '[{"name":"Amoxicillin","dosage":"250mg"}]' },
+      { key: "diagnosis", type: "text", sample: "Skin infection" },
+      { key: "notes", type: "text", sample: "Give with food" }
+    ]
+  },
+  vaccinations: {
+    entity: "vaccinations",
+    label: "Vaccinations",
+    table: "vaccinations",
+    columns: [
+      ID_COL,
+      { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "staffId", required: true, type: "fkStaff", sample: SAMPLE_STAFF },
+      { key: "vaccineName", required: true, type: "text", sample: "Rabies" },
+      { key: "vaccineId", type: "fkInventory", sample: "" },
+      { key: "cost", type: "money", sample: "1500.00" },
+      { key: "adminFee", type: "money", sample: "200.00" },
+      { key: "total", type: "money", sample: "1700.00" },
+      { key: "adminDate", type: "date", sample: "2026-03-01" },
+      { key: "batch", type: "text", sample: "RB-2026-011" },
+      { key: "nextDueDate", type: "date", sample: "2027-03-01" },
+      { key: "category", type: "text", sample: "core" },
+      { key: "status", type: "text", sample: "completed" },
+      { key: "items", type: "json", sample: "[]" },
+      { key: "quantity", type: "int", sample: "1", min: 0 },
+      { key: "billable", type: "bool", sample: "true" }
+    ]
+  },
+  dewormings: {
+    entity: "dewormings",
+    label: "Dewormings",
+    table: "dewormings",
+    columns: [
+      ID_COL,
+      { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "staffId", required: true, type: "fkStaff", sample: SAMPLE_STAFF },
+      { key: "productName", required: true, type: "text", sample: "Drontal" },
+      { key: "dewormingName", required: true, type: "text", sample: "Deworming" },
+      { key: "dewormingId", type: "fkInventory", sample: "" },
+      { key: "cost", type: "money", sample: "800.00" },
+      { key: "adminFee", type: "money", sample: "100.00" },
+      { key: "adminDate", type: "date", sample: "2026-03-01" },
+      { key: "nextDueDate", type: "date", sample: "2026-06-01" },
+      { key: "type", type: "text", sample: "tablet" },
+      { key: "batch", type: "text", sample: "DW-2026-004" },
+      { key: "items", type: "json", sample: "[]" },
+      { key: "billable", type: "bool", sample: "true" }
+    ]
+  },
+  diagnoses: {
+    entity: "diagnoses",
+    label: "Diagnoses",
+    table: "diagnoses",
+    columns: [
+      ID_COL,
+      { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "diagnosisName", required: true, type: "text", sample: "Gastritis" },
+      { key: "diagnosis", type: "text", sample: "Mild gastritis" },
+      { key: "date", type: "date", sample: "2026-03-01" },
+      { key: "diagnosedBy", type: "text", sample: SAMPLE_STAFF },
+      { key: "subjective", type: "json", sample: '{"notes":"Eating well"}' },
+      { key: "objective", type: "json", sample: '{"temperature":"38.5"}' },
+      { key: "differentials", type: "json", sample: '["gastritis"]' },
+      { key: "attachments", type: "json", sample: "[]" },
+      { key: "notes", type: "text", sample: "Recheck in one week" }
+    ]
+  },
+  procedures: {
+    entity: "procedures",
+    label: "Procedures",
+    table: "procedures",
+    columns: [
+      ID_COL,
+      { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "procedureName", required: true, type: "text", sample: "Dental cleaning" },
+      { key: "performedBy", type: "text", sample: SAMPLE_STAFF },
+      { key: "category", type: "text", sample: "dental" },
+      { key: "procedureItems", type: "json", sample: '[{"name":"Dental cleaning","price":5000}]' },
+      { key: "usedInventoryIds", type: "json", sample: "[]" },
+      { key: "durationMinutes", type: "int", sample: "45", min: 0 },
+      { key: "outcome", type: "text", sample: "Successful" },
+      { key: "scheduledAt", type: "date", sample: "2026-03-01 10:00:00" },
+      { key: "status", type: "text", sample: "completed" },
+      { key: "notes", type: "text", sample: "" }
+    ]
+  },
+  reminders: {
+    entity: "reminders",
+    label: "Reminders",
+    table: "reminders",
+    columns: [
+      ID_COL,
+      { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "reminderType", required: true, type: "text", sample: "vaccination" },
+      { key: "reminderDate", required: true, type: "date", sample: "2026-03-05" },
+      { key: "message", type: "text", sample: "Rabies booster due" },
+      { key: "status", type: "text", sample: "pending" },
+      { key: "tomorrow", type: "bool", sample: "false" }
+    ]
+  },
+  bills: {
+    entity: "bills",
+    label: "Bills (+ lines)",
+    table: "bills",
+    columns: [],
+    headerLines: {
+      headerKind: "bill",
+      headerColumns: [
+        ID_COL,
+        { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+        { key: "staffId", required: true, type: "fkStaff", sample: SAMPLE_STAFF },
+        { key: "subtotal", required: true, type: "money", sample: "4500.00" },
+        { key: "discount", type: "money", sample: "0.00" },
+        { key: "discountPercent", type: "percent", sample: "0" },
+        { key: "tax", type: "money", sample: "0.00" },
+        { key: "taxPercent", type: "percent", sample: "0" },
+        { key: "total", required: true, type: "money", sample: "4500.00" },
+        { key: "paidAmount", type: "money", sample: "4500.00" },
+        { key: "balanceAmount", type: "money", sample: "0.00" },
+        { key: "status", type: "text", sample: "paid" },
+        { key: "date", type: "date", sample: "2026-03-01" },
+        { key: "time", type: "text", sample: "10:00" },
+        { key: "paymentMode", type: "text", sample: "cash" },
+        { key: "notes", type: "text", sample: "" }
+      ],
+      lineTable: "bill_items",
+      lineParentKey: "billId",
+      lineParentDb: "bill_id",
+      lineColumns: [
+        { key: "lineId", type: "text", sample: "" },
+        { key: "billId", required: true, type: "text", sample: "bill-001" },
+        { key: "inventoryItemId", required: true, type: "fkInventory", sample: SAMPLE_BARCODE },
+        { key: "description", type: "text", sample: "Amoxicillin 250mg" },
+        { key: "category", type: "text", sample: "medicine" },
+        { key: "qty", type: "int", sample: "2", min: 0 },
+        { key: "unitPrice", required: true, type: "money", sample: "1500.00" },
+        { key: "discountPercent", type: "percent", sample: "0" },
+        { key: "discountAmount", type: "money", sample: "0.00" },
+        { key: "lineTotal", required: true, type: "money", sample: "3000.00" }
+      ]
+    }
+  },
+  walkin_invoices: {
+    entity: "walkin_invoices",
+    label: "Walk-in invoices (+ lines)",
+    table: "walkin_invoices",
+    columns: [],
+    headerLines: {
+      headerKind: "invoice",
+      headerColumns: [
+        ID_COL,
+        { key: "clientName", required: true, type: "text", sample: "Walk-in Customer" },
+        { key: "staffId", required: true, type: "fkStaff", sample: SAMPLE_STAFF },
+        { key: "subtotal", required: true, type: "money", sample: "3000.00" },
+        { key: "discount", type: "money", sample: "0.00" },
+        { key: "discountPercent", type: "percent", sample: "0" },
+        { key: "tax", type: "money", sample: "0.00" },
+        { key: "taxPercent", type: "percent", sample: "0" },
+        { key: "total", required: true, type: "money", sample: "3000.00" },
+        { key: "paidAmount", type: "money", sample: "3000.00" },
+        { key: "balanceAmount", type: "money", sample: "0.00" },
+        { key: "status", type: "text", sample: "paid" },
+        { key: "date", type: "date", sample: "2026-03-01" },
+        { key: "time", type: "text", sample: "10:00" },
+        { key: "paymentMode", type: "text", sample: "cash" },
+        { key: "notes", type: "text", sample: "" },
+        { key: "registeredPatientId", type: "fkPatient", sample: "" }
+      ],
+      lineTable: "walkin_invoice_items",
+      lineParentKey: "invoiceId",
+      lineParentDb: "invoice_id",
+      lineColumns: [
+        { key: "lineId", type: "text", sample: "" },
+        { key: "invoiceId", required: true, type: "text", sample: "inv-001" },
+        { key: "inventoryItemId", required: true, type: "fkInventory", sample: SAMPLE_BARCODE },
+        { key: "description", type: "text", sample: "Amoxicillin 250mg" },
+        { key: "category", type: "text", sample: "medicine" },
+        { key: "quantity", type: "int", sample: "2", min: 0 },
+        { key: "unitPrice", required: true, type: "money", sample: "1500.00" },
+        { key: "discountPercent", type: "percent", sample: "0" },
+        { key: "discountAmount", type: "money", sample: "0.00" },
+        { key: "lineTotal", required: true, type: "money", sample: "3000.00" }
+      ]
+    }
+  },
+  walkin_estimates: {
+    entity: "walkin_estimates",
+    label: "Walk-in estimates (+ lines)",
+    table: "walkin_estimates",
+    columns: [],
+    headerLines: {
+      headerKind: "estimate",
+      headerColumns: [
+        ID_COL,
+        { key: "clientName", required: true, type: "text", sample: "Walk-in Customer" },
+        { key: "staffId", required: true, type: "fkStaff", sample: SAMPLE_STAFF },
+        { key: "subtotal", required: true, type: "money", sample: "3000.00" },
+        { key: "discount", type: "money", sample: "0.00" },
+        { key: "discountPercent", type: "percent", sample: "0" },
+        { key: "tax", type: "money", sample: "0.00" },
+        { key: "taxPercent", type: "percent", sample: "0" },
+        { key: "total", required: true, type: "money", sample: "3000.00" },
+        { key: "status", type: "text", sample: "draft" },
+        { key: "date", type: "date", sample: "2026-03-01" },
+        { key: "time", type: "text", sample: "10:00" },
+        { key: "notes", type: "text", sample: "" },
+        { key: "registeredPatientId", type: "fkPatient", sample: "" }
+      ],
+      lineTable: "walkin_estimate_items",
+      lineParentKey: "estimateId",
+      lineParentDb: "estimate_id",
+      lineColumns: [
+        { key: "lineId", type: "text", sample: "" },
+        { key: "estimateId", required: true, type: "text", sample: "est-001" },
+        { key: "inventoryItemId", required: true, type: "fkInventory", sample: SAMPLE_BARCODE },
+        { key: "description", type: "text", sample: "Amoxicillin 250mg" },
+        { key: "category", type: "text", sample: "medicine" },
+        { key: "quantity", type: "int", sample: "2", min: 0 },
+        { key: "unitPrice", required: true, type: "money", sample: "1500.00" },
+        { key: "discountPercent", type: "percent", sample: "0" },
+        { key: "discountAmount", type: "money", sample: "0.00" },
+        { key: "lineTotal", required: true, type: "money", sample: "3000.00" }
+      ]
+    }
+  },
+  estimates: {
+    entity: "estimates",
+    label: "Patient estimates",
+    table: "estimates",
+    // No lines: there is no estimate_items table for patient estimates
+    // (walkin_estimate_items belongs to walkin_estimates only).
+    columns: [
+      ID_COL,
+      { key: "patientId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "total", required: true, type: "money", sample: "4500.00" },
+      { key: "status", type: "text", sample: "draft" }
+    ]
+  },
+  pet_insurance: {
+    entity: "pet_insurance",
+    label: "Pet insurance",
+    table: "pet_insurance",
+    columns: [
+      ID_COL,
+      { key: "petId", required: true, type: "fkPatient", sample: SAMPLE_PATIENT },
+      { key: "providerName", required: true, type: "text", sample: "PetCare" },
+      { key: "policyNumber", required: true, type: "text", sample: "PC-1001" },
+      { key: "coverageType", type: "text", sample: "accident" },
+      { key: "startDate", type: "date", sample: "2026-01-01" },
+      { key: "endDate", type: "date", sample: "2027-01-01" },
+      { key: "deductibleAmount", type: "money", sample: "5000.00" },
+      { key: "annualLimit", type: "money", sample: "200000.00" },
+      { key: "coPayPercentage", type: "percent", sample: "10" },
+      { key: "notes", type: "text", sample: "" },
+      { key: "activeStatus", type: "bool", sample: "true" }
+    ]
+  }
+};
+function templateColumns(spec) {
+  if (!spec.headerLines) return spec.columns;
+  const seen = /* @__PURE__ */ new Set();
+  const cols = [
+    { key: "rowType", required: true, type: "text", sample: spec.headerLines.headerKind }
+  ];
+  for (const c of [...spec.headerLines.headerColumns, ...spec.headerLines.lineColumns]) {
+    if (seen.has(c.key)) continue;
+    seen.add(c.key);
+    cols.push(c);
+  }
+  return cols;
+}
+function csvTemplate(entity) {
+  const spec = CSV_ENTITIES[entity];
+  if (!spec) throw new Error(`Unknown import entity '${entity}'`);
+  const cols = templateColumns(spec);
+  const header = cols.map((c) => c.key);
+  const rows = [header];
+  if (!spec.headerLines) {
+    rows.push(cols.map((c) => c.sample));
+  } else {
+    const hl = spec.headerLines;
+    const parentSample = hl.lineColumns.find((x) => x.key === hl.lineParentKey)?.sample || "";
+    const headerId = parentSample || `${spec.entity}-001`;
+    const headerSample = cols.map((c) => {
+      if (c.key === "rowType") return hl.headerKind;
+      const hc = hl.headerColumns.find((x) => x.key === c.key);
+      if (hc) {
+        if (c.key === "id" && !hc.sample) return headerId;
+        return hc.sample;
+      }
+      return "";
+    });
+    const lineSample = cols.map((c) => {
+      if (c.key === "rowType") return "line";
+      const lc = hl.lineColumns.find((x) => x.key === c.key);
+      if (!lc) return "";
+      if (c.key === hl.lineParentKey) return headerId;
+      return lc.sample;
+    });
+    rows.push(headerSample, lineSample);
+  }
+  return toCsv(rows);
+}
+function resolvePatient(ref, clinicId) {
+  const sqlite2 = getSqlite();
+  const byId = sqlite2.prepare(`SELECT "id" FROM "patients" WHERE "id" = ? AND "clinic_id" = ?`).get(ref, clinicId);
+  if (byId) return { ok: true, id: byId.id };
+  const pipe = ref.split("|");
+  if (pipe.length === 2) {
+    const [petName, phone] = pipe.map((s) => s.trim());
+    const hit = sqlite2.prepare(
+      `SELECT "id" FROM "patients" WHERE lower("pet_name") = lower(?) AND "owner_phone" = ? AND "clinic_id" = ?`
+    ).get(petName, phone, clinicId);
+    if (hit) return { ok: true, id: hit.id };
+    return { ok: false, reason: `No patient named '${petName}' with owner phone '${phone}' in this clinic` };
+  }
+  const hits = sqlite2.prepare(`SELECT "id" FROM "patients" WHERE lower("pet_name") = lower(?) AND "clinic_id" = ?`).all(ref, clinicId);
+  if (hits.length === 1) return { ok: true, id: hits[0].id };
+  if (hits.length > 1) {
+    return { ok: false, reason: `Patient name '${ref}' matches ${hits.length} patients \u2014 use "petName|ownerPhone" or the patient id` };
+  }
+  return { ok: false, reason: `Unknown patient '${ref}' (use the patient id, or "petName|ownerPhone")` };
+}
+function resolveStaff(ref, clinicId) {
+  const sqlite2 = getSqlite();
+  const byId = sqlite2.prepare(`SELECT "id" FROM "staff" WHERE "id" = ? AND "clinic_id" = ?`).get(ref, clinicId);
+  if (byId) return { ok: true, id: byId.id };
+  const hits = sqlite2.prepare(`SELECT "id" FROM "staff" WHERE lower("name") = lower(?) AND "clinic_id" = ?`).all(ref, clinicId);
+  if (hits.length === 1) return { ok: true, id: hits[0].id };
+  if (hits.length > 1) {
+    return { ok: false, reason: `Staff name '${ref}' matches ${hits.length} staff members \u2014 use the staff id` };
+  }
+  return { ok: false, reason: `Unknown staff member '${ref}' (use the staff id, or the exact staff name)` };
+}
+function resolveInventory(ref, clinicId) {
+  const sqlite2 = getSqlite();
+  const byId = sqlite2.prepare(`SELECT "id" FROM "inventory_items" WHERE "id" = ? AND "clinic_id" = ?`).get(ref, clinicId);
+  if (byId) return { ok: true, id: byId.id };
+  if (ref.trim() !== "") {
+    const byBarcode = sqlite2.prepare(`SELECT "id" FROM "inventory_items" WHERE "barcode" = ? AND "clinic_id" = ?`).all(ref, clinicId);
+    if (byBarcode.length === 1) return { ok: true, id: byBarcode[0].id };
+    if (byBarcode.length > 1) {
+      return { ok: false, reason: `Barcode '${ref}' matches ${byBarcode.length} inventory items \u2014 use the item id` };
+    }
+    const byName = sqlite2.prepare(`SELECT "id" FROM "inventory_items" WHERE lower("name") = lower(?) AND "clinic_id" = ?`).all(ref, clinicId);
+    if (byName.length === 1) return { ok: true, id: byName[0].id };
+    if (byName.length > 1) {
+      return { ok: false, reason: `Inventory name '${ref}' matches ${byName.length} items \u2014 use the item id or barcode` };
+    }
+  }
+  return { ok: false, reason: `Unknown inventory item '${ref}' (use the item id, barcode, or exact name)` };
+}
+function resolveFk(type, ref, clinicId) {
+  if (type === "fkPatient") return resolvePatient(ref, clinicId);
+  if (type === "fkStaff") return resolveStaff(ref, clinicId);
+  return resolveInventory(ref, clinicId);
+}
+function displayCell(value, col) {
+  if (value === null || value === void 0) return "";
+  if (col.type === "bool") return value === true || value === 1 || value === "1" ? "true" : "false";
+  if (col.type === "json") return typeof value === "string" ? value : JSON.stringify(value);
+  return String(value);
+}
+function exportEntityCsv(entity, clinicId) {
+  const spec = CSV_ENTITIES[entity];
+  if (!spec) throw new Error(`Unknown export entity '${entity}'`);
+  const cols = templateColumns(spec);
+  const dbNameOf = (table, jsKey) => {
+    if (jsKey === "rowType") return null;
+    if (jsKey === "lineId") return "id";
+    return TABLE_META.get(table)?.byJs.get(jsKey)?.dbName ?? null;
+  };
+  const rowCells = (table, row, rowType) => cols.map((c) => {
+    if (c.key === "rowType") return rowType;
+    const dbName = dbNameOf(table, c.key);
+    if (!dbName) return "";
+    return displayCell(row[dbName], c);
+  });
+  const rows = [cols.map((c) => c.key)];
+  if (!spec.headerLines) {
+    const data = readTableRows(spec.table, clinicId);
+    for (const row of data) rows.push(rowCells(spec.table, row, ""));
+  } else {
+    const hl = spec.headerLines;
+    const headers = readTableRows(spec.table, clinicId);
+    const lines = readTableRows(hl.lineTable, clinicId);
+    for (const header of headers) {
+      rows.push(rowCells(spec.table, header, hl.headerKind));
+      for (const line of lines) {
+        if (String(line[hl.lineParentDb]) !== String(header["id"])) continue;
+        const lineRow = { ...line, [hl.lineParentDb]: line[hl.lineParentDb] };
+        rows.push(
+          cols.map((c) => {
+            if (c.key === "rowType") return "line";
+            if (c.key === hl.lineParentKey) return String(line[hl.lineParentDb] ?? "");
+            if (c.key === "lineId") return String(line["id"] ?? "");
+            const dbName = TABLE_META.get(hl.lineTable)?.byJs.get(c.key)?.dbName;
+            if (!dbName) return "";
+            return displayCell(lineRow[dbName], c);
+          })
+        );
+      }
+    }
+  }
+  return toCsv(rows);
+}
+function cellOf(cells, headerIndex, key) {
+  const idx = headerIndex.get(key);
+  if (idx === void 0 || idx >= cells.length) return "";
+  return cells[idx];
+}
+function convertCsvRow(table, columns, cells, headerIndex, lineNo, clinicId, failures, entityLabel, opts) {
+  const meta = TABLE_META.get(table);
+  if (!meta) {
+    failures.push({ row: lineNo, table: entityLabel, reason: `Unknown table '${table}'` });
+    return null;
+  }
+  const before = failures.length;
+  const record = {};
+  let suppliedId = null;
+  for (const col of columns) {
+    const raw = cellOf(cells, headerIndex, col.key).trim();
+    if (raw === "") {
+      if (col.required) {
+        failures.push({ row: lineNo, table: entityLabel, column: col.key, reason: `Missing required value for '${col.key}'` });
+      }
+      continue;
+    }
+    const dbName = col.key === "lineId" ? "id" : col.key === opts?.lineParentKey ? opts?.lineParentDb : meta.byJs.get(col.key)?.dbName ?? col.key;
+    if (col.key === "id" || col.key === "lineId") suppliedId = raw;
+    switch (col.type) {
+      case "text":
+        record[dbName] = raw;
+        break;
+      case "date": {
+        const d = normalizeDate(raw);
+        if (d === null) {
+          failures.push({ row: lineNo, table: entityLabel, column: col.key, reason: `Invalid date '${raw}' \u2014 use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS` });
+        } else record[dbName] = d;
+        break;
+      }
+      case "json": {
+        try {
+          record[dbName] = JSON.parse(raw);
+        } catch {
+          failures.push({ row: lineNo, table: entityLabel, column: col.key, reason: `Invalid JSON in '${col.key}'` });
+        }
+        break;
+      }
+      case "int": {
+        if (!/^-?\d+$/.test(raw)) {
+          failures.push({ row: lineNo, table: entityLabel, column: col.key, reason: `Invalid whole number '${raw}'` });
+        } else {
+          const n = parseInt(raw, 10);
+          if (col.min !== void 0 && n < col.min) {
+            failures.push({ row: lineNo, table: entityLabel, column: col.key, reason: `'${col.key}' must be at least ${col.min}` });
+          } else record[dbName] = n;
+        }
+        break;
+      }
+      case "bool":
+      case "money":
+      case "percent":
+        record[dbName] = raw;
+        break;
+      case "fkPatient":
+      case "fkStaff":
+      case "fkInventory": {
+        const resolved = resolveFk(col.type, raw, clinicId);
+        if (!resolved.ok) {
+          failures.push({ row: lineNo, table: entityLabel, column: col.key, reason: resolved.reason });
+        } else record[dbName] = resolved.id;
+        break;
+      }
+    }
+  }
+  if (failures.length > before) return null;
+  return { lineNo, record, id: suppliedId };
+}
+function normaliseConverted(table, converted, clinicId, failures, entityLabel) {
+  const before = failures.length;
+  const norm = normalizeRowForDb(table, converted.record, clinicId, failures, converted.lineNo, entityLabel);
+  if (!norm || failures.length > before) return null;
+  return norm;
+}
+function idCollision(table, id, clinicId, lineNo, entityLabel, failures, skipped) {
+  const owner = owningClinicOf(table, id);
+  if (owner !== null && owner !== clinicId) {
+    failures.push({ row: lineNo, table: entityLabel, reason: `id '${id}' already exists in another clinic` });
+    return "failed";
+  }
+  if (owner === clinicId) {
+    skipped.push({ row: lineNo, table: entityLabel, reason: `id '${id}' already exists in this clinic \u2014 skipped (add-only import)` });
+    return "skipped";
+  }
+  return "ok";
+}
+function importCsvEntity(entity, csvText, clinicId, userId) {
+  const spec = CSV_ENTITIES[entity];
+  if (!spec) throw new Error(`Unknown import entity '${entity}'`);
+  const label = spec.label;
+  let parsed;
+  try {
+    parsed = parseCsv(csvText);
+  } catch (err) {
+    throw new ImportValidationError([{ reason: err.message }]);
+  }
+  if (parsed.length === 0) {
+    throw new ImportValidationError([{ reason: "File is empty" }]);
+  }
+  const header = parsed[0].map((h) => h.trim());
+  const headerIndex = /* @__PURE__ */ new Map();
+  header.forEach((h, i) => {
+    if (!headerIndex.has(h)) headerIndex.set(h, i);
+  });
+  const failures = [];
+  const skipped = [];
+  const cols = templateColumns(spec);
+  const colByKey = new Map(cols.map((c) => [c.key, c]));
+  if (new Set(header).size !== header.length) {
+    failures.push({ row: 1, reason: "Duplicate column in header row" });
+  }
+  for (const h of header) {
+    if (h !== "" && !colByKey.has(h)) {
+      failures.push({ row: 1, column: h, reason: `Unknown column '${h}' \u2014 download the template for the exact headers` });
+    }
+  }
+  for (const c of cols) {
+    if (c.required && !headerIndex.has(c.key)) {
+      failures.push({ row: 1, column: c.key, reason: `Missing required column '${c.key}'` });
+    }
+  }
+  if (failures.length > 0) throw new ImportValidationError(failures);
+  const dataRows = parsed.slice(1).map((cells, i) => ({ cells, lineNo: i + 2 })).filter((r) => r.cells.some((c) => c.trim() !== ""));
+  for (const { cells, lineNo } of dataRows) {
+    if (cells.length > header.length) {
+      failures.push({
+        row: lineNo,
+        table: label,
+        reason: `Row has ${cells.length} cells but the header has ${header.length} \u2014 check quoting (a stray comma or an unclosed quote shifts every column after it)`
+      });
+    }
+  }
+  if (failures.length > 0) throw new ImportValidationError(failures);
+  if (dataRows.length === 0) {
+    return { entity, imported: 0, skipped, failed: [] };
+  }
+  const toInsert = [];
+  let imported = 0;
+  const checkDuplicateInFile = (seen, id, lineNo) => {
+    if (seen.has(id)) {
+      failures.push({ row: lineNo, table: label, reason: `Duplicate id '${id}' in this file` });
+      return false;
+    }
+    seen.add(id);
+    return true;
+  };
+  if (!spec.headerLines) {
+    const seenIds = /* @__PURE__ */ new Set();
+    for (const { cells, lineNo } of dataRows) {
+      const converted = convertCsvRow(spec.table, spec.columns, cells, headerIndex, lineNo, clinicId, failures, label);
+      if (!converted) continue;
+      const norm = normaliseConverted(spec.table, converted, clinicId, failures, label);
+      if (!norm) continue;
+      const id = String(norm["id"]);
+      if (!checkDuplicateInFile(seenIds, id, lineNo)) continue;
+      const outcome = idCollision(spec.table, id, clinicId, lineNo, label, failures, skipped);
+      if (outcome !== "ok") continue;
+      toInsert.push({ table: spec.table, record: norm });
+    }
+  } else {
+    const hl = spec.headerLines;
+    const fileHeaders = /* @__PURE__ */ new Map();
+    const seenHeaderIds = /* @__PURE__ */ new Set();
+    const headerRows = dataRows.filter((r) => {
+      const rt = cellOf(r.cells, headerIndex, "rowType").trim().toLowerCase();
+      if (rt === "line") return false;
+      if (rt !== hl.headerKind) {
+        failures.push({ row: r.lineNo, table: label, column: "rowType", reason: `rowType must be '${hl.headerKind}' or 'line', got '${rt || "(blank)"}'` });
+        return false;
+      }
+      return true;
+    });
+    const lineRows = dataRows.filter((r) => cellOf(r.cells, headerIndex, "rowType").trim().toLowerCase() === "line");
+    const headerKeys = new Set(hl.headerColumns.map((c) => c.key));
+    const lineKeys = new Set(hl.lineColumns.map((c) => c.key));
+    const strayCheck = (cells, forbidden, kindLabel, lineNo) => {
+      for (const key of forbidden) {
+        if (cellOf(cells, headerIndex, key).trim() !== "") {
+          failures.push({
+            row: lineNo,
+            table: label,
+            column: key,
+            reason: `Column '${key}' belongs on ${kindLabel} rows, not on this row \u2014 move the value to the matching row`
+          });
+        }
+      }
+    };
+    for (const { cells, lineNo } of headerRows) {
+      const lineOnly = new Set([...lineKeys].filter((k) => !headerKeys.has(k)));
+      strayCheck(cells, lineOnly, "line", lineNo);
+      const converted = convertCsvRow(spec.table, hl.headerColumns, cells, headerIndex, lineNo, clinicId, failures, label);
+      if (!converted) continue;
+      const norm = normaliseConverted(spec.table, converted, clinicId, failures, label);
+      if (!norm) continue;
+      const id = String(norm["id"]);
+      if (!checkDuplicateInFile(seenHeaderIds, id, lineNo)) continue;
+      const outcome = idCollision(spec.table, id, clinicId, lineNo, label, failures, skipped);
+      fileHeaders.set(id, { skipped: outcome === "skipped", lineNo });
+      if (outcome !== "ok") continue;
+      toInsert.push({ table: spec.table, record: norm });
+    }
+    const seenLineIds = /* @__PURE__ */ new Set();
+    for (const { cells, lineNo } of lineRows) {
+      const headerOnly = new Set([...headerKeys].filter((k) => !lineKeys.has(k) && k !== "id"));
+      strayCheck(cells, /* @__PURE__ */ new Set([...headerOnly, "id"]), "header", lineNo);
+      const parentRef = cellOf(cells, headerIndex, hl.lineParentKey).trim();
+      let parentSkipped = false;
+      if (parentRef === "") {
+        failures.push({ row: lineNo, table: label, column: hl.lineParentKey, reason: `Missing required value for '${hl.lineParentKey}'` });
+        continue;
+      }
+      const parentTable = spec.table;
+      const fileHeader = fileHeaders.get(parentRef);
+      if (fileHeader) {
+        parentSkipped = fileHeader.skipped;
+      } else if (rowExists(parentTable, parentRef)) {
+        if (owningClinicOf(parentTable, parentRef) !== clinicId) {
+          failures.push({ row: lineNo, table: label, column: hl.lineParentKey, reason: `Parent ${hl.lineParentKey} '${parentRef}' belongs to another clinic` });
+          continue;
+        }
+      } else {
+        failures.push({ row: lineNo, table: label, column: hl.lineParentKey, reason: `Unknown ${hl.headerKind} '${parentRef}' \u2014 no matching header row in this file and no such ${hl.headerKind} in this clinic` });
+        continue;
+      }
+      const converted = convertCsvRow(
+        hl.lineTable,
+        hl.lineColumns,
+        cells,
+        headerIndex,
+        lineNo,
+        clinicId,
+        failures,
+        label,
+        { lineParentKey: hl.lineParentKey, lineParentDb: hl.lineParentDb }
+      );
+      if (!converted) continue;
+      const norm = normaliseConverted(hl.lineTable, converted, clinicId, failures, label);
+      if (!norm) continue;
+      const id = String(norm["id"]);
+      if (!checkDuplicateInFile(seenLineIds, id, lineNo)) continue;
+      if (parentSkipped) {
+        skipped.push({ row: lineNo, table: label, reason: `Parent ${hl.headerKind} '${parentRef}' was skipped, so this line was skipped too` });
+        continue;
+      }
+      const outcome = idCollision(hl.lineTable, id, clinicId, lineNo, label, failures, skipped);
+      if (outcome !== "ok") continue;
+      toInsert.push({ table: hl.lineTable, record: norm });
+    }
+  }
+  if (failures.length > 0) throw new ImportValidationError(failures);
+  const sqlite2 = getSqlite();
+  const run = sqlite2.transaction(() => {
+    for (const item of toInsert) {
+      insertRow(item.table, item.record);
+      imported += 1;
+    }
+    const violations = sqlite2.prepare("PRAGMA foreign_key_check").all();
+    if (violations.length > 0) {
+      throw new Error(`Import violates foreign keys: ${JSON.stringify(violations.slice(0, 5))}`);
+    }
+  });
+  try {
+    run();
+  } catch (err) {
+    if (err instanceof ImportValidationError) throw err;
+    throw new ImportValidationError([
+      { reason: `Import failed during write (nothing was saved): ${err.message}` }
+    ]);
+  }
+  writeAudit(
+    clinicId,
+    "import",
+    userId,
+    entity,
+    null,
+    `CSV import (${label}): ${imported} row(s) imported` + (skipped.length ? `, ${skipped.length} skipped` : "")
+  );
+  return { entity, imported, skipped, failed: [] };
+}
+
+// server/exportImport.routes.ts
+var router3 = (0, import_express4.Router)();
+router3.use(requireLocalAuth, requireRole("admin"));
+function sessionOf(req) {
+  return {
+    clinicId: req.sessionClinicId,
+    userId: req.sessionUserId ?? null
+  };
+}
+function appVersion() {
+  return process.env.PETOPS_APP_VERSION || "1.0.0";
+}
+function dateStamp() {
+  return (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
+}
+function handleImportError(res, err) {
+  if (err instanceof ImportValidationError) {
+    res.status(400).json({ error: err.message, imported: 0, failed: err.failures });
+    return;
+  }
+  console.error("[exportImport] import error:", err);
+  res.status(500).json({ error: err.message || "Import failed" });
+}
+router3.get("/backup/download", async (req, res) => {
+  try {
+    const { clinicId, userId } = sessionOf(req);
+    const tmpPath = path3.join(os.tmpdir(), `petops-backup-${dateStamp()}-${process.pid}.db`);
+    try {
+      const info = await backupDatabase(tmpPath);
+      writeAudit(clinicId, "export", userId, "backup", null, `Full backup downloaded (${info.bytes} bytes, integrity ${info.integrity})`);
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="petops-backup-${dateStamp()}.petopsbackup"`
+      );
+      res.sendFile(tmpPath, (err) => {
+        fs3.unlink(tmpPath, () => void 0);
+        if (err) console.error("[exportImport] backup send failed:", err);
+      });
+    } catch (err) {
+      fs3.unlink(tmpPath, () => void 0);
+      throw err;
+    }
+  } catch (err) {
+    console.error("[exportImport] backup failed:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message || "Backup failed" });
+    }
+  }
+});
+router3.post("/restore", async (req, res) => {
+  const { clinicId } = sessionOf(req);
+  const fileData = req.body?.fileData;
+  if (typeof fileData !== "string" || fileData.length === 0) {
+    return res.status(400).json({ error: "fileData (base64 backup file) is required" });
+  }
+  let buffer;
+  try {
+    buffer = Buffer.from(fileData, "base64");
+  } catch {
+    return res.status(400).json({ error: "fileData is not valid base64" });
+  }
+  if (buffer.length < 100 || buffer.toString("latin1", 0, 16) !== "SQLite format 3\0") {
+    return res.status(400).json({ error: "Uploaded file is not a SQLite database" });
+  }
+  const tmpPath = path3.join(os.tmpdir(), `petops-restore-${dateStamp()}-${process.pid}.db`);
+  try {
+    fs3.writeFileSync(tmpPath, buffer);
+    const info = restoreDatabase(tmpPath);
+    let demoSeeded = false;
+    try {
+      const sqlite2 = getSqlite();
+      if (!isDemoSeeded(sqlite2)) {
+        seedDemoClinic(sqlite2);
+        demoSeeded = true;
+      }
+    } catch (err) {
+      console.error("[exportImport] demo re-seed after restore failed:", err);
+    }
+    console.log(`[exportImport] restore by clinic ${clinicId}: ${info.bytes} bytes, previous kept at ${info.previousBackupPath}, demoSeeded=${demoSeeded}`);
+    res.json({
+      restored: true,
+      bytes: info.bytes,
+      previousBackupPath: info.previousBackupPath,
+      demoSeeded,
+      message: "Backup restored. Please sign in again."
+    });
+  } catch (err) {
+    console.error("[exportImport] restore failed:", err);
+    res.status(400).json({ error: err.message || "Restore failed" });
+  } finally {
+    fs3.unlink(tmpPath, () => void 0);
+  }
+});
+function sendFullExport(req, res) {
+  const { clinicId, userId } = sessionOf(req);
+  const bundle = buildFullExport(clinicId, userId, appVersion());
+  const totalRows = Object.values(bundle.counts).reduce((n, c) => n + c, 0);
+  writeAudit(
+    clinicId,
+    "export",
+    userId,
+    "full_bundle",
+    null,
+    `Full data export: ${totalRows} rows across ${Object.keys(bundle.counts).length} tables`
+  );
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="petops-export-${bundle.clinicId}-${dateStamp()}.petops.json"`
+  );
+  res.send(JSON.stringify(bundle, null, 2));
+}
+router3.get("/export", (req, res) => {
+  try {
+    sendFullExport(req, res);
+  } catch (err) {
+    console.error("[exportImport] export failed:", err);
+    if (!res.headersSent) res.status(500).json({ error: err.message || "Export failed" });
+  }
+});
+router3.post("/export", (req, res) => {
+  try {
+    sendFullExport(req, res);
+  } catch (err) {
+    console.error("[exportImport] export failed:", err);
+    if (!res.headersSent) res.status(500).json({ error: err.message || "Export failed" });
+  }
+});
+router3.post("/import", async (req, res) => {
+  try {
+    const { clinicId, userId } = sessionOf(req);
+    const body = req.body ?? {};
+    let bundle = body.bundle;
+    if (bundle === void 0 && typeof body.fileData === "string") {
+      try {
+        bundle = JSON.parse(Buffer.from(body.fileData, "base64").toString("utf-8"));
+      } catch {
+        return res.status(400).json({ error: "fileData is not valid base64 JSON" });
+      }
+    }
+    if (bundle === void 0) {
+      return res.status(400).json({ error: "Provide the bundle object or base64 fileData" });
+    }
+    const report = importFullBundle(bundle, clinicId, userId);
+    res.json({ ...report, message: "Import complete" });
+  } catch (err) {
+    handleImportError(res, err);
+  }
+});
+router3.get("/export/:entity", (req, res) => {
+  try {
+    const { clinicId } = sessionOf(req);
+    const entity = String(req.params.entity);
+    if (!CSV_ENTITIES[entity]) {
+      return res.status(404).json({ error: `Unknown export entity '${entity}'` });
+    }
+    const csv = exportEntityCsv(entity, clinicId);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${entity}.csv"`);
+    res.send(csv);
+  } catch (err) {
+    console.error("[exportImport] CSV export failed:", err);
+    if (!res.headersSent) res.status(500).json({ error: err.message || "Export failed" });
+  }
+});
+router3.get("/import/templates/:entity", (req, res) => {
+  try {
+    const entity = String(req.params.entity);
+    if (!CSV_ENTITIES[entity]) {
+      return res.status(404).json({ error: `Unknown import entity '${entity}'` });
+    }
+    const csv = csvTemplate(entity);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${entity}-template.csv"`);
+    res.send(csv);
+  } catch (err) {
+    console.error("[exportImport] template failed:", err);
+    if (!res.headersSent) res.status(500).json({ error: err.message || "Template failed" });
+  }
+});
+router3.post("/import/:entity", async (req, res) => {
+  try {
+    const { clinicId, userId } = sessionOf(req);
+    const entity = String(req.params.entity);
+    if (!CSV_ENTITIES[entity]) {
+      return res.status(404).json({ error: `Unknown import entity '${entity}'` });
+    }
+    const body = req.body ?? {};
+    let csvText = body.csvText;
+    if (csvText === void 0 && typeof body.fileData === "string") {
+      csvText = Buffer.from(body.fileData, "base64").toString("utf-8");
+    }
+    if (typeof csvText !== "string") {
+      return res.status(400).json({ error: "Provide csvText or base64 fileData" });
+    }
+    const report = importCsvEntity(entity, csvText, clinicId, userId);
+    if (report.failed.length > 0) {
+      return res.status(400).json({ ...report, error: `Import rejected: ${report.failed.length} row(s) failed validation \u2014 nothing was imported` });
+    }
+    res.json({ ...report, message: `Imported ${report.imported} row(s)` });
+  } catch (err) {
+    handleImportError(res, err);
+  }
+});
+var exportImport_routes_default = router3;
+
 // server/tenantDb.ts
 init_db();
 var BACKFILL_COLUMNS = [
@@ -2597,7 +4476,7 @@ async function closeAllPools() {
 
 // server/googleCalendar.ts
 var import_googleapis = require("googleapis");
-var import_drizzle_orm5 = require("drizzle-orm");
+var import_drizzle_orm6 = require("drizzle-orm");
 init_schema();
 var CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar";
 var CALENDAR_TIMEZONE = process.env.GOOGLE_CALENDAR_TIMEZONE || "Asia/Karachi";
@@ -2676,7 +4555,7 @@ var handleGoogleCallback = async (database, code, state) => {
   if (!clinicId) return { success: false, message: "Missing clinicId" };
   const oauthClient = getOauthClient();
   const { tokens } = await oauthClient.getToken(code);
-  const existing = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
+  const existing = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm6.eq)(googleCalendarTokens.clinicId, clinicId));
   const existingToken = Array.isArray(existing) ? existing[0] : void 0;
   const refreshToken = tokens.refresh_token || existingToken?.refreshToken || null;
   if (existingToken) {
@@ -2688,7 +4567,7 @@ var handleGoogleCallback = async (database, code, state) => {
       expiryDate: tokens.expiry_date ? new Date(tokens.expiry_date).toISOString() : existingToken.expiryDate,
       calendarId: existingToken.calendarId || "primary",
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-    }).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
+    }).where((0, import_drizzle_orm6.eq)(googleCalendarTokens.clinicId, clinicId));
   } else {
     await database.insert(googleCalendarTokens).values({
       clinicId,
@@ -2703,7 +4582,7 @@ var handleGoogleCallback = async (database, code, state) => {
   return { success: true, clinicId };
 };
 var getCalendarClient = async (database, clinicId) => {
-  const tokens = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
+  const tokens = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm6.eq)(googleCalendarTokens.clinicId, clinicId));
   const token = Array.isArray(tokens) ? tokens[0] : void 0;
   if (!token?.refreshToken && !token?.accessToken) return null;
   const oauthClient = getOauthClient();
@@ -2722,7 +4601,7 @@ var getCalendarClient = async (database, clinicId) => {
       tokenType: newTokens.token_type || token.tokenType,
       expiryDate: newTokens.expiry_date ? new Date(newTokens.expiry_date).toISOString() : token.expiryDate,
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-    }).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
+    }).where((0, import_drizzle_orm6.eq)(googleCalendarTokens.clinicId, clinicId));
   });
   return {
     calendar: import_googleapis.google.calendar({ version: "v3", auth: oauthClient }),
@@ -2734,10 +4613,10 @@ var upsertCalendarEvent = async (database, clinicId, sourceType, sourceId, paylo
   if (!client) return;
   const { calendar, calendarId } = client;
   const existing = await database.select().from(googleCalendarEvents).where(
-    (0, import_drizzle_orm5.and)(
-      (0, import_drizzle_orm5.eq)(googleCalendarEvents.clinicId, clinicId),
-      (0, import_drizzle_orm5.eq)(googleCalendarEvents.sourceType, sourceType),
-      (0, import_drizzle_orm5.eq)(googleCalendarEvents.sourceId, sourceId)
+    (0, import_drizzle_orm6.and)(
+      (0, import_drizzle_orm6.eq)(googleCalendarEvents.clinicId, clinicId),
+      (0, import_drizzle_orm6.eq)(googleCalendarEvents.sourceType, sourceType),
+      (0, import_drizzle_orm6.eq)(googleCalendarEvents.sourceId, sourceId)
     )
   );
   const record = Array.isArray(existing) ? existing[0] : void 0;
@@ -2759,7 +4638,7 @@ var upsertCalendarEvent = async (database, clinicId, sourceType, sourceId, paylo
       sendUpdates: "all",
       requestBody: payload
     });
-    await database.update(googleCalendarEvents).set({ updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm5.eq)(googleCalendarEvents.id, record.id));
+    await database.update(googleCalendarEvents).set({ updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm6.eq)(googleCalendarEvents.id, record.id));
     return;
   }
   if (CALENDAR_DEBUG) {
@@ -2792,10 +4671,10 @@ var deleteCalendarEvent = async (database, clinicId, sourceType, sourceId) => {
   if (!client) return;
   const { calendar, calendarId } = client;
   const existing = await database.select().from(googleCalendarEvents).where(
-    (0, import_drizzle_orm5.and)(
-      (0, import_drizzle_orm5.eq)(googleCalendarEvents.clinicId, clinicId),
-      (0, import_drizzle_orm5.eq)(googleCalendarEvents.sourceType, sourceType),
-      (0, import_drizzle_orm5.eq)(googleCalendarEvents.sourceId, sourceId)
+    (0, import_drizzle_orm6.and)(
+      (0, import_drizzle_orm6.eq)(googleCalendarEvents.clinicId, clinicId),
+      (0, import_drizzle_orm6.eq)(googleCalendarEvents.sourceType, sourceType),
+      (0, import_drizzle_orm6.eq)(googleCalendarEvents.sourceId, sourceId)
     )
   );
   const record = Array.isArray(existing) ? existing[0] : void 0;
@@ -2804,7 +4683,7 @@ var deleteCalendarEvent = async (database, clinicId, sourceType, sourceId) => {
     calendarId,
     eventId: record.eventId
   });
-  await database.delete(googleCalendarEvents).where((0, import_drizzle_orm5.eq)(googleCalendarEvents.id, record.id));
+  await database.delete(googleCalendarEvents).where((0, import_drizzle_orm6.eq)(googleCalendarEvents.id, record.id));
 };
 var syncAppointmentToCalendar = async (database, clinicId, appointment) => {
   const dateValue = parseDate(appointment?.scheduledAt || appointment?.scheduled_at);
@@ -2819,7 +4698,7 @@ var syncAppointmentToCalendar = async (database, clinicId, appointment) => {
   };
   const appointmentPatientId = appointment?.patientId || appointment?.patient_id;
   if (appointmentPatientId) {
-    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(patients.id, appointmentPatientId), (0, import_drizzle_orm5.eq)(patients.clinicId, clinicId)));
+    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(patients.id, appointmentPatientId), (0, import_drizzle_orm6.eq)(patients.clinicId, clinicId)));
     const patient = patientRecords?.[0];
     const ownerEmail = patient?.ownerEmail || patient?.owner_email || patient?.email;
     addAttendeeIfValid(ownerEmail);
@@ -2836,10 +4715,10 @@ var syncAppointmentToCalendar = async (database, clinicId, appointment) => {
   const assignedStaffValue = appointment?.assignedStaff || appointment?.assigned_staff;
   if (assignedStaffValue) {
     let matchedStaff = null;
-    const byId = await database.select().from(staff).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(staff.id, String(assignedStaffValue)), (0, import_drizzle_orm5.eq)(staff.clinicId, clinicId)));
+    const byId = await database.select().from(staff).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(staff.id, String(assignedStaffValue)), (0, import_drizzle_orm6.eq)(staff.clinicId, clinicId)));
     matchedStaff = byId?.[0];
     if (!matchedStaff) {
-      const byName = await database.select().from(staff).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(staff.name, String(assignedStaffValue)), (0, import_drizzle_orm5.eq)(staff.clinicId, clinicId)));
+      const byName = await database.select().from(staff).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(staff.name, String(assignedStaffValue)), (0, import_drizzle_orm6.eq)(staff.clinicId, clinicId)));
       matchedStaff = byName?.[0];
     }
     const staffEmail = matchedStaff?.email;
@@ -2882,7 +4761,7 @@ var syncVaccinationToCalendar = async (database, clinicId, vaccination) => {
   const attendees = [];
   const vaccinationPatientId = vaccination?.patientId || vaccination?.patient_id;
   if (vaccinationPatientId) {
-    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(patients.id, vaccinationPatientId), (0, import_drizzle_orm5.eq)(patients.clinicId, clinicId)));
+    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(patients.id, vaccinationPatientId), (0, import_drizzle_orm6.eq)(patients.clinicId, clinicId)));
     const patient = patientRecords?.[0];
     const ownerEmail = patient?.ownerEmail || patient?.owner_email;
     if (ownerEmail) {
@@ -2906,7 +4785,7 @@ var syncDewormingToCalendar = async (database, clinicId, deworming) => {
   const attendees = [];
   const dewormingPatientId = deworming?.patientId || deworming?.patient_id;
   if (dewormingPatientId) {
-    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(patients.id, dewormingPatientId), (0, import_drizzle_orm5.eq)(patients.clinicId, clinicId)));
+    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(patients.id, dewormingPatientId), (0, import_drizzle_orm6.eq)(patients.clinicId, clinicId)));
     const patient = patientRecords?.[0];
     const ownerEmail = patient?.ownerEmail || patient?.owner_email;
     if (ownerEmail) {
@@ -2976,12 +4855,12 @@ var deleteInventoryFromCalendar = async (database, clinicId, id) => {
 };
 var syncClinicCalendar = async (database, clinicId) => {
   const [apt, vax, dew, rem, bill, inv] = await Promise.all([
-    database.select().from(appointments).where((0, import_drizzle_orm5.eq)(appointments.clinicId, clinicId)),
-    database.select().from(vaccinations).where((0, import_drizzle_orm5.eq)(vaccinations.clinicId, clinicId)),
-    database.select().from(dewormings).where((0, import_drizzle_orm5.eq)(dewormings.clinicId, clinicId)),
-    database.select().from(reminders).where((0, import_drizzle_orm5.eq)(reminders.clinicId, clinicId)),
-    database.select().from(bills).where((0, import_drizzle_orm5.eq)(bills.clinicId, clinicId)),
-    database.select().from(inventoryItems).where((0, import_drizzle_orm5.eq)(inventoryItems.clinicId, clinicId))
+    database.select().from(appointments).where((0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId)),
+    database.select().from(vaccinations).where((0, import_drizzle_orm6.eq)(vaccinations.clinicId, clinicId)),
+    database.select().from(dewormings).where((0, import_drizzle_orm6.eq)(dewormings.clinicId, clinicId)),
+    database.select().from(reminders).where((0, import_drizzle_orm6.eq)(reminders.clinicId, clinicId)),
+    database.select().from(bills).where((0, import_drizzle_orm6.eq)(bills.clinicId, clinicId)),
+    database.select().from(inventoryItems).where((0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId))
   ]);
   for (const item of apt) await syncAppointmentToCalendar(database, clinicId, item);
   for (const item of vax) await syncVaccinationToCalendar(database, clinicId, item);
@@ -3031,7 +4910,7 @@ async function registerRoutes(app2) {
     return Number.isFinite(num) ? num : fallback;
   };
   const ensureMiscInventoryItemId = async (database, clinicId) => {
-    const [existing] = await database.select({ id: inventoryItems.id }).from(inventoryItems).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId), (0, import_drizzle_orm6.eq)(inventoryItems.name, "Miscellaneous"))).limit(1);
+    const [existing] = await database.select({ id: inventoryItems.id }).from(inventoryItems).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(inventoryItems.clinicId, clinicId), (0, import_drizzle_orm7.eq)(inventoryItems.name, "Miscellaneous"))).limit(1);
     if (existing) return existing.id;
     const [created] = await database.insert(inventoryItems).values({ clinicId, type: "store", name: "Miscellaneous", price: 0, stockQty: 0 }).returning();
     return created.id;
@@ -3040,7 +4919,7 @@ async function registerRoutes(app2) {
     if (!rows.length) return rows;
     const ids = [...new Set(rows.map((r) => r.inventoryItemId).filter(Boolean))];
     if (!ids.length) return rows;
-    const found = await database.select({ id: inventoryItems.id }).from(inventoryItems).where((0, import_drizzle_orm6.inArray)(inventoryItems.id, ids));
+    const found = await database.select({ id: inventoryItems.id }).from(inventoryItems).where((0, import_drizzle_orm7.inArray)(inventoryItems.id, ids));
     const foundIds = new Set(found.map((r) => r.id));
     if (foundIds.size === ids.length) return rows;
     const miscId = await ensureMiscInventoryItemId(database, clinicId);
@@ -3188,9 +5067,9 @@ async function registerRoutes(app2) {
       const quantity = getInventoryQty(item);
       if (!inventoryItemId || !quantity) continue;
       await database.update(inventoryItems).set({
-        stockQty: import_drizzle_orm6.sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
+        stockQty: import_drizzle_orm7.sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(inventoryItems.id, inventoryItemId), (0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId)));
+      }).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(inventoryItems.id, inventoryItemId), (0, import_drizzle_orm7.eq)(inventoryItems.clinicId, clinicId)));
     }
   };
   app2.use(async (req, res, next) => {
@@ -3247,6 +5126,7 @@ async function registerRoutes(app2) {
   });
   app2.use("/api/auth", auth_routes_default);
   app2.use("/api/users", users_routes_default);
+  app2.use("/api", exportImport_routes_default);
   app2.get("/api/doctors/:id", async (req, res) => {
     try {
       const { id } = req.params;
@@ -3259,7 +5139,7 @@ async function registerRoutes(app2) {
         if (id !== clinicId) {
           return res.status(404).json({ error: "Doctor not found" });
         }
-        const [clinic2] = await db.select().from(clinics).where((0, import_drizzle_orm6.eq)(clinics.id, clinicId)).limit(1);
+        const [clinic2] = await db.select().from(clinics).where((0, import_drizzle_orm7.eq)(clinics.id, clinicId)).limit(1);
         if (!clinic2) return res.status(404).json({ error: "Doctor not found" });
         const { password: _password, ...rest2 } = clinic2;
         return res.json({ ...rest2, clinicId: clinic2.id });
@@ -3267,9 +5147,9 @@ async function registerRoutes(app2) {
       if (!userId || id !== userId && id !== clinicId) {
         return res.status(404).json({ error: "Doctor not found" });
       }
-      const [user] = await db.select().from(users).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(users.id, userId), (0, import_drizzle_orm6.eq)(users.clinicId, clinicId))).limit(1);
+      const [user] = await db.select().from(users).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(users.id, userId), (0, import_drizzle_orm7.eq)(users.clinicId, clinicId))).limit(1);
       if (!user) return res.status(404).json({ error: "Doctor not found" });
-      const [clinic] = await db.select().from(clinics).where((0, import_drizzle_orm6.eq)(clinics.id, clinicId)).limit(1);
+      const [clinic] = await db.select().from(clinics).where((0, import_drizzle_orm7.eq)(clinics.id, clinicId)).limit(1);
       const { passwordHash: _hash, ...rest } = user;
       res.json({
         ...rest,
@@ -3415,7 +5295,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const tokens = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm6.eq)(googleCalendarTokens.clinicId, clinicId));
+      const tokens = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm7.eq)(googleCalendarTokens.clinicId, clinicId));
       res.json({ connected: Array.isArray(tokens) && tokens.length > 0 });
     } catch (error) {
       console.error(error);
@@ -3444,16 +5324,16 @@ async function registerRoutes(app2) {
       const clinicId = String(req.params.clinicId);
       const { name, email, phone, specialization } = req.body;
       if (name) {
-        await db.update(clinics).set({ name }).where((0, import_drizzle_orm6.eq)(clinics.id, clinicId));
+        await db.update(clinics).set({ name }).where((0, import_drizzle_orm7.eq)(clinics.id, clinicId));
       }
       if (email || phone || specialization) {
-        const [staffMember] = await db.select().from(staff).where((0, import_drizzle_orm6.eq)(staff.clinicId, clinicId)).limit(1);
+        const [staffMember] = await db.select().from(staff).where((0, import_drizzle_orm7.eq)(staff.clinicId, clinicId)).limit(1);
         if (staffMember) {
           const updates = {};
           if (email) updates.email = email;
           if (phone) updates.phone = phone;
           if (specialization) updates.role = specialization;
-          await db.update(staff).set(updates).where((0, import_drizzle_orm6.eq)(staff.id, staffMember.id));
+          await db.update(staff).set(updates).where((0, import_drizzle_orm7.eq)(staff.id, staffMember.id));
         }
       }
       res.json({ success: true });
@@ -3465,7 +5345,7 @@ async function registerRoutes(app2) {
   app2.get("/api/config/:clinicId", async (req, res) => {
     try {
       const clinicId = String(req.params.clinicId);
-      const [config] = await db.select().from(appConfig).where((0, import_drizzle_orm6.eq)(appConfig.clinicId, clinicId)).limit(1);
+      const [config] = await db.select().from(appConfig).where((0, import_drizzle_orm7.eq)(appConfig.clinicId, clinicId)).limit(1);
       if (!config) {
         return res.status(404).json({ error: "Configuration not found" });
       }
@@ -3479,7 +5359,7 @@ async function registerRoutes(app2) {
     try {
       const clinicId = String(req.params.clinicId);
       const updates = req.body;
-      await db.update(appConfig).set({ ...updates, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm6.eq)(appConfig.clinicId, clinicId));
+      await db.update(appConfig).set({ ...updates, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm7.eq)(appConfig.clinicId, clinicId));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -3490,9 +5370,9 @@ async function registerRoutes(app2) {
     try {
       const clinicId = String(req.params.clinicId);
       const announcements = await db.select().from(homeAnnouncements).where(
-        (0, import_drizzle_orm6.and)(
-          (0, import_drizzle_orm6.eq)(homeAnnouncements.clinicId, clinicId),
-          (0, import_drizzle_orm6.eq)(homeAnnouncements.isActive, true)
+        (0, import_drizzle_orm7.and)(
+          (0, import_drizzle_orm7.eq)(homeAnnouncements.clinicId, clinicId),
+          (0, import_drizzle_orm7.eq)(homeAnnouncements.isActive, true)
         )
       ).orderBy(homeAnnouncements.priority);
       res.json(announcements);
@@ -3514,7 +5394,7 @@ async function registerRoutes(app2) {
   app2.put("/api/announcements/:id", async (req, res) => {
     try {
       const id = String(req.params.id);
-      await db.update(homeAnnouncements).set(req.body).where((0, import_drizzle_orm6.eq)(homeAnnouncements.id, id));
+      await db.update(homeAnnouncements).set(req.body).where((0, import_drizzle_orm7.eq)(homeAnnouncements.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -3524,7 +5404,7 @@ async function registerRoutes(app2) {
   app2.delete("/api/announcements/:id", async (req, res) => {
     try {
       const { id } = req.params;
-      await db.delete(homeAnnouncements).where((0, import_drizzle_orm6.eq)(homeAnnouncements.id, id));
+      await db.delete(homeAnnouncements).where((0, import_drizzle_orm7.eq)(homeAnnouncements.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -3543,7 +5423,7 @@ async function registerRoutes(app2) {
       if (!database) {
         return res.status(400).json({ error: "clinicId is required" });
       }
-      const [pet] = await database.select().from(patients).where((0, import_drizzle_orm6.eq)(patients.id, id));
+      const [pet] = await database.select().from(patients).where((0, import_drizzle_orm7.eq)(patients.id, id));
       if (!pet) return res.status(404).json({ error: "Patient not found" });
       res.json(redactPatientRow(req.sessionRole, pet));
     } catch (error) {
@@ -3563,7 +5443,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const petsList = await database.select().from(patients).where((0, import_drizzle_orm6.eq)(patients.clinicId, clinicId));
+      const petsList = await database.select().from(patients).where((0, import_drizzle_orm7.eq)(patients.clinicId, clinicId));
       res.json(redactPatientRows(req.sessionRole, petsList));
     } catch (error) {
       console.error(error);
@@ -3676,7 +5556,7 @@ async function registerRoutes(app2) {
       };
       console.log("[PUT /api/pets/:id] Final updateData:", JSON.stringify(updateData, null, 2));
       console.log("[PUT /api/pets/:id] updateData.isWalkIn:", updateData.isWalkIn);
-      const result = await database.update(patients).set(updateData).where((0, import_drizzle_orm6.eq)(patients.id, id)).execute();
+      const result = await database.update(patients).set(updateData).where((0, import_drizzle_orm7.eq)(patients.id, id)).execute();
       console.log("[PUT /api/pets/:id] Update result:", result);
       console.log("[PUT /api/pets/:id] Update successful for patient:", id);
       const clinicId = req.query.clinicId || req.clinicId || req.body?.clinicId;
@@ -3707,7 +5587,7 @@ async function registerRoutes(app2) {
       if (!clinicId) {
         return res.status(400).json({ error: "clinicId is required" });
       }
-      const [patient] = await database.select().from(patients).where((0, import_drizzle_orm6.eq)(patients.id, id));
+      const [patient] = await database.select().from(patients).where((0, import_drizzle_orm7.eq)(patients.id, id));
       if (!patient) return res.status(404).json({ error: "Patient not found" });
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const reminderIds = [];
@@ -3717,17 +5597,17 @@ async function registerRoutes(app2) {
       const billIdsForCalendar = [];
       database.transaction((tx) => {
         tx.insert(archivedPatients).values({ ...patient, status: "archived" }).run();
-        const byPatient = (table) => (0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(table.patientId, id), (0, import_drizzle_orm6.eq)(table.clinicId, clinicId));
+        const byPatient = (table) => (0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(table.patientId, id), (0, import_drizzle_orm7.eq)(table.clinicId, clinicId));
         const prescriptionsRows = tx.select().from(prescriptions).where(byPatient(prescriptions)).all();
         const prescriptionIds = prescriptionsRows.map((row) => row.id);
         if (prescriptionsRows.length) {
           tx.insert(archivedPrescriptions).values(prescriptionsRows.map((row) => ({ ...row, archivedAt: now }))).run();
         }
         if (prescriptionIds.length) {
-          const items = tx.select().from(prescriptionItems).where((0, import_drizzle_orm6.inArray)(prescriptionItems.prescriptionId, prescriptionIds)).all();
+          const items = tx.select().from(prescriptionItems).where((0, import_drizzle_orm7.inArray)(prescriptionItems.prescriptionId, prescriptionIds)).all();
           if (items.length) {
             tx.insert(archivedPrescriptionItems).values(items.map((row) => ({ ...row, archivedAt: now }))).run();
-            tx.delete(prescriptionItems).where((0, import_drizzle_orm6.inArray)(prescriptionItems.prescriptionId, prescriptionIds)).run();
+            tx.delete(prescriptionItems).where((0, import_drizzle_orm7.inArray)(prescriptionItems.prescriptionId, prescriptionIds)).run();
           }
         }
         if (prescriptionsRows.length) {
@@ -3768,10 +5648,10 @@ async function registerRoutes(app2) {
           tx.insert(archivedBills).values(billsRows.map((row) => ({ ...row, archivedAt: now }))).run();
         }
         if (billIds.length) {
-          const items = tx.select().from(billItems).where((0, import_drizzle_orm6.inArray)(billItems.billId, billIds)).all();
+          const items = tx.select().from(billItems).where((0, import_drizzle_orm7.inArray)(billItems.billId, billIds)).all();
           if (items.length) {
             tx.insert(archivedBillItems).values(items.map((row) => ({ ...row, archivedAt: now }))).run();
-            tx.delete(billItems).where((0, import_drizzle_orm6.inArray)(billItems.billId, billIds)).run();
+            tx.delete(billItems).where((0, import_drizzle_orm7.inArray)(billItems.billId, billIds)).run();
           }
         }
         if (billsRows.length) {
@@ -3788,7 +5668,7 @@ async function registerRoutes(app2) {
           tx.delete(reminders).where(byPatient(reminders)).run();
         }
         tx.delete(archivedReminders).where(byPatient(archivedReminders)).run();
-        tx.delete(patients).where((0, import_drizzle_orm6.eq)(patients.id, id)).run();
+        tx.delete(patients).where((0, import_drizzle_orm7.eq)(patients.id, id)).run();
       });
       if (clinicId) {
         for (const reminderId of reminderIds) {
@@ -3839,7 +5719,7 @@ async function registerRoutes(app2) {
     let database = existingTenantDb;
     try {
       if (!database) database = await getTenantDb(clinicId);
-      const list = await database.select().from(archivedPatients).where((0, import_drizzle_orm6.eq)(archivedPatients.clinicId, clinicId));
+      const list = await database.select().from(archivedPatients).where((0, import_drizzle_orm7.eq)(archivedPatients.clinicId, clinicId));
       res.json(redactPatientRows(req.sessionRole, list));
     } catch (error) {
       console.error(error);
@@ -3860,7 +5740,7 @@ async function registerRoutes(app2) {
       if (!clinicId) {
         return res.status(400).json({ error: "clinicId is required" });
       }
-      const [archived] = await database.select().from(archivedPatients).where((0, import_drizzle_orm6.eq)(archivedPatients.id, id));
+      const [archived] = await database.select().from(archivedPatients).where((0, import_drizzle_orm7.eq)(archivedPatients.id, id));
       if (!archived) return res.status(404).json({ error: "Archived patient not found" });
       const restoredAppointments = [];
       const restoredVaccinations = [];
@@ -3869,17 +5749,17 @@ async function registerRoutes(app2) {
       const restoredReminders = [];
       database.transaction((tx) => {
         tx.insert(patients).values({ ...archived, status: "active" }).run();
-        const byPatient = (table) => (0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(table.patientId, id), (0, import_drizzle_orm6.eq)(table.clinicId, clinicId));
+        const byPatient = (table) => (0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(table.patientId, id), (0, import_drizzle_orm7.eq)(table.clinicId, clinicId));
         const archivedPrescriptionsRows = tx.select().from(archivedPrescriptions).where(byPatient(archivedPrescriptions)).all();
         const prescriptionIds = archivedPrescriptionsRows.map((row) => row.id);
         if (archivedPrescriptionsRows.length) {
           tx.insert(prescriptions).values(archivedPrescriptionsRows.map(({ archivedAt, ...row }) => row)).run();
         }
         if (prescriptionIds.length) {
-          const items = tx.select().from(archivedPrescriptionItems).where((0, import_drizzle_orm6.inArray)(archivedPrescriptionItems.prescriptionId, prescriptionIds)).all();
+          const items = tx.select().from(archivedPrescriptionItems).where((0, import_drizzle_orm7.inArray)(archivedPrescriptionItems.prescriptionId, prescriptionIds)).all();
           if (items.length) {
             tx.insert(prescriptionItems).values(items.map(({ archivedAt, ...row }) => row)).run();
-            tx.delete(archivedPrescriptionItems).where((0, import_drizzle_orm6.inArray)(archivedPrescriptionItems.prescriptionId, prescriptionIds)).run();
+            tx.delete(archivedPrescriptionItems).where((0, import_drizzle_orm7.inArray)(archivedPrescriptionItems.prescriptionId, prescriptionIds)).run();
           }
         }
         if (archivedPrescriptionsRows.length) {
@@ -3924,10 +5804,10 @@ async function registerRoutes(app2) {
           tx.insert(bills).values(rows).run();
         }
         if (billIds.length) {
-          const items = tx.select().from(archivedBillItems).where((0, import_drizzle_orm6.inArray)(archivedBillItems.billId, billIds)).all();
+          const items = tx.select().from(archivedBillItems).where((0, import_drizzle_orm7.inArray)(archivedBillItems.billId, billIds)).all();
           if (items.length) {
             tx.insert(billItems).values(items.map(({ archivedAt, ...row }) => row)).run();
-            tx.delete(archivedBillItems).where((0, import_drizzle_orm6.inArray)(archivedBillItems.billId, billIds)).run();
+            tx.delete(archivedBillItems).where((0, import_drizzle_orm7.inArray)(archivedBillItems.billId, billIds)).run();
           }
         }
         if (archivedBillsRows.length) {
@@ -3945,7 +5825,7 @@ async function registerRoutes(app2) {
           tx.insert(reminders).values(rows).run();
           tx.delete(archivedReminders).where(byPatient(archivedReminders)).run();
         }
-        tx.delete(archivedPatients).where((0, import_drizzle_orm6.eq)(archivedPatients.id, id)).run();
+        tx.delete(archivedPatients).where((0, import_drizzle_orm7.eq)(archivedPatients.id, id)).run();
       });
       if (clinicId) {
         for (const appointment of restoredAppointments) {
@@ -3998,7 +5878,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const appointmentsList = await database.select().from(appointments).where((0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId));
+      const appointmentsList = await database.select().from(appointments).where((0, import_drizzle_orm7.eq)(appointments.clinicId, clinicId));
       res.json(appointmentsList);
     } catch (error) {
       console.error(error);
@@ -4091,9 +5971,9 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       if (clinicId) {
-        await database.delete(appointments).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(appointments.id, id), (0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId)));
+        await database.delete(appointments).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(appointments.id, id), (0, import_drizzle_orm7.eq)(appointments.clinicId, clinicId)));
       } else {
-        await database.delete(appointments).where((0, import_drizzle_orm6.eq)(appointments.id, id));
+        await database.delete(appointments).where((0, import_drizzle_orm7.eq)(appointments.id, id));
       }
       if (clinicId) {
         try {
@@ -4152,12 +6032,12 @@ async function registerRoutes(app2) {
         updates.scheduledAt = parsed && !isNaN(parsed.getTime()) ? parsed.toISOString() : null;
       }
       if (clinicId) {
-        await database.update(appointments).set(updates).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(appointments.id, id), (0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId)));
+        await database.update(appointments).set(updates).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(appointments.id, id), (0, import_drizzle_orm7.eq)(appointments.clinicId, clinicId)));
       } else {
-        await database.update(appointments).set(updates).where((0, import_drizzle_orm6.eq)(appointments.id, id));
+        await database.update(appointments).set(updates).where((0, import_drizzle_orm7.eq)(appointments.id, id));
       }
       if (clinicId) {
-        const updated = await database.select().from(appointments).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(appointments.id, id), (0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId)));
+        const updated = await database.select().from(appointments).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(appointments.id, id), (0, import_drizzle_orm7.eq)(appointments.clinicId, clinicId)));
         const appointment = Array.isArray(updated) ? updated[0] : void 0;
         if (appointment) {
           try {
@@ -4202,7 +6082,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const staffList = await database.select().from(staff).where((0, import_drizzle_orm6.eq)(staff.clinicId, clinicId));
+      const staffList = await database.select().from(staff).where((0, import_drizzle_orm7.eq)(staff.clinicId, clinicId));
       res.json(staffList);
     } catch (error) {
       console.error(error);
@@ -4248,7 +6128,7 @@ async function registerRoutes(app2) {
       }
       const updates = { ...req.body || {} };
       delete updates.clinicId;
-      const whereClause = clinicId ? (0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(staff.id, id), (0, import_drizzle_orm6.eq)(staff.clinicId, clinicId)) : (0, import_drizzle_orm6.eq)(staff.id, id);
+      const whereClause = clinicId ? (0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(staff.id, id), (0, import_drizzle_orm7.eq)(staff.clinicId, clinicId)) : (0, import_drizzle_orm7.eq)(staff.id, id);
       const updated = await database.update(staff).set(updates).where(whereClause).returning();
       const staffMember = Array.isArray(updated) ? updated[0] : updated[0];
       if (!staffMember) return res.status(404).json({ error: "Staff not found" });
@@ -4272,7 +6152,7 @@ async function registerRoutes(app2) {
         if (!clinicId) return res.status(400).json({ error: "Missing clinicId" });
         database = await getTenantDb(clinicId);
       }
-      const whereClause = clinicId ? (0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(staff.id, id), (0, import_drizzle_orm6.eq)(staff.clinicId, clinicId)) : (0, import_drizzle_orm6.eq)(staff.id, id);
+      const whereClause = clinicId ? (0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(staff.id, id), (0, import_drizzle_orm7.eq)(staff.clinicId, clinicId)) : (0, import_drizzle_orm7.eq)(staff.id, id);
       const deleted = await database.delete(staff).where(whereClause).returning();
       const staffMember = Array.isArray(deleted) ? deleted[0] : deleted[0];
       if (!staffMember) return res.status(404).json({ error: "Staff not found" });
@@ -4294,7 +6174,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const items = await database.select().from(inventoryItems).where((0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId));
+      const items = await database.select().from(inventoryItems).where((0, import_drizzle_orm7.eq)(inventoryItems.clinicId, clinicId));
       res.json(items);
     } catch (error) {
       console.error(error);
@@ -4318,9 +6198,9 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       const existingItems = await database.select().from(inventoryItems).where(
-        (0, import_drizzle_orm6.and)(
-          (0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId),
-          import_drizzle_orm6.sql`lower(${inventoryItems.name}) = lower(${rawName})`
+        (0, import_drizzle_orm7.and)(
+          (0, import_drizzle_orm7.eq)(inventoryItems.clinicId, clinicId),
+          import_drizzle_orm7.sql`lower(${inventoryItems.name}) = lower(${rawName})`
         )
       ).limit(1);
       const existingItem = existingItems[0];
@@ -4339,7 +6219,7 @@ async function registerRoutes(app2) {
           type: payload.type ?? existingItem.type,
           isActive: payload.isActive ?? existingItem.isActive,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(inventoryItems.id, existingItem.id), (0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId))).returning();
+        }).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(inventoryItems.id, existingItem.id), (0, import_drizzle_orm7.eq)(inventoryItems.clinicId, clinicId))).returning();
         item = Array.isArray(updated) ? updated[0] : updated[0];
       } else {
         const inserted = await database.insert(inventoryItems).values({ ...payload, name: rawName, price: payload.price !== void 0 ? toCents(payload.price, 0) : 0 }).returning();
@@ -4375,7 +6255,7 @@ async function registerRoutes(app2) {
         ...req.body,
         ...req.body.price !== void 0 ? { price: toCents(req.body.price, 0) } : {},
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }).where((0, import_drizzle_orm6.eq)(inventoryItems.id, id)).returning();
+      }).where((0, import_drizzle_orm7.eq)(inventoryItems.id, id)).returning();
       const item = Array.isArray(updated) ? updated[0] : updated[0];
       if (clinicId) {
         try {
@@ -4403,7 +6283,7 @@ async function registerRoutes(app2) {
       if (!existingTenantDb) {
         database = await getTenantDb(clinicId);
       }
-      const refs = await database.all(import_drizzle_orm6.sql`
+      const refs = await database.all(import_drizzle_orm7.sql`
         SELECT 'bill_items' AS src FROM bill_items WHERE inventory_item_id = ${id}
         UNION ALL SELECT 'prescription_items' FROM prescription_items WHERE inventory_item_id = ${id}
         UNION ALL SELECT 'archived_bill_items' FROM archived_bill_items WHERE inventory_item_id = ${id}
@@ -4417,7 +6297,7 @@ async function registerRoutes(app2) {
       if (refs.length) {
         return res.status(409).json({ error: `Inventory item is used by ${refs[0].src} and cannot be deleted` });
       }
-      const deleted = await database.delete(inventoryItems).where((0, import_drizzle_orm6.eq)(inventoryItems.id, id)).returning();
+      const deleted = await database.delete(inventoryItems).where((0, import_drizzle_orm7.eq)(inventoryItems.id, id)).returning();
       const item = Array.isArray(deleted) ? deleted[0] : deleted[0];
       if (!item) {
         if (!existingTenantDb) {
@@ -4456,9 +6336,9 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       const updated = await database.update(inventoryItems).set({
-        stockQty: import_drizzle_orm6.sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
+        stockQty: import_drizzle_orm7.sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(inventoryItems.id, id), (0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId))).returning();
+      }).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(inventoryItems.id, id), (0, import_drizzle_orm7.eq)(inventoryItems.clinicId, clinicId))).returning();
       const item = Array.isArray(updated) ? updated[0] : updated[0];
       if (!item) {
         return res.status(404).json({ error: "Inventory item not found" });
@@ -4477,7 +6357,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(prescriptions).where((0, import_drizzle_orm6.eq)(prescriptions.clinicId, clinicId));
+      const list = await database.select().from(prescriptions).where((0, import_drizzle_orm7.eq)(prescriptions.clinicId, clinicId));
       res.json(redactClinicalRows(req.sessionRole, "prescriptions", list));
     } catch (error) {
       console.error(error);
@@ -4576,7 +6456,7 @@ async function registerRoutes(app2) {
       };
       if (patientId) updates.patientId = patientId;
       if (staffId) updates.staffId = staffId;
-      const updated = await database.update(prescriptions).set(updates).where((0, import_drizzle_orm6.eq)(prescriptions.id, id)).returning();
+      const updated = await database.update(prescriptions).set(updates).where((0, import_drizzle_orm7.eq)(prescriptions.id, id)).returning();
       const prescription = Array.isArray(updated) ? updated[0] : updated[0];
       res.json(prescription || { success: true });
     } catch (error) {
@@ -4602,8 +6482,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      await database.delete(prescriptionItems).where((0, import_drizzle_orm6.eq)(prescriptionItems.prescriptionId, id));
-      await database.delete(prescriptions).where((0, import_drizzle_orm6.eq)(prescriptions.id, id));
+      await database.delete(prescriptionItems).where((0, import_drizzle_orm7.eq)(prescriptionItems.prescriptionId, id));
+      await database.delete(prescriptions).where((0, import_drizzle_orm7.eq)(prescriptions.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -4624,13 +6504,13 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(bills).where((0, import_drizzle_orm6.eq)(bills.clinicId, clinicId));
+      const list = await database.select().from(bills).where((0, import_drizzle_orm7.eq)(bills.clinicId, clinicId));
       if (!list.length) {
         res.json(list);
         return;
       }
       const billIds = list.map((row) => row.id);
-      const itemsRows = await database.select().from(billItems).where((0, import_drizzle_orm6.inArray)(billItems.billId, billIds));
+      const itemsRows = await database.select().from(billItems).where((0, import_drizzle_orm7.inArray)(billItems.billId, billIds));
       const itemsByBillId = /* @__PURE__ */ new Map();
       for (const row of itemsRows) {
         const mapped = mapBillItemsRows([row])[0];
@@ -4769,7 +6649,7 @@ async function registerRoutes(app2) {
       let priorStatus = void 0;
       if (isStockDecrementStatus(incomingStatus)) {
         try {
-          const priorRows = await database.select({ status: bills.status }).from(bills).where((0, import_drizzle_orm6.eq)(bills.id, id));
+          const priorRows = await database.select({ status: bills.status }).from(bills).where((0, import_drizzle_orm7.eq)(bills.id, id));
           priorStatus = Array.isArray(priorRows) ? priorRows[0]?.status : priorRows?.status;
         } catch (error) {
           console.error("Failed to load existing bill status:", error);
@@ -4803,7 +6683,7 @@ async function registerRoutes(app2) {
         insuranceClaimAmount: body.insuranceClaimAmount !== void 0 ? toCents(body.insuranceClaimAmount, 0) : void 0
       };
       Object.keys(updates).forEach((key) => updates[key] === void 0 && delete updates[key]);
-      const updated = await database.update(bills).set(updates).where((0, import_drizzle_orm6.eq)(bills.id, id)).returning();
+      const updated = await database.update(bills).set(updates).where((0, import_drizzle_orm7.eq)(bills.id, id)).returning();
       const bill = Array.isArray(updated) ? updated[0] : updated[0];
       if (!bill) {
         return res.status(404).json({ error: "Bill not found" });
@@ -4811,7 +6691,7 @@ async function registerRoutes(app2) {
       let itemsForResponse;
       if (body.items !== void 0 && bill?.id) {
         const normalizedItems = normalizeItems(body.items);
-        await database.delete(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, bill.id));
+        await database.delete(billItems).where((0, import_drizzle_orm7.eq)(billItems.billId, bill.id));
         const billItemRows = buildBillItemRows(bill.id, normalizedItems);
         const resolvedBillItemRows = await resolveInventoryItemIds(database, resolvedClinicId, billItemRows);
         if (resolvedBillItemRows.length) {
@@ -4819,7 +6699,7 @@ async function registerRoutes(app2) {
         }
         itemsForResponse = normalizedItems;
       } else if (bill?.id) {
-        const rows = await database.select().from(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, bill.id));
+        const rows = await database.select().from(billItems).where((0, import_drizzle_orm7.eq)(billItems.billId, bill.id));
         itemsForResponse = mapBillItemsRows(rows);
       }
       if (bill && itemsForResponse) {
@@ -4858,16 +6738,16 @@ async function registerRoutes(app2) {
       if (!database && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [bill] = await database.select().from(bills).where((0, import_drizzle_orm6.eq)(bills.id, id));
+      const [bill] = await database.select().from(bills).where((0, import_drizzle_orm7.eq)(bills.id, id));
       if (!bill) return res.status(404).json({ error: "Bill not found" });
       database.transaction((tx) => {
         tx.insert(archivedBills).values({ ...bill, archivedAt: (/* @__PURE__ */ new Date()).toISOString() }).run();
-        const items = tx.select().from(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, id)).all();
+        const items = tx.select().from(billItems).where((0, import_drizzle_orm7.eq)(billItems.billId, id)).all();
         if (items.length) {
           tx.insert(archivedBillItems).values(items.map((row) => ({ ...row, archivedAt: (/* @__PURE__ */ new Date()).toISOString() }))).run();
-          tx.delete(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, id)).run();
+          tx.delete(billItems).where((0, import_drizzle_orm7.eq)(billItems.billId, id)).run();
         }
-        tx.delete(bills).where((0, import_drizzle_orm6.eq)(bills.id, id)).run();
+        tx.delete(bills).where((0, import_drizzle_orm7.eq)(bills.id, id)).run();
       });
       if (clinicId) {
         try {
@@ -4891,16 +6771,16 @@ async function registerRoutes(app2) {
       if (!database && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [bill] = await database.select().from(bills).where((0, import_drizzle_orm6.eq)(bills.id, id));
+      const [bill] = await database.select().from(bills).where((0, import_drizzle_orm7.eq)(bills.id, id));
       if (!bill) return res.status(404).json({ error: "Bill not found" });
       database.transaction((tx) => {
         tx.insert(archivedBills).values({ ...bill, archivedAt: (/* @__PURE__ */ new Date()).toISOString() }).run();
-        const items = tx.select().from(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, id)).all();
+        const items = tx.select().from(billItems).where((0, import_drizzle_orm7.eq)(billItems.billId, id)).all();
         if (items.length) {
           tx.insert(archivedBillItems).values(items.map((row) => ({ ...row, archivedAt: (/* @__PURE__ */ new Date()).toISOString() }))).run();
-          tx.delete(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, id)).run();
+          tx.delete(billItems).where((0, import_drizzle_orm7.eq)(billItems.billId, id)).run();
         }
-        tx.delete(bills).where((0, import_drizzle_orm6.eq)(bills.id, id)).run();
+        tx.delete(bills).where((0, import_drizzle_orm7.eq)(bills.id, id)).run();
       });
       if (clinicId) {
         try {
@@ -4923,7 +6803,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(archivedBills).where((0, import_drizzle_orm6.eq)(archivedBills.clinicId, clinicId));
+      const list = await database.select().from(archivedBills).where((0, import_drizzle_orm7.eq)(archivedBills.clinicId, clinicId));
       res.json(redactMoneyRows(req.sessionRole, list));
     } catch (error) {
       console.error(error);
@@ -4943,17 +6823,17 @@ async function registerRoutes(app2) {
       if (!database && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [archived] = await database.select().from(archivedBills).where((0, import_drizzle_orm6.eq)(archivedBills.id, id));
+      const [archived] = await database.select().from(archivedBills).where((0, import_drizzle_orm7.eq)(archivedBills.id, id));
       if (!archived) return res.status(404).json({ error: "Archived bill not found" });
       const { archivedAt: _archivedAt, ...liveBill } = archived;
       database.transaction((tx) => {
         tx.insert(bills).values(liveBill).run();
-        const items = tx.select().from(archivedBillItems).where((0, import_drizzle_orm6.eq)(archivedBillItems.billId, id)).all();
+        const items = tx.select().from(archivedBillItems).where((0, import_drizzle_orm7.eq)(archivedBillItems.billId, id)).all();
         if (items.length) {
           tx.insert(billItems).values(items.map(({ archivedAt: _a, ...row }) => row)).run();
-          tx.delete(archivedBillItems).where((0, import_drizzle_orm6.eq)(archivedBillItems.billId, id)).run();
+          tx.delete(archivedBillItems).where((0, import_drizzle_orm7.eq)(archivedBillItems.billId, id)).run();
         }
-        tx.delete(archivedBills).where((0, import_drizzle_orm6.eq)(archivedBills.id, id)).run();
+        tx.delete(archivedBills).where((0, import_drizzle_orm7.eq)(archivedBills.id, id)).run();
       });
       res.json({ success: true });
     } catch (error) {
@@ -4969,7 +6849,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(vaccinations).where((0, import_drizzle_orm6.eq)(vaccinations.clinicId, clinicId));
+      const list = await database.select().from(vaccinations).where((0, import_drizzle_orm7.eq)(vaccinations.clinicId, clinicId));
       res.json(redactClinicalRows(req.sessionRole, "vaccinations", list));
     } catch (error) {
       console.error(error);
@@ -5089,7 +6969,7 @@ async function registerRoutes(app2) {
         items: Array.isArray(body.items) ? body.items : void 0
       };
       Object.keys(updates).forEach((key) => updates[key] === void 0 && delete updates[key]);
-      const updated = await database.update(vaccinations).set(updates).where((0, import_drizzle_orm6.eq)(vaccinations.id, id)).returning();
+      const updated = await database.update(vaccinations).set(updates).where((0, import_drizzle_orm7.eq)(vaccinations.id, id)).returning();
       const vax = Array.isArray(updated) ? updated[0] : updated[0];
       try {
         await syncVaccinationToCalendar(database, resolvedClinicId, vax);
@@ -5120,7 +7000,7 @@ async function registerRoutes(app2) {
       if (!existingTenantDb) {
         database = await getTenantDb(clinicId);
       }
-      await database.delete(vaccinations).where((0, import_drizzle_orm6.eq)(vaccinations.id, id));
+      await database.delete(vaccinations).where((0, import_drizzle_orm7.eq)(vaccinations.id, id));
       if (clinicId) {
         try {
           await deleteVaccinationFromCalendar(database, clinicId, id);
@@ -5148,7 +7028,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(dewormings).where((0, import_drizzle_orm6.eq)(dewormings.clinicId, clinicId));
+      const list = await database.select().from(dewormings).where((0, import_drizzle_orm7.eq)(dewormings.clinicId, clinicId));
       res.json(redactClinicalRows(req.sessionRole, "dewormings", list));
     } catch (error) {
       console.error(error);
@@ -5268,7 +7148,7 @@ async function registerRoutes(app2) {
         items: Array.isArray(body.items) ? body.items : void 0
       };
       Object.keys(updates).forEach((key) => updates[key] === void 0 && delete updates[key]);
-      const updated = await database.update(dewormings).set(updates).where((0, import_drizzle_orm6.eq)(dewormings.id, id)).returning();
+      const updated = await database.update(dewormings).set(updates).where((0, import_drizzle_orm7.eq)(dewormings.id, id)).returning();
       const deworming = Array.isArray(updated) ? updated[0] : updated[0];
       try {
         await syncDewormingToCalendar(database, resolvedClinicId, deworming);
@@ -5299,7 +7179,7 @@ async function registerRoutes(app2) {
       if (!existingTenantDb) {
         database = await getTenantDb(clinicId);
       }
-      await database.delete(dewormings).where((0, import_drizzle_orm6.eq)(dewormings.id, id));
+      await database.delete(dewormings).where((0, import_drizzle_orm7.eq)(dewormings.id, id));
       if (clinicId) {
         try {
           await deleteDewormingFromCalendar(database, clinicId, id);
@@ -5327,7 +7207,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(diagnoses).where((0, import_drizzle_orm6.eq)(diagnoses.clinicId, clinicId));
+      const list = await database.select().from(diagnoses).where((0, import_drizzle_orm7.eq)(diagnoses.clinicId, clinicId));
       const normalized = list.map((d) => {
         const date = d.date || (d.diagnosedAt ? new Date(d.diagnosedAt).toISOString().split("T")[0] : void 0);
         const time = d.time || (d.diagnosedAt ? new Date(d.diagnosedAt).toISOString().split("T")[1]?.slice(0, 5) : void 0);
@@ -5425,7 +7305,7 @@ async function registerRoutes(app2) {
         diagnosedAt: diagnosedAt && !isNaN(diagnosedAt.getTime()) ? diagnosedAt.toISOString() : void 0
       };
       Object.keys(updates).forEach((key) => updates[key] === void 0 && delete updates[key]);
-      const updated = await database.update(diagnoses).set(updates).where((0, import_drizzle_orm6.eq)(diagnoses.id, id)).returning();
+      const updated = await database.update(diagnoses).set(updates).where((0, import_drizzle_orm7.eq)(diagnoses.id, id)).returning();
       const diagnosis = Array.isArray(updated) ? updated[0] : updated[0];
       res.json(diagnosis);
     } catch (error) {
@@ -5437,7 +7317,7 @@ async function registerRoutes(app2) {
     try {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
-      await database.delete(diagnoses).where((0, import_drizzle_orm6.eq)(diagnoses.id, id));
+      await database.delete(diagnoses).where((0, import_drizzle_orm7.eq)(diagnoses.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -5452,7 +7332,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(procedures).where((0, import_drizzle_orm6.eq)(procedures.clinicId, clinicId));
+      const list = await database.select().from(procedures).where((0, import_drizzle_orm7.eq)(procedures.clinicId, clinicId));
       res.json(redactClinicalRows(req.sessionRole, "procedures", list));
     } catch (error) {
       console.error(error);
@@ -5549,7 +7429,7 @@ async function registerRoutes(app2) {
       if (body.patientId || body.petId) {
         updates.patientId = body.patientId || body.petId;
       }
-      const updated = await database.update(procedures).set(updates).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(procedures.id, id), (0, import_drizzle_orm6.eq)(procedures.clinicId, clinicId))).returning();
+      const updated = await database.update(procedures).set(updates).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(procedures.id, id), (0, import_drizzle_orm7.eq)(procedures.clinicId, clinicId))).returning();
       const procedure = Array.isArray(updated) ? updated[0] : updated[0];
       res.json(procedure);
     } catch (error) {
@@ -5575,7 +7455,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      await database.delete(procedures).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(procedures.id, id), (0, import_drizzle_orm6.eq)(procedures.clinicId, clinicId)));
+      await database.delete(procedures).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(procedures.id, id), (0, import_drizzle_orm7.eq)(procedures.clinicId, clinicId)));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -5598,7 +7478,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const rows = await database.all(import_drizzle_orm6.sql`
+      const rows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
@@ -5625,7 +7505,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const rows = await database.all(import_drizzle_orm6.sql`
+      const rows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
@@ -5659,7 +7539,7 @@ async function registerRoutes(app2) {
       }
       await ensureInsuranceTables(database);
       if (body.activeStatus) {
-        await database.run(import_drizzle_orm6.sql`
+        await database.run(import_drizzle_orm7.sql`
           UPDATE pet_insurance
           SET active_status = 0,
               updated_at = CURRENT_TIMESTAMP
@@ -5667,14 +7547,14 @@ async function registerRoutes(app2) {
             AND pet_id = ${body.petId}
         `);
       }
-      const rows = await database.all(import_drizzle_orm6.sql`
+      const rows = await database.all(import_drizzle_orm7.sql`
         INSERT INTO pet_insurance (
           id, clinic_id, pet_id, provider_name, policy_number, coverage_type,
           start_date, end_date, claim_contact_email, policy_document_url, attachments,
           notes, deductible_amount, annual_limit, co_pay_percentage, active_status,
           created_at, updated_at
         ) VALUES (
-          ${import_node_crypto3.default.randomUUID()}, ${clinicId}, ${body.petId}, ${body.providerName}, ${body.policyNumber}, ${toNullable(body.coverageType)},
+          ${import_node_crypto4.default.randomUUID()}, ${clinicId}, ${body.petId}, ${body.providerName}, ${body.policyNumber}, ${toNullable(body.coverageType)},
           ${toNullable(body.startDate)}, ${toNullable(body.endDate)}, ${toNullable(body.claimContactEmail)}, ${toNullable(body.policyDocumentUrl)}, ${toJson(body.attachments)},
           ${toNullable(body.notes)}, ${body.deductibleAmount !== void 0 ? toCents(body.deductibleAmount, 0) : null}, ${body.annualLimit !== void 0 ? toCents(body.annualLimit, 0) : null}, ${body.coPayPercentage !== void 0 ? toPctHundredths(body.coPayPercentage, 0) : null}, ${body.activeStatus !== false ? 1 : 0},
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
@@ -5706,7 +7586,7 @@ async function registerRoutes(app2) {
       }
       await ensureInsuranceTables(database);
       if (body.activeStatus) {
-        await database.run(import_drizzle_orm6.sql`
+        await database.run(import_drizzle_orm7.sql`
           UPDATE pet_insurance
           SET active_status = 0,
               updated_at = CURRENT_TIMESTAMP
@@ -5715,7 +7595,7 @@ async function registerRoutes(app2) {
             AND id <> ${id}
         `);
       }
-      const rows = await database.all(import_drizzle_orm6.sql`
+      const rows = await database.all(import_drizzle_orm7.sql`
         UPDATE pet_insurance
         SET provider_name = ${body.providerName},
             policy_number = ${body.policyNumber},
@@ -5763,16 +7643,16 @@ async function registerRoutes(app2) {
       const fileName = String(body.fileName || `policy-${insuranceId}.txt`).replace(/[^a-zA-Z0-9._-]/g, "_");
       const mimeType = String(body.mimeType || "application/octet-stream");
       const extension = fileName.includes(".") ? fileName.split(".").pop() : "bin";
-      const uploadDir = process.env.PETOPS_DATA_DIR ? path2.resolve(process.env.PETOPS_DATA_DIR, "uploads", "insurance") : path2.resolve(process.cwd(), "public", "uploads", "insurance");
+      const uploadDir = process.env.PETOPS_DATA_DIR ? path4.resolve(process.env.PETOPS_DATA_DIR, "uploads", "insurance") : path4.resolve(process.cwd(), "public", "uploads", "insurance");
       await import_node_fs.promises.mkdir(uploadDir, { recursive: true });
       const safeBase = `${insuranceId}-${Date.now()}`;
       const serverFileName = `${safeBase}.${extension}`;
-      const serverPath = path2.join(uploadDir, serverFileName);
+      const serverPath = path4.join(uploadDir, serverFileName);
       const base64Body = fileData.includes(",") ? fileData.split(",")[1] : fileData;
       const buffer = Buffer.from(base64Body, "base64");
       await import_node_fs.promises.writeFile(serverPath, buffer);
       const documentUrl = `/uploads/insurance/${serverFileName}`;
-      const insertedRows = await database.all(import_drizzle_orm6.sql`
+      const insertedRows = await database.all(import_drizzle_orm7.sql`
         INSERT INTO insurance_documents (
           id,
           clinic_id,
@@ -5782,7 +7662,7 @@ async function registerRoutes(app2) {
           document_url,
           created_at
         ) VALUES (
-          ${import_node_crypto3.default.randomUUID()},
+          ${import_node_crypto4.default.randomUUID()},
           ${clinicId},
           ${insuranceId},
           ${fileName},
@@ -5792,7 +7672,7 @@ async function registerRoutes(app2) {
         )
         RETURNING *
       `);
-      await database.run(import_drizzle_orm6.sql`
+      await database.run(import_drizzle_orm7.sql`
         UPDATE pet_insurance
         SET policy_document_url = ${documentUrl},
             updated_at = CURRENT_TIMESTAMP
@@ -5828,7 +7708,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(String(clinicId));
       }
       await ensureInsuranceTables(database);
-      const rows = await database.all(import_drizzle_orm6.sql`
+      const rows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM insurance_documents
         WHERE clinic_id = ${String(clinicId)}
@@ -5859,7 +7739,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(String(clinicId));
       }
       await ensureInsuranceTables(database);
-      const existingRows = await database.all(import_drizzle_orm6.sql`
+      const existingRows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM insurance_documents
         WHERE id = ${documentId}
@@ -5871,13 +7751,13 @@ async function registerRoutes(app2) {
       if (!row) {
         return res.status(404).json({ error: "Document not found" });
       }
-      await database.run(import_drizzle_orm6.sql`
+      await database.run(import_drizzle_orm7.sql`
         DELETE FROM insurance_documents
         WHERE id = ${documentId}
           AND insurance_id = ${insuranceId}
           AND clinic_id = ${String(clinicId)}
       `);
-      const nextLatestRows = await database.all(import_drizzle_orm6.sql`
+      const nextLatestRows = await database.all(import_drizzle_orm7.sql`
         SELECT document_url
         FROM insurance_documents
         WHERE insurance_id = ${insuranceId}
@@ -5886,7 +7766,7 @@ async function registerRoutes(app2) {
         LIMIT 1
       `);
       const latestUrl = nextLatestRows[0]?.document_url || null;
-      await database.run(import_drizzle_orm6.sql`
+      await database.run(import_drizzle_orm7.sql`
         UPDATE pet_insurance
         SET policy_document_url = ${toNullable(latestUrl)},
             updated_at = CURRENT_TIMESTAMP
@@ -5895,7 +7775,7 @@ async function registerRoutes(app2) {
       `);
       const rawUrl = String(row.document_url || "");
       if (rawUrl.startsWith("/uploads/insurance/")) {
-        const serverPath = path2.resolve(process.cwd(), "public", rawUrl.replace(/^\//, ""));
+        const serverPath = path4.resolve(process.cwd(), "public", rawUrl.replace(/^\//, ""));
         try {
           await import_node_fs.promises.unlink(serverPath);
         } catch {
@@ -5921,7 +7801,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const rows = await database.all(import_drizzle_orm6.sql`
+      const rows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM insurance_claims
         WHERE clinic_id = ${clinicId}
@@ -5953,7 +7833,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const insuranceRows = await database.all(import_drizzle_orm6.sql`
+      const insuranceRows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
@@ -5966,7 +7846,7 @@ async function registerRoutes(app2) {
       if (!insurance) {
         return res.status(400).json({ error: "No active insurance policy for this pet" });
       }
-      const petRows = await database.all(import_drizzle_orm6.sql`
+      const petRows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM patients
         WHERE clinic_id = ${clinicId}
@@ -5977,14 +7857,14 @@ async function registerRoutes(app2) {
       if (!pet) {
         return res.status(404).json({ error: "Pet not found" });
       }
-      const clinicRows = await database.all(import_drizzle_orm6.sql`
+      const clinicRows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM clinics
         WHERE id = ${clinicId}
         LIMIT 1
       `);
       const clinic = clinicRows[0];
-      const billRows = await database.all(import_drizzle_orm6.sql`
+      const billRows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM bills
         WHERE clinic_id = ${clinicId}
@@ -5996,12 +7876,12 @@ async function registerRoutes(app2) {
       if (!bill) {
         return res.status(404).json({ error: "Bill not found for this pet" });
       }
-      const items = await database.all(import_drizzle_orm6.sql`
+      const items = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM bill_items
         WHERE bill_id = ${billId}
       `);
-      const diagnosisRows = await database.all(import_drizzle_orm6.sql`
+      const diagnosisRows = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM diagnoses
         WHERE clinic_id = ${clinicId}
@@ -6010,7 +7890,7 @@ async function registerRoutes(app2) {
         LIMIT 1
       `);
       const latestDiagnosis = diagnosisRows[0];
-      const latestProcedures = await database.all(import_drizzle_orm6.sql`
+      const latestProcedures = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM procedures
         WHERE clinic_id = ${clinicId}
@@ -6019,7 +7899,7 @@ async function registerRoutes(app2) {
         ORDER BY created_at DESC
         LIMIT 5
       `);
-      const latestPrescriptions = await database.all(import_drizzle_orm6.sql`
+      const latestPrescriptions = await database.all(import_drizzle_orm7.sql`
         SELECT *
         FROM prescriptions
         WHERE clinic_id = ${clinicId}
@@ -6028,12 +7908,12 @@ async function registerRoutes(app2) {
         LIMIT 5
       `);
       const amount = Number(bill.total || 0);
-      const claimRows = await database.all(import_drizzle_orm6.sql`
+      const claimRows = await database.all(import_drizzle_orm7.sql`
         INSERT INTO insurance_claims (
           id, clinic_id, pet_id, visit_id, insurance_id, bill_id,
           claim_date, claim_amount, claim_status, claim_document_url, created_at
         ) VALUES (
-          ${import_node_crypto3.default.randomUUID()}, ${clinicId}, ${petId}, ${toNullable(latestDiagnosis?.id || null)}, ${insurance.id}, ${billId},
+          ${import_node_crypto4.default.randomUUID()}, ${clinicId}, ${petId}, ${toNullable(latestDiagnosis?.id || null)}, ${insurance.id}, ${billId},
           CURRENT_TIMESTAMP, ${amount}, 'Draft', NULL, CURRENT_TIMESTAMP
         )
         RETURNING *
@@ -6098,7 +7978,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(broadcasts).where((0, import_drizzle_orm6.eq)(broadcasts.clinicId, clinicId));
+      const list = await database.select().from(broadcasts).where((0, import_drizzle_orm7.eq)(broadcasts.clinicId, clinicId));
       res.json(list);
     } catch (error) {
       console.error(error);
@@ -6147,7 +8027,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(reminders).where((0, import_drizzle_orm6.eq)(reminders.clinicId, clinicId));
+      const list = await database.select().from(reminders).where((0, import_drizzle_orm7.eq)(reminders.clinicId, clinicId));
       res.json(list);
     } catch (error) {
       console.error(error);
@@ -6204,7 +8084,7 @@ async function registerRoutes(app2) {
         ...body,
         reminderDate: body.reminderDate ? new Date(body.reminderDate).toISOString() : body.reminderDate
       };
-      const updated = await database.update(reminders).set(normalized).where((0, import_drizzle_orm6.eq)(reminders.id, id)).returning();
+      const updated = await database.update(reminders).set(normalized).where((0, import_drizzle_orm7.eq)(reminders.id, id)).returning();
       const reminder = Array.isArray(updated) ? updated[0] : updated[0];
       if (clinicId) {
         try {
@@ -6232,10 +8112,10 @@ async function registerRoutes(app2) {
       if (!existingTenantDb && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [reminder] = await database.select().from(reminders).where((0, import_drizzle_orm6.eq)(reminders.id, id));
+      const [reminder] = await database.select().from(reminders).where((0, import_drizzle_orm7.eq)(reminders.id, id));
       if (!reminder) return res.status(404).json({ error: "Reminder not found" });
       await database.insert(archivedReminders).values({ ...reminder, archivedAt: (/* @__PURE__ */ new Date()).toISOString() });
-      await database.delete(reminders).where((0, import_drizzle_orm6.eq)(reminders.id, id));
+      await database.delete(reminders).where((0, import_drizzle_orm7.eq)(reminders.id, id));
       if (clinicId) {
         try {
           await deleteReminderFromCalendar(database, clinicId, id);
@@ -6257,7 +8137,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(archivedReminders).where((0, import_drizzle_orm6.eq)(archivedReminders.clinicId, clinicId));
+      const list = await database.select().from(archivedReminders).where((0, import_drizzle_orm7.eq)(archivedReminders.clinicId, clinicId));
       res.json(list);
     } catch (error) {
       console.error(error);
@@ -6277,11 +8157,11 @@ async function registerRoutes(app2) {
       if (!existingTenantDb && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [archived] = await database.select().from(archivedReminders).where((0, import_drizzle_orm6.eq)(archivedReminders.id, id));
+      const [archived] = await database.select().from(archivedReminders).where((0, import_drizzle_orm7.eq)(archivedReminders.id, id));
       if (!archived) return res.status(404).json({ error: "Archived reminder not found" });
       const { archivedAt: _archivedAt, ...liveReminder } = archived;
       await database.insert(reminders).values(liveReminder);
-      await database.delete(archivedReminders).where((0, import_drizzle_orm6.eq)(archivedReminders.id, id));
+      await database.delete(archivedReminders).where((0, import_drizzle_orm7.eq)(archivedReminders.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -6296,7 +8176,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(estimates).where((0, import_drizzle_orm6.eq)(estimates.clinicId, clinicId));
+      const list = await database.select().from(estimates).where((0, import_drizzle_orm7.eq)(estimates.clinicId, clinicId));
       res.json(redactMoneyRows(req.sessionRole, list));
     } catch (error) {
       console.error(error);
@@ -6327,7 +8207,7 @@ async function registerRoutes(app2) {
       const database = req.tenantDb ? req.tenantDb : db;
       const body = req.body || {};
       const resolvedClinicId = body.clinicId || req.clinicId;
-      const updated = await database.update(estimates).set({ ...req.body, ...req.body.total !== void 0 ? { total: toCents(req.body.total, 0) } : {} }).where((0, import_drizzle_orm6.eq)(estimates.id, id)).returning();
+      const updated = await database.update(estimates).set({ ...req.body, ...req.body.total !== void 0 ? { total: toCents(req.body.total, 0) } : {} }).where((0, import_drizzle_orm7.eq)(estimates.id, id)).returning();
       const estimate = Array.isArray(updated) ? updated[0] : updated[0];
       res.json(redactMoneyRow(req.sessionRole, estimate));
     } catch (error) {
@@ -6339,7 +8219,7 @@ async function registerRoutes(app2) {
     try {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
-      await database.delete(estimates).where((0, import_drizzle_orm6.eq)(estimates.id, id));
+      await database.delete(estimates).where((0, import_drizzle_orm7.eq)(estimates.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -6352,12 +8232,12 @@ async function registerRoutes(app2) {
       const clinicId = req.query.clinicId;
       let query = database.select().from(walkinInvoices);
       if (clinicId) {
-        query = query.where((0, import_drizzle_orm6.eq)(walkinInvoices.clinicId, clinicId));
+        query = query.where((0, import_drizzle_orm7.eq)(walkinInvoices.clinicId, clinicId));
       }
       const invoices = await query;
       if (invoices.length > 0) {
         const invoiceIds = invoices.map((inv) => inv.id);
-        const items = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm6.inArray)(walkinInvoiceItems.invoiceId, invoiceIds));
+        const items = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm7.inArray)(walkinInvoiceItems.invoiceId, invoiceIds));
         const invoicesWithItems = invoices.map((inv) => ({
           ...inv,
           items: items.filter((item) => item.invoiceId === inv.id)
@@ -6375,10 +8255,10 @@ async function registerRoutes(app2) {
     try {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
-      const invoice = await database.select().from(walkinInvoices).where((0, import_drizzle_orm6.eq)(walkinInvoices.id, id)).limit(1);
+      const invoice = await database.select().from(walkinInvoices).where((0, import_drizzle_orm7.eq)(walkinInvoices.id, id)).limit(1);
       if (Array.isArray(invoice) && invoice.length > 0) {
         const inv = invoice[0];
-        const items = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm6.eq)(walkinInvoiceItems.invoiceId, id));
+        const items = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm7.eq)(walkinInvoiceItems.invoiceId, id));
         res.json(redactMoneyRow(req.sessionRole, { ...inv, items }));
       } else {
         res.json(redactMoneyRow(req.sessionRole, Array.isArray(invoice) ? invoice[0] : invoice));
@@ -6548,14 +8428,14 @@ async function registerRoutes(app2) {
       if ("paidAmount" in body) updates.paidAmount = toCents(body.paidAmount, 0);
       if ("balanceAmount" in body) updates.balanceAmount = toCents(body.balanceAmount, 0);
       if ("paymentStatus" in body || "status" in body) updates.status = paymentStatus;
-      const updated = await database.update(walkinInvoices).set(updates).where((0, import_drizzle_orm6.eq)(walkinInvoices.id, id)).returning();
+      const updated = await database.update(walkinInvoices).set(updates).where((0, import_drizzle_orm7.eq)(walkinInvoices.id, id)).returning();
       const invoice = Array.isArray(updated) ? updated[0] : updated[0];
       if (!invoice) {
         return res.status(404).json({ error: "Invoice not found" });
       }
       let itemsForResponse;
       if (Array.isArray(body.items)) {
-        await database.delete(walkinInvoiceItems).where((0, import_drizzle_orm6.eq)(walkinInvoiceItems.invoiceId, invoice.id));
+        await database.delete(walkinInvoiceItems).where((0, import_drizzle_orm7.eq)(walkinInvoiceItems.invoiceId, invoice.id));
         if (body.items.length > 0) {
           const itemRows = body.items.map((item, index2) => {
             const quantity = getInventoryQty(item) || 1;
@@ -6586,7 +8466,7 @@ async function registerRoutes(app2) {
           itemsForResponse = [];
         }
       } else {
-        const rows = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm6.eq)(walkinInvoiceItems.invoiceId, invoice.id));
+        const rows = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm7.eq)(walkinInvoiceItems.invoiceId, invoice.id));
         itemsForResponse = rows;
       }
       if (itemsForResponse) {
@@ -6602,8 +8482,8 @@ async function registerRoutes(app2) {
     try {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
-      await database.delete(walkinInvoiceItems).where((0, import_drizzle_orm6.eq)(walkinInvoiceItems.invoiceId, id));
-      await database.delete(walkinInvoices).where((0, import_drizzle_orm6.eq)(walkinInvoices.id, id));
+      await database.delete(walkinInvoiceItems).where((0, import_drizzle_orm7.eq)(walkinInvoiceItems.invoiceId, id));
+      await database.delete(walkinInvoices).where((0, import_drizzle_orm7.eq)(walkinInvoices.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -6617,12 +8497,12 @@ async function registerRoutes(app2) {
       await ensureWalkinEstimateColumns(database);
       let query = database.select().from(walkinEstimates);
       if (clinicId) {
-        query = query.where((0, import_drizzle_orm6.eq)(walkinEstimates.clinicId, clinicId));
+        query = query.where((0, import_drizzle_orm7.eq)(walkinEstimates.clinicId, clinicId));
       }
       const estimates2 = await query;
       if (estimates2.length > 0) {
         const estimateIds = estimates2.map((est) => est.id);
-        const items = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm6.inArray)(walkinEstimateItems.estimateId, estimateIds));
+        const items = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm7.inArray)(walkinEstimateItems.estimateId, estimateIds));
         const estimatesWithItems = estimates2.map((est) => ({
           ...est,
           items: items.filter((item) => item.estimateId === est.id)
@@ -6641,10 +8521,10 @@ async function registerRoutes(app2) {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
       await ensureWalkinEstimateColumns(database);
-      const estimate = await database.select().from(walkinEstimates).where((0, import_drizzle_orm6.eq)(walkinEstimates.id, id)).limit(1);
+      const estimate = await database.select().from(walkinEstimates).where((0, import_drizzle_orm7.eq)(walkinEstimates.id, id)).limit(1);
       if (Array.isArray(estimate) && estimate.length > 0) {
         const est = estimate[0];
-        const items = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm6.eq)(walkinEstimateItems.estimateId, id));
+        const items = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm7.eq)(walkinEstimateItems.estimateId, id));
         res.json(redactMoneyRow(req.sessionRole, { ...est, items }));
       } else {
         res.json(redactMoneyRow(req.sessionRole, Array.isArray(estimate) ? estimate[0] : estimate));
@@ -6748,14 +8628,14 @@ async function registerRoutes(app2) {
       if ("notes" in body) updates.notes = body.notes;
       if ("registeredPatientId" in body) updates.registeredPatientId = body.registeredPatientId;
       if ("status" in body) updates.status = body.status || "draft";
-      const updated = await database.update(walkinEstimates).set(updates).where((0, import_drizzle_orm6.eq)(walkinEstimates.id, id)).returning();
+      const updated = await database.update(walkinEstimates).set(updates).where((0, import_drizzle_orm7.eq)(walkinEstimates.id, id)).returning();
       const estimate = Array.isArray(updated) ? updated[0] : updated[0];
       if (!estimate) {
         return res.status(404).json({ error: "Estimate not found" });
       }
       let itemsForResponse;
       if (Array.isArray(body.items)) {
-        await database.delete(walkinEstimateItems).where((0, import_drizzle_orm6.eq)(walkinEstimateItems.estimateId, estimate.id));
+        await database.delete(walkinEstimateItems).where((0, import_drizzle_orm7.eq)(walkinEstimateItems.estimateId, estimate.id));
         if (body.items.length > 0) {
           const itemRows = body.items.map((item, index2) => {
             const quantity = getInventoryQty(item) || 1;
@@ -6786,7 +8666,7 @@ async function registerRoutes(app2) {
           itemsForResponse = [];
         }
       } else {
-        const rows = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm6.eq)(walkinEstimateItems.estimateId, estimate.id));
+        const rows = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm7.eq)(walkinEstimateItems.estimateId, estimate.id));
         itemsForResponse = rows;
       }
       if (itemsForResponse) {
@@ -6803,8 +8683,8 @@ async function registerRoutes(app2) {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
       await ensureWalkinEstimateColumns(database);
-      await database.delete(walkinEstimateItems).where((0, import_drizzle_orm6.eq)(walkinEstimateItems.estimateId, id));
-      await database.delete(walkinEstimates).where((0, import_drizzle_orm6.eq)(walkinEstimates.id, id));
+      await database.delete(walkinEstimateItems).where((0, import_drizzle_orm7.eq)(walkinEstimateItems.estimateId, id));
+      await database.delete(walkinEstimates).where((0, import_drizzle_orm7.eq)(walkinEstimates.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -6818,10 +8698,10 @@ async function registerRoutes(app2) {
 }
 
 // server/index.ts
-var fs3 = __toESM(require("fs"));
-var path3 = __toESM(require("path"));
+var fs5 = __toESM(require("fs"));
+var path5 = __toESM(require("path"));
 import_dotenv.default.config();
-var app = (0, import_express4.default)();
+var app = (0, import_express5.default)();
 var log = console.log;
 function setupCors(app2) {
   app2.use((req, res, next) => {
@@ -6853,7 +8733,7 @@ function setupHealthCheck(app2) {
   app2.get("/api/health", async (_req, res) => {
     try {
       const { db: db2 } = await Promise.resolve().then(() => (init_db(), db_exports));
-      await db2.execute(import_drizzle_orm7.sql`SELECT 1`);
+      await db2.execute(import_drizzle_orm8.sql`SELECT 1`);
       res.json({
         status: "ok",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -6877,14 +8757,14 @@ function setupHealthCheck(app2) {
 }
 function setupBodyParsing(app2) {
   app2.use(
-    import_express4.default.json({
+    import_express5.default.json({
       limit: "10mb",
       verify: (req, _res, buf) => {
         req.rawBody = buf;
       }
     })
   );
-  app2.use(import_express4.default.urlencoded({ extended: false, limit: "10mb" }));
+  app2.use(import_express5.default.urlencoded({ extended: false, limit: "10mb" }));
 }
 function setupRequestLogging(app2) {
   app2.use((req, res, next) => {
@@ -6892,7 +8772,7 @@ function setupRequestLogging(app2) {
       return next();
     }
     const start = Date.now();
-    const path4 = req.path;
+    const path6 = req.path;
     let capturedJsonResponse = void 0;
     const originalResJson = res.json;
     res.json = function(bodyJson, ...args) {
@@ -6900,9 +8780,9 @@ function setupRequestLogging(app2) {
       return originalResJson.apply(res, [bodyJson, ...args]);
     };
     res.on("finish", () => {
-      if (!path4.startsWith("/api")) return;
+      if (!path6.startsWith("/api")) return;
       const duration = Date.now() - start;
-      let logLine = `${req.method} ${path4} ${res.statusCode} in ${duration}ms`;
+      let logLine = `${req.method} ${path6} ${res.statusCode} in ${duration}ms`;
       if (capturedJsonResponse) {
         logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
       }
@@ -6919,19 +8799,19 @@ function configureExpoAndLanding(app2) {
 }
 function setupStaticFiles(app2) {
   const candidatePublicPaths = [
-    path3.join(__dirname, "../server/public"),
-    path3.join(__dirname, "../public"),
-    path3.join(process.cwd(), "server/public"),
-    path3.join(process.cwd(), "public")
+    path5.join(__dirname, "../server/public"),
+    path5.join(__dirname, "../public"),
+    path5.join(process.cwd(), "server/public"),
+    path5.join(process.cwd(), "public")
   ];
-  const publicPath = candidatePublicPaths.find((p) => fs3.existsSync(p));
+  const publicPath = candidatePublicPaths.find((p) => fs5.existsSync(p));
   const faviconCandidates = [
-    publicPath ? path3.join(publicPath, "favicon.ico") : null,
-    path3.join(__dirname, "../assets/images/favicon.png"),
-    path3.join(process.cwd(), "assets/images/favicon.png")
+    publicPath ? path5.join(publicPath, "favicon.ico") : null,
+    path5.join(__dirname, "../assets/images/favicon.png"),
+    path5.join(process.cwd(), "assets/images/favicon.png")
   ].filter(Boolean);
   app2.get("/favicon.ico", (req, res) => {
-    const faviconPath = faviconCandidates.find((p) => fs3.existsSync(p));
+    const faviconPath = faviconCandidates.find((p) => fs5.existsSync(p));
     if (faviconPath) {
       const isPng = faviconPath.endsWith(".png");
       return res.sendFile(faviconPath, { headers: { "Content-Type": isPng ? "image/png" : "image/x-icon" } });
@@ -6939,12 +8819,12 @@ function setupStaticFiles(app2) {
     return res.status(404).end();
   });
   if (publicPath) {
-    app2.use(import_express4.default.static(publicPath));
+    app2.use(import_express5.default.static(publicPath));
   }
   app2.get(/.*/, (req, res) => {
     if (!req.path.startsWith("/api") && publicPath) {
-      const indexPath = path3.join(publicPath, "index.html");
-      if (fs3.existsSync(indexPath)) {
+      const indexPath = path5.join(publicPath, "index.html");
+      if (fs5.existsSync(indexPath)) {
         return res.sendFile(indexPath);
       }
     }

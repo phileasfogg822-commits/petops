@@ -32,6 +32,12 @@ const ROLE_RULES: RoleRule[] = [
   // Users & roles — admin only, every method (defense in depth: the
   // users router enforces this too).
   { method: "*", pattern: /^\/api\/users(\/|$)/, roles: ["admin"] },
+  // Export / import / backup / restore — admin only (defense in depth:
+  // the export/import router enforces requireRole('admin') too).
+  { method: "*", pattern: /^\/api\/export(\/|$)/, roles: ["admin"] },
+  { method: "*", pattern: /^\/api\/import(\/|$)/, roles: ["admin"] },
+  { method: "*", pattern: /^\/api\/backup(\/|$)/, roles: ["admin"] },
+  { method: "*", pattern: /^\/api\/restore(\/|$)/, roles: ["admin"] },
   // Demo management — admin only (demo sessions are barred separately).
   { method: "*", pattern: /^\/api\/demo\/(reset|remove)$/, roles: ["admin"] },
   // Clinic settings / config writes — admin only.

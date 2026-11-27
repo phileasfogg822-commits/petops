@@ -528,6 +528,21 @@ export default function SettingsScreen() {
         </ThemedText>
       )}
 
+      {doctor?.role === 'admin' ? (
+        <Pressable
+          style={[
+            styles.archiveButton,
+            { borderColor: theme.border, backgroundColor: theme.backgroundDefault },
+          ]}
+          onPress={() => navigation.navigate('ImportExport' as never)}
+        >
+          <Feather name="download" size={16} color={theme.textSecondary} />
+          <ThemedText type="body" style={{ marginLeft: Spacing.sm }}>
+            Import &amp; Export
+          </ThemedText>
+        </Pressable>
+      ) : null}
+
       <View
         style={[
           styles.settingRow,

@@ -47,6 +47,7 @@ import {
 import { eq, and, inArray, sql, desc } from "drizzle-orm";
 import authRoutes, { validateLocalSession, requireLocalAuth } from "./auth/auth.routes";
 import usersRoutes from "./auth/users.routes";
+import exportImportRoutes from "./exportImport.routes";
 import {
   enforceRouteRole,
   redactMoneyRows,
@@ -427,6 +428,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // requireLocalAuth + requireRole('admin'); the route role gate above
   // enforces the same bar a second time).
   app.use("/api/users", usersRoutes);
+
+  // Phase B Step 3 (§6): Export / import — admin-only, non-demo (the
+  // router enforces requireLocalAuth + requireRole('admin'); the route
+  // role gate above enforces the same bar a second time, and DEMO_BARRED
+  // 403s demo sessions on these paths).
+  app.use("/api", exportImportRoutes);
 
   // Phase B fix (Phase A gap), Step 2: the client validates its stored
   // identity every 6h via GET /api/doctors/:id (AuthContext) and retries
