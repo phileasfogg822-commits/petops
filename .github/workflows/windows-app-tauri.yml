@@ -1,0 +1,129 @@
+name: Windows App (PetOps desktop, Tauri)
+
+# Builds the standalone Windows desktop app: Tauri 2 shell + bundled
+# Node 24 sidecar running the Express server on loopback against a local
+# SQLite file (%APPDATA%\PetOps\petops.db). One NSIS .exe installer,
+# per-user (no admin rights); Umar installs it on his Windows PC and
+# tests it there, same loop as Lubric's windows-app.
+#
+# Phase B (branch sqlite-tauri). The Phase A Electron workflow
+# (.github/workflows/windows-app.yml) is untouched and still builds the
+# Electron app on branch windows-app. This workflow is SQLite-only: it
+# ships no database binaries and references no other database engine.
+#
+# What this job does NOT do: it never touches the VPS, never connects to
+# a live database, and never ships any credential — the SQLite file is
+# created on first run inside %APPDATA%\PetOps (see src-tauri/src/lib.rs).
+on:
+  push:
+    branches: [sqlite-tauri]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Rust toolchain for the Tauri shell. The x86_64-pc-windows-msvc
+      # target is the runner default. Crate downloads add minutes on a
+      # cold cache — Swatinem/rust-cache keeps the target dir warm.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri-${{ hashFiles('src-tauri/Cargo.lock') }}
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+        shell: pwsh
+
+      # Hard gate: tsc is green on branch sqlite-tauri. If a new type
+      # error appears, fix the source — do not downgrade this step to
+      # non-blocking without a recorded reason.
+      - name: Typecheck (tsc --noEmit)
+        run: npx tsc --noEmit
+        shell: pwsh
+
+      # Web export for the desktop build. The desktop shell always serves
+      # the app from its own loopback server, so the API base is localhost.
+      - name: Expo web export
+        run: |
+          $env:EXPO_PUBLIC_API_URL = 'http://localhost:5002'
+          npx expo export -p web --output-dir server/public
+        shell: pwsh
+
+      - name: Server build (esbuild)
+        run: npm run server:build
+        shell: pwsh
+
+      # Build stamp the login footer reads: server/public/version.json
+      # { version, buildSha, buildDate } — version from package.json,
+      # SHA from this commit.
+      - name: Write version.json
+        run: |
+          $env:GITHUB_SHA = $env:GITHUB_SHA
+          node scripts/write-version-json.js
+          Get-Content server/public/version.json
+        shell: pwsh
+
+      # Copy the server's runtime node_modules closure into
+      # server_dist/node_modules/ so the Tauri bundle ships a working
+      # server (esbuild --packages=external leaves every require
+      # external; the bundled Node resolves them from there). Prunes
+      # .d.ts/.map files and non-Windows better-sqlite3 prebuilds.
+      - name: Stage Tauri server runtime
+        run: node scripts/stage-tauri-server.mjs --clean
+        shell: pwsh
+
+      # Standalone Node 24 for the sidecar (the Tauri shell is Rust and
+      # has no Node runtime). Verified against nodejs.org SHASUMS256.txt;
+      # staged as src-tauri/binaries/node-<target-triple>.exe — the
+      # triple suffix is required by Tauri's sidecar rule (plan §3.3).
+      - name: Fetch bundled Node binary (Tauri sidecar)
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-node-win-tauri.ps1
+        shell: pwsh
+
+      # Headless check of the exact sidecar binary the installer will
+      # ship: throwaway SQLite file + bundled node + server_dist, then
+      # GET /api/health must return 200 (real SQLite check), demo login
+      # must return 33 patients, demo reset as owner must succeed.
+      # No GUI, no Tauri window.
+      # timeout-minutes: a hung smoke test used to burn the 6h job
+      # default (Phase A pipe hang, 2026-11-26) — fail fast instead.
+      - name: Headless smoke test (bundled sidecar + throwaway SQLite)
+        timeout-minutes: 10
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-test-tauri-win.ps1
+        shell: pwsh
+
+      # Tauri build (NSIS). The CLI comes from devDependencies
+      # (@tauri-apps/cli, pinned to the Rust crates). Produces the
+      # installer under src-tauri/target/release/bundle/nsis/.
+      - name: Build NSIS installer (Tauri)
+        run: npx tauri build
+        shell: pwsh
+
+      # The installer name carries product + version, e.g.
+      # PetOps Setup 1.0.0.exe — record its hash so the delivered file
+      # can be verified byte-for-byte after download. Size target
+      # ~50-80 MB (plan §4); if it lands far above 80 MB the size claim
+      # must be re-examined before delivery.
+      - name: Record installer SHA-256
+        run: |
+          $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe
+          if (-not $installer) { throw 'No installer .exe found in src-tauri/target/release/bundle/nsis/' }
+          $installer | ForEach-Object { Write-Host "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
+          Write-Host "Size: $([math]::Round(($installer[0].Length / 1MB), 1)) MB"
+        shell: pwsh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: petops-windows-installer-tauri
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error

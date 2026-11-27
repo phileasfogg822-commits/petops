@@ -2,10 +2,15 @@
  * Export / import routes (PetOps Desktop, Phase B Step 3, plan §6).
  *
  * All routes are admin-only AND non-demo:
- *  - requireLocalAuth + requireRole('admin') on this router, and the
- *    route role gate in server/routes.ts enforces the same bar a second
- *    time (DEMO_BARRED 403s demo sessions on /api/export*, /api/import*,
- *    /api/backup*, /api/restore*).
+ *  - requireLocalAuth + requireRole('admin') on EVERY ROUTE in this
+ *    router (per-route middleware, NOT router.use — the router is
+ *    mounted at bare /api in server/routes.ts, so a router-level gate
+ *    would run for every /api/* request and 403 all non-admin sessions
+ *    — demo, doctor, cashier — before any route matching happened.
+ *    Found live 2026-11-28: demo GET /api/pets/clinic-demo 403'd.)
+ *  - the route role gate in server/routes.ts enforces the same bar a
+ *    second time (DEMO_BARRED 403s demo sessions on /api/export*,
+ *    /api/import*, /api/backup*, /api/restore*).
  *  - Every handler takes the clinic from req.sessionClinicId only —
  *    never from a query param, body field, or file header.
  *
@@ -44,7 +49,9 @@ import {
 } from "./exportImport";
 
 const router = Router();
-router.use(requireLocalAuth, requireRole("admin"));
+// NOTE: no router.use(...) gate here — see the header comment. The
+// admin gate is applied per route below.
+const ADMIN = [requireLocalAuth, requireRole("admin")] as const;
 
 function sessionOf(req: Request): { clinicId: string; userId: string | null } {
   return {
@@ -77,7 +84,7 @@ function handleImportError(res: Response, err: unknown): void {
 /** Download a verified copy of the live SQLite file. The copy is made
  *  with better-sqlite3's online backup API and integrity-checked before
  *  it is ever served (server/backup.ts). */
-router.get("/backup/download", async (req: Request, res: Response) => {
+router.get("/backup/download", ...ADMIN, async (req: Request, res: Response) => {
   try {
     const { clinicId, userId } = sessionOf(req);
     const tmpPath = path.join(os.tmpdir(), `petops-backup-${dateStamp()}-${process.pid}.db`);
@@ -110,7 +117,7 @@ router.get("/backup/download", async (req: Request, res: Response) => {
  *  is kept as petops.db.bak until the restored file proves healthy
  *  (server/backup.ts). The caller's session usually dies with the old
  *  DB file, so the client signs out after a successful restore. */
-router.post("/restore", async (req: Request, res: Response) => {
+router.post("/restore", ...ADMIN, async (req: Request, res: Response) => {
   const { clinicId } = sessionOf(req);
   const fileData = (req.body as { fileData?: string })?.fileData;
   if (typeof fileData !== "string" || fileData.length === 0) {
@@ -182,7 +189,7 @@ function sendFullExport(req: Request, res: Response): void {
   res.send(JSON.stringify(bundle, null, 2));
 }
 
-router.get("/export", (req: Request, res: Response) => {
+router.get("/export", ...ADMIN, (req: Request, res: Response) => {
   try {
     sendFullExport(req, res);
   } catch (err) {
@@ -191,7 +198,7 @@ router.get("/export", (req: Request, res: Response) => {
   }
 });
 
-router.post("/export", (req: Request, res: Response) => {
+router.post("/export", ...ADMIN, (req: Request, res: Response) => {
   try {
     sendFullExport(req, res);
   } catch (err) {
@@ -200,7 +207,7 @@ router.post("/export", (req: Request, res: Response) => {
   }
 });
 
-router.post("/import", async (req: Request, res: Response) => {
+router.post("/import", ...ADMIN, async (req: Request, res: Response) => {
   try {
     const { clinicId, userId } = sessionOf(req);
     const body = (req.body ?? {}) as { bundle?: unknown; fileData?: string };
@@ -226,7 +233,7 @@ router.post("/import", async (req: Request, res: Response) => {
 // Mode C — per-entity CSV export / template / import
 // ---------------------------------------------------------------------------
 
-router.get("/export/:entity", (req: Request, res: Response) => {
+router.get("/export/:entity", ...ADMIN, (req: Request, res: Response) => {
   try {
     const { clinicId } = sessionOf(req);
     const entity = String(req.params.entity);
@@ -243,7 +250,7 @@ router.get("/export/:entity", (req: Request, res: Response) => {
   }
 });
 
-router.get("/import/templates/:entity", (req: Request, res: Response) => {
+router.get("/import/templates/:entity", ...ADMIN, (req: Request, res: Response) => {
   try {
     const entity = String(req.params.entity);
     if (!CSV_ENTITIES[entity]) {
@@ -259,7 +266,7 @@ router.get("/import/templates/:entity", (req: Request, res: Response) => {
   }
 });
 
-router.post("/import/:entity", async (req: Request, res: Response) => {
+router.post("/import/:entity", ...ADMIN, async (req: Request, res: Response) => {
   try {
     const { clinicId, userId } = sessionOf(req);
     const entity = String(req.params.entity);

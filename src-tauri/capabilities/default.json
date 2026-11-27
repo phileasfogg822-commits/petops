@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "description": "Default permissions for the PetOps desktop shell. The Rust backend (not the webview) spawns the bundled Node sidecar and opens external links; the frontend itself calls no Tauri commands.",
+  "identifier": "default",
+  "permissions": [
+    "core:default",
+    "shell:default",
+    {
+      "allow": [
+        {
+          "args": true,
+          "name": "binaries/node",
+          "sidecar": true
+        }
+      ],
+      "identifier": "shell:allow-spawn"
+    },
+    {
+      "allow": [
+        {
+          "args": true,
+          "name": "binaries/node",
+          "sidecar": true
+        }
+      ],
+      "identifier": "shell:allow-execute"
+    },
+    "shell:allow-kill",
+    "opener:default",
+    {
+      "allow": [
+        {
+          "url": "https://*"
+        },
+        {
+          "url": "http://*"
+        },
+        {
+          "url": "mailto:*"
+        },
+        {
+          "url": "tel:*"
+        }
+      ],
+      "identifier": "opener:allow-open-url"
+    }
+  ],
+  "windows": [
+    "main"
+  ]
+}

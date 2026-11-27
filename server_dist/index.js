@@ -4163,7 +4163,7 @@ function importCsvEntity(entity, csvText, clinicId, userId) {
 
 // server/exportImport.routes.ts
 var router3 = (0, import_express4.Router)();
-router3.use(requireLocalAuth, requireRole("admin"));
+var ADMIN = [requireLocalAuth, requireRole("admin")];
 function sessionOf(req) {
   return {
     clinicId: req.sessionClinicId,
@@ -4184,7 +4184,7 @@ function handleImportError(res, err) {
   console.error("[exportImport] import error:", err);
   res.status(500).json({ error: err.message || "Import failed" });
 }
-router3.get("/backup/download", async (req, res) => {
+router3.get("/backup/download", ...ADMIN, async (req, res) => {
   try {
     const { clinicId, userId } = sessionOf(req);
     const tmpPath = path3.join(os.tmpdir(), `petops-backup-${dateStamp()}-${process.pid}.db`);
@@ -4211,7 +4211,7 @@ router3.get("/backup/download", async (req, res) => {
     }
   }
 });
-router3.post("/restore", async (req, res) => {
+router3.post("/restore", ...ADMIN, async (req, res) => {
   const { clinicId } = sessionOf(req);
   const fileData = req.body?.fileData;
   if (typeof fileData !== "string" || fileData.length === 0) {
@@ -4274,7 +4274,7 @@ function sendFullExport(req, res) {
   );
   res.send(JSON.stringify(bundle, null, 2));
 }
-router3.get("/export", (req, res) => {
+router3.get("/export", ...ADMIN, (req, res) => {
   try {
     sendFullExport(req, res);
   } catch (err) {
@@ -4282,7 +4282,7 @@ router3.get("/export", (req, res) => {
     if (!res.headersSent) res.status(500).json({ error: err.message || "Export failed" });
   }
 });
-router3.post("/export", (req, res) => {
+router3.post("/export", ...ADMIN, (req, res) => {
   try {
     sendFullExport(req, res);
   } catch (err) {
@@ -4290,7 +4290,7 @@ router3.post("/export", (req, res) => {
     if (!res.headersSent) res.status(500).json({ error: err.message || "Export failed" });
   }
 });
-router3.post("/import", async (req, res) => {
+router3.post("/import", ...ADMIN, async (req, res) => {
   try {
     const { clinicId, userId } = sessionOf(req);
     const body = req.body ?? {};
@@ -4311,7 +4311,7 @@ router3.post("/import", async (req, res) => {
     handleImportError(res, err);
   }
 });
-router3.get("/export/:entity", (req, res) => {
+router3.get("/export/:entity", ...ADMIN, (req, res) => {
   try {
     const { clinicId } = sessionOf(req);
     const entity = String(req.params.entity);
@@ -4327,7 +4327,7 @@ router3.get("/export/:entity", (req, res) => {
     if (!res.headersSent) res.status(500).json({ error: err.message || "Export failed" });
   }
 });
-router3.get("/import/templates/:entity", (req, res) => {
+router3.get("/import/templates/:entity", ...ADMIN, (req, res) => {
   try {
     const entity = String(req.params.entity);
     if (!CSV_ENTITIES[entity]) {
@@ -4342,7 +4342,7 @@ router3.get("/import/templates/:entity", (req, res) => {
     if (!res.headersSent) res.status(500).json({ error: err.message || "Template failed" });
   }
 });
-router3.post("/import/:entity", async (req, res) => {
+router3.post("/import/:entity", ...ADMIN, async (req, res) => {
   try {
     const { clinicId, userId } = sessionOf(req);
     const entity = String(req.params.entity);

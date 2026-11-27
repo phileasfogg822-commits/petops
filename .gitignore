@@ -49,3 +49,9 @@ clinic-admin-credentials.txt
 *.dump
 *.sql
 !electron/assets/demo-seed.sql
+
+# PetOps desktop (Tauri, Phase B): generated build inputs — rebuilt in CI
+server_dist/node_modules/
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/
