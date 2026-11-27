@@ -1647,6 +1647,7 @@ __export(db_exports, {
   getDb: () => getDb,
   getDbPath: () => getDbPath,
   getSqlite: () => getSqlite,
+  migrateLegacyOwnerToUsers: () => migrateLegacyOwnerToUsers,
   reopenDbAfterRestore: () => reopenDbAfterRestore,
   resolveDbPath: () => resolveDbPath
 });
@@ -1763,6 +1764,24 @@ function ensureSchema(sqlite2) {
     for (const stmt of createIndexes) sqlite2.exec(stmt);
   }
 }
+function migrateLegacyOwnerToUsers(sqlite2) {
+  const clinics2 = sqlite2.prepare(`SELECT id, name, username, password, is_active FROM clinics WHERE is_demo = 0`).all();
+  for (const clinic of clinics2) {
+    const existing = sqlite2.prepare(`SELECT id FROM users WHERE clinic_id = ? LIMIT 1`).get(clinic.id);
+    if (existing) continue;
+    sqlite2.prepare(
+      `INSERT INTO users (id, clinic_id, username, password_hash, role, display_name, staff_id, is_active, must_change_password, created_by, created_at) VALUES (?, ?, ?, ?, 'admin', ?, NULL, ?, 0, NULL, CURRENT_TIMESTAMP)`
+    ).run(
+      (0, import_node_crypto2.randomUUID)(),
+      clinic.id,
+      clinic.username,
+      clinic.password,
+      clinic.name,
+      clinic.is_active === 0 ? 0 : 1
+    );
+    sqlite2.prepare(`DELETE FROM local_sessions WHERE clinic_id = ?`).run(clinic.id);
+  }
+}
 function openDatabase(seedDemo) {
   const dbPath = resolveDbPath();
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -1771,6 +1790,7 @@ function openDatabase(seedDemo) {
   sqlite.pragma("foreign_keys = ON");
   sqlite.pragma("busy_timeout = 5000");
   ensureSchema(sqlite);
+  migrateLegacyOwnerToUsers(sqlite);
   drizzleDb = (0, import_better_sqlite32.drizzle)(sqlite, { schema: schema_exports });
   if (seedDemo) seedDemoIfNeeded(sqlite);
 }
@@ -1803,7 +1823,7 @@ function closeDb() {
   sqlite = null;
   drizzleDb = null;
 }
-var import_better_sqlite3, import_better_sqlite32, import_drizzle_orm2, import_sqlite_core2, fs, path, sqlite, drizzleDb, db;
+var import_better_sqlite3, import_better_sqlite32, import_drizzle_orm2, import_sqlite_core2, fs, path, import_node_crypto2, sqlite, drizzleDb, db;
 var init_db = __esm({
   "server/db.ts"() {
     "use strict";
@@ -1813,6 +1833,7 @@ var init_db = __esm({
     import_sqlite_core2 = require("drizzle-orm/sqlite-core");
     fs = __toESM(require("node:fs"));
     path = __toESM(require("node:path"));
+    import_node_crypto2 = require("node:crypto");
     init_schema();
     init_demoSeed();
     sqlite = null;
@@ -1839,18 +1860,18 @@ var init_db = __esm({
 
 // server/index.ts
 var import_dotenv = __toESM(require("dotenv"));
-var import_express3 = __toESM(require("express"));
-var import_drizzle_orm6 = require("drizzle-orm");
+var import_express4 = __toESM(require("express"));
+var import_drizzle_orm7 = require("drizzle-orm");
 
 // server/routes.ts
 var import_node_http = require("node:http");
 var import_node_fs = require("node:fs");
 var path2 = __toESM(require("node:path"));
 init_db();
-var import_node_crypto2 = __toESM(require("node:crypto"));
+var import_node_crypto3 = __toESM(require("node:crypto"));
 init_demoSeed();
 init_schema();
-var import_drizzle_orm5 = require("drizzle-orm");
+var import_drizzle_orm6 = require("drizzle-orm");
 
 // server/auth/auth.routes.ts
 var import_express = require("express");
@@ -1866,11 +1887,18 @@ var SESSION_TTL_MS = 24 * 60 * 60 * 1e3;
 async function pruneExpiredSessions() {
   await db.delete(localSessions).where((0, import_drizzle_orm3.lt)(localSessions.expiresAt, (/* @__PURE__ */ new Date()).toISOString()));
 }
-async function createSession(clinicId, isDemo) {
+async function createSession(clinicId, isDemo, userId, role) {
   await pruneExpiredSessions().catch((error) => console.error("Session prune error:", error));
   const token = import_crypto.default.randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-  await db.insert(localSessions).values({ token, clinicId, isDemo, expiresAt: expiresAt.toISOString() });
+  await db.insert(localSessions).values({
+    token,
+    clinicId,
+    isDemo,
+    userId: userId ?? null,
+    role: role ?? null,
+    expiresAt: expiresAt.toISOString()
+  });
   return { token, expiresAt };
 }
 async function validateLocalSession(token) {
@@ -1878,7 +1906,12 @@ async function validateLocalSession(token) {
   if (!row) return null;
   const [clinic] = await db.select({ isActive: clinics.isActive }).from(clinics).where((0, import_drizzle_orm3.eq)(clinics.id, row.clinicId)).limit(1);
   if (!clinic || clinic.isActive === false) return null;
-  return { clinicId: row.clinicId, isDemo: row.isDemo };
+  if (row.userId) {
+    const [user] = await db.select({ isActive: users.isActive, role: users.role }).from(users).where((0, import_drizzle_orm3.eq)(users.id, row.userId)).limit(1);
+    if (!user || user.isActive === false) return null;
+    return { clinicId: row.clinicId, isDemo: row.isDemo, userId: row.userId, role: user.role };
+  }
+  return { clinicId: row.clinicId, isDemo: row.isDemo, userId: null, role: null };
 }
 var sessionPruneTimer = setInterval(() => {
   pruneExpiredSessions().catch((error) => console.error("Session prune error:", error));
@@ -1895,11 +1928,45 @@ async function requireLocalAuth(req, res, next) {
   }
   req.sessionClinicId = session.clinicId;
   req.sessionIsDemo = session.isDemo;
+  req.sessionUserId = session.userId;
+  req.sessionRole = session.role;
   next();
 }
 function publicClinic(clinic) {
   const { password: _password, ...rest } = clinic;
   return { ...rest, clinicId: clinic.id };
+}
+function publicUser(user, clinicName) {
+  return {
+    id: user.id,
+    username: user.username,
+    name: user.displayName,
+    displayName: user.displayName,
+    role: user.role,
+    staffId: user.staffId ?? null,
+    clinicId: user.clinicId,
+    clinicName,
+    isDemo: false,
+    mustChangePassword: user.mustChangePassword === true,
+    lastLoginAt: user.lastLoginAt ?? null
+  };
+}
+async function migrateClinicToUser(clinic) {
+  const existing = await db.select({ id: users.id }).from(users).where((0, import_drizzle_orm3.eq)(users.clinicId, clinic.id)).limit(1);
+  if (existing.length > 0) return null;
+  const [user] = await db.insert(users).values({
+    clinicId: clinic.id,
+    username: clinic.username,
+    passwordHash: clinic.password,
+    role: "admin",
+    displayName: clinic.name,
+    staffId: null,
+    isActive: clinic.isActive !== false,
+    mustChangePassword: false,
+    createdBy: null
+  }).returning();
+  await db.delete(localSessions).where((0, import_drizzle_orm3.eq)(localSessions.clinicId, clinic.id));
+  return user;
 }
 async function isSetupDone() {
   const rows = await db.select({ id: clinics.id }).from(clinics).where((0, import_drizzle_orm3.eq)(clinics.isDemo, false)).limit(1);
@@ -1938,8 +2005,19 @@ router.post("/setup", async (req, res) => {
       isDemo: false
     }).returning();
     await db.insert(appConfig).values({ clinicId: clinic.id, clinicName: String(clinicName) });
-    const { token } = await createSession(clinic.id, false);
-    res.json({ success: true, doctor: publicClinic(clinic), token });
+    const [owner] = await db.insert(users).values({
+      clinicId: clinic.id,
+      username: String(username).trim(),
+      passwordHash,
+      role: "admin",
+      displayName: String(clinicName),
+      staffId: null,
+      isActive: true,
+      mustChangePassword: false,
+      createdBy: null
+    }).returning();
+    const { token } = await createSession(clinic.id, false, owner.id, "admin");
+    res.json({ success: true, doctor: publicUser(owner, clinic.name), token });
   } catch (error) {
     console.error("Setup error:", error);
     res.status(500).json({ error: "Internal server error" });
@@ -1951,7 +2029,26 @@ router.post("/login", async (req, res) => {
     if (!username || !password) {
       return res.status(400).json({ error: "Missing credentials" });
     }
-    const [clinic] = await db.select().from(clinics).where(import_drizzle_orm3.sql`lower(${clinics.username}) = lower(${String(username).trim()})`).limit(1);
+    const normalized = String(username).trim();
+    const [user] = await db.select().from(users).where(import_drizzle_orm3.sql`lower(${users.username}) = lower(${normalized})`).limit(1);
+    if (user) {
+      const passwordMatch2 = await import_bcryptjs.default.compare(String(password), user.passwordHash);
+      if (!passwordMatch2) {
+        return res.status(401).json({ error: "Invalid credentials" });
+      }
+      if (user.isActive === false) {
+        return res.status(403).json({ error: "Account is deactivated" });
+      }
+      const [clinic2] = await db.select().from(clinics).where((0, import_drizzle_orm3.eq)(clinics.id, user.clinicId)).limit(1);
+      if (!clinic2 || clinic2.isActive === false) {
+        return res.status(403).json({ error: "Account is deactivated" });
+      }
+      await db.update(users).set({ lastLoginAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm3.eq)(users.id, user.id));
+      const { token: token2 } = await createSession(user.clinicId, false, user.id, user.role);
+      res.json({ success: true, doctor: publicUser(user, clinic2.name), token: token2 });
+      return;
+    }
+    const [clinic] = await db.select().from(clinics).where(import_drizzle_orm3.sql`lower(${clinics.username}) = lower(${normalized})`).limit(1);
     if (!clinic) {
       return res.status(401).json({ error: "Invalid credentials" });
     }
@@ -1962,9 +2059,14 @@ router.post("/login", async (req, res) => {
     if (clinic.isActive === false) {
       return res.status(403).json({ error: "Account is deactivated" });
     }
-    await db.update(clinics).set({ lastLoginAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm3.eq)(clinics.id, clinic.id));
-    const { token } = await createSession(clinic.id, clinic.isDemo);
-    res.json({ success: true, doctor: publicClinic(clinic), token });
+    const migrated = await migrateClinicToUser(clinic);
+    const adminUser = migrated ?? null;
+    if (!adminUser) {
+      return res.status(401).json({ error: "Invalid credentials" });
+    }
+    await db.update(users).set({ lastLoginAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm3.eq)(users.id, adminUser.id));
+    const { token } = await createSession(clinic.id, false, adminUser.id, "admin");
+    res.json({ success: true, doctor: publicUser(adminUser, clinic.name), token });
   } catch (error) {
     console.error("Login error:", error);
     res.status(500).json({ error: "Internal server error" });
@@ -2004,14 +2106,21 @@ router.post("/change-password", requireLocalAuth, async (req, res) => {
     if (!oldPassword || !newPassword || String(newPassword).length < 6) {
       return res.status(400).json({ error: "Current and new password (min 6 characters) are required" });
     }
+    const userId = req.sessionUserId;
+    if (!userId) {
+      return res.status(401).json({ error: "Unauthorized \u2014 please sign in again" });
+    }
     const clinicId = req.sessionClinicId;
-    const [clinic] = await db.select().from(clinics).where((0, import_drizzle_orm3.eq)(clinics.id, clinicId)).limit(1);
-    if (!clinic) return res.status(404).json({ error: "Account not found" });
-    const ok = await import_bcryptjs.default.compare(String(oldPassword), clinic.password);
+    const [user] = await db.select().from(users).where((0, import_drizzle_orm3.and)((0, import_drizzle_orm3.eq)(users.id, userId), (0, import_drizzle_orm3.eq)(users.clinicId, clinicId))).limit(1);
+    if (!user) return res.status(404).json({ error: "Account not found" });
+    const ok = await import_bcryptjs.default.compare(String(oldPassword), user.passwordHash);
     if (!ok) return res.status(401).json({ error: "Current password is incorrect" });
-    await db.update(clinics).set({ password: await import_bcryptjs.default.hash(String(newPassword), 10) }).where((0, import_drizzle_orm3.eq)(clinics.id, clinicId));
+    await db.update(users).set({
+      passwordHash: await import_bcryptjs.default.hash(String(newPassword), 10),
+      mustChangePassword: false
+    }).where((0, import_drizzle_orm3.eq)(users.id, user.id));
     const authHeader = req.headers.authorization || "";
-    await db.delete(localSessions).where((0, import_drizzle_orm3.and)((0, import_drizzle_orm3.eq)(localSessions.clinicId, clinicId), import_drizzle_orm3.sql`${localSessions.token} <> ${authHeader.substring(7)}`));
+    await db.delete(localSessions).where((0, import_drizzle_orm3.and)((0, import_drizzle_orm3.eq)(localSessions.userId, user.id), import_drizzle_orm3.sql`${localSessions.token} <> ${authHeader.substring(7)}`));
     res.json({ success: true });
   } catch (error) {
     console.error("Change-password error:", error);
@@ -2019,6 +2128,366 @@ router.post("/change-password", requireLocalAuth, async (req, res) => {
   }
 });
 var auth_routes_default = router;
+
+// server/auth/users.routes.ts
+var import_express3 = require("express");
+var import_bcryptjs2 = __toESM(require("bcryptjs"));
+var import_drizzle_orm4 = require("drizzle-orm");
+init_db();
+init_schema();
+
+// server/auth/roles.ts
+var ROLE_RULES = [
+  // Users & roles — admin only, every method (defense in depth: the
+  // users router enforces this too).
+  { method: "*", pattern: /^\/api\/users(\/|$)/, roles: ["admin"] },
+  // Demo management — admin only (demo sessions are barred separately).
+  { method: "*", pattern: /^\/api\/demo\/(reset|remove)$/, roles: ["admin"] },
+  // Clinic settings / config writes — admin only.
+  { method: "PUT", pattern: /^\/api\/clinics\/[^/]+$/, roles: ["admin"] },
+  { method: "PUT", pattern: /^\/api\/config\/[^/]+$/, roles: ["admin"] },
+  // Announcements writes — admin only (doctor/cashier read-only).
+  { method: "POST", pattern: /^\/api\/announcements$/, roles: ["admin"] },
+  { method: "PUT", pattern: /^\/api\/announcements\/[^/]+$/, roles: ["admin"] },
+  { method: "DELETE", pattern: /^\/api\/announcements\/[^/]+$/, roles: ["admin"] },
+  // Google Calendar connect/sync — admin only.
+  { method: "POST", pattern: /^\/api\/google-calendar\/sync$/, roles: ["admin"] },
+  // Staff directory writes — admin only (doctor/cashier read-only).
+  { method: "POST", pattern: /^\/api\/staff$/, roles: ["admin"] },
+  { method: "PUT", pattern: /^\/api\/staff\/[^/]+$/, roles: ["admin"] },
+  { method: "DELETE", pattern: /^\/api\/staff\/[^/]+$/, roles: ["admin"] },
+  // Inventory writes — admin only; explicit decrement is admin + doctor
+  // (stock used in a procedure/prescription). Cashiers never decrement
+  // directly — billing decrements server-side instead.
+  { method: "POST", pattern: /^\/api\/inventory\/[^/]+\/decrement$/, roles: ["admin", "doctor"] },
+  { method: "POST", pattern: /^\/api\/inventory$/, roles: ["admin"] },
+  { method: "PUT", pattern: /^\/api\/inventory\/[^/]+$/, roles: ["admin"] },
+  { method: "DELETE", pattern: /^\/api\/inventory\/[^/]+$/, roles: ["admin"] },
+  // Patients — cashier read-only (archive/restore is medical-record work).
+  { method: "POST", pattern: /^\/api\/pets$/, roles: ["admin", "doctor"] },
+  { method: "PUT", pattern: /^\/api\/pets\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "POST", pattern: /^\/api\/pets\/[^/]+\/archive$/, roles: ["admin", "doctor"] },
+  { method: "POST", pattern: /^\/api\/archived-pets\/[^/]+\/restore$/, roles: ["admin", "doctor"] },
+  // Clinical writes — doctor's core work; cashier read-only.
+  { method: "POST", pattern: /^\/api\/prescriptions$/, roles: ["admin", "doctor"] },
+  { method: "PUT", pattern: /^\/api\/prescriptions\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "DELETE", pattern: /^\/api\/prescriptions\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "POST", pattern: /^\/api\/vaccinations$/, roles: ["admin", "doctor"] },
+  { method: "PUT", pattern: /^\/api\/vaccinations\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "DELETE", pattern: /^\/api\/vaccinations\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "POST", pattern: /^\/api\/dewormings$/, roles: ["admin", "doctor"] },
+  { method: "PUT", pattern: /^\/api\/dewormings\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "DELETE", pattern: /^\/api\/dewormings\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "POST", pattern: /^\/api\/diagnoses$/, roles: ["admin", "doctor"] },
+  { method: "PUT", pattern: /^\/api\/diagnoses\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "DELETE", pattern: /^\/api\/diagnoses\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "POST", pattern: /^\/api\/procedures$/, roles: ["admin", "doctor"] },
+  { method: "PUT", pattern: /^\/api\/procedures\/[^/]+$/, roles: ["admin", "doctor"] },
+  { method: "DELETE", pattern: /^\/api\/procedures\/[^/]+$/, roles: ["admin", "doctor"] },
+  // Billing — delete/archive is admin + cashier (doctor never deletes or
+  // archives a bill); create/update is every role (doctor bills from own
+  // consultations, cashier runs billing).
+  { method: "DELETE", pattern: /^\/api\/bills\/[^/]+$/, roles: ["admin", "cashier"] },
+  { method: "POST", pattern: /^\/api\/bills\/[^/]+\/archive$/, roles: ["admin", "cashier"] },
+  { method: "POST", pattern: /^\/api\/archived-bills\/[^/]+\/restore$/, roles: ["admin", "cashier"] },
+  // Walk-in invoices / estimates — reception/billing work; doctor never
+  // creates them.
+  { method: "POST", pattern: /^\/api\/walkin-invoices$/, roles: ["admin", "cashier"] },
+  { method: "PUT", pattern: /^\/api\/walkin-invoices\/[^/]+$/, roles: ["admin", "cashier"] },
+  { method: "DELETE", pattern: /^\/api\/walkin-invoices\/[^/]+$/, roles: ["admin", "cashier"] },
+  { method: "POST", pattern: /^\/api\/walkin-estimates$/, roles: ["admin", "cashier"] },
+  { method: "PUT", pattern: /^\/api\/walkin-estimates\/[^/]+$/, roles: ["admin", "cashier"] },
+  { method: "DELETE", pattern: /^\/api\/walkin-estimates\/[^/]+$/, roles: ["admin", "cashier"] },
+  // Patient estimates — delete is admin + cashier (same as bills).
+  { method: "DELETE", pattern: /^\/api\/estimates\/[^/]+$/, roles: ["admin", "cashier"] }
+];
+var DEMO_BARRED = [
+  { method: "*", pattern: /^\/api\/users(\/|$)/ },
+  { method: "*", pattern: /^\/api\/demo\/(reset|remove)$/ },
+  { method: "PUT", pattern: /^\/api\/clinics\/[^/]+$/ },
+  { method: "PUT", pattern: /^\/api\/config\/[^/]+$/ },
+  { method: "POST", pattern: /^\/api\/announcements$/ },
+  { method: "PUT", pattern: /^\/api\/announcements\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/api\/announcements\/[^/]+$/ },
+  { method: "POST", pattern: /^\/api\/google-calendar\/sync$/ },
+  { method: "*", pattern: /^\/api\/export(\/|$)/ },
+  { method: "*", pattern: /^\/api\/import(\/|$)/ },
+  { method: "*", pattern: /^\/api\/backup(\/|$)/ },
+  { method: "*", pattern: /^\/api\/restore(\/|$)/ }
+];
+function enforceRouteRole(req, res) {
+  const path4 = req.path;
+  const method = req.method.toUpperCase();
+  const isDemo = req.sessionIsDemo === true;
+  if (isDemo) {
+    const barred = DEMO_BARRED.some(
+      (rule) => (rule.method === "*" || rule.method === method) && rule.pattern.test(path4)
+    );
+    if (barred) {
+      res.status(403).json({ error: "Demo sessions cannot perform this action" });
+      return false;
+    }
+    return true;
+  }
+  const role = req.sessionRole;
+  for (const rule of ROLE_RULES) {
+    if ((rule.method === "*" || rule.method === method) && rule.pattern.test(path4)) {
+      if (!role || !rule.roles.includes(role)) {
+        res.status(403).json({ error: "Your role does not allow this action" });
+        return false;
+      }
+      return true;
+    }
+  }
+  return true;
+}
+function requireRole(...roles) {
+  return (req, res, next) => {
+    const role = req.sessionRole;
+    if (!role || !roles.includes(role)) {
+      return res.status(403).json({ error: "Your role does not allow this action" });
+    }
+    next();
+  };
+}
+var MONEY_FIELDS = [
+  "subtotal",
+  "discount",
+  "discountPercent",
+  "discountAmount",
+  "tax",
+  "taxPercent",
+  "total",
+  "paidAmount",
+  "balanceAmount",
+  "insuranceClaimAmount",
+  "insuranceCoveragePercent",
+  "unitPrice",
+  "lineTotal",
+  "cost",
+  "adminFee"
+];
+var CLINICAL_FIELDS = {
+  diagnoses: [
+    "diagnosisName",
+    "diagnosis",
+    "subjective",
+    "objective",
+    "differentials",
+    "attachments",
+    "notes"
+  ],
+  procedures: ["procedureName", "procedureItems", "usedInventoryIds", "notes"],
+  prescriptions: ["medicineName", "medications", "notes"],
+  vaccinations: ["vaccineName", "vaccineId", "items", "notes", "cost", "adminFee", "total"],
+  dewormings: ["productName", "dewormingName", "items", "notes", "cost", "adminFee"]
+};
+var PATIENT_MEDICAL_FIELDS = [
+  "medicalAlerts",
+  "allergies",
+  "chronicConditions",
+  "behavioralWarnings"
+];
+function stripFields(row, fields) {
+  if (!row || typeof row !== "object") return row;
+  const copy = { ...row };
+  for (const field of fields) delete copy[field];
+  return copy;
+}
+function redactMoneyRows(role, rows) {
+  if (role !== "doctor") return rows;
+  return rows.map((row) => {
+    const copy = stripFields(row, MONEY_FIELDS);
+    if (Array.isArray(row.items)) {
+      copy.items = row.items.map((item) => stripFields(item, MONEY_FIELDS));
+    }
+    return copy;
+  });
+}
+function redactMoneyRow(role, row) {
+  if (!row) return row;
+  return redactMoneyRows(role, [row])[0];
+}
+function redactClinicalRows(role, kind, rows) {
+  if (role !== "cashier") return rows;
+  const fields = CLINICAL_FIELDS[kind];
+  return rows.map((row) => stripFields(row, fields));
+}
+function redactPatientRows(role, rows) {
+  if (role !== "cashier") return rows;
+  return rows.map((row) => stripFields(row, PATIENT_MEDICAL_FIELDS));
+}
+function redactPatientRow(role, row) {
+  if (!row) return row;
+  return redactPatientRows(role, [row])[0];
+}
+
+// server/auth/users.routes.ts
+var router2 = (0, import_express3.Router)();
+router2.use(requireLocalAuth, requireRole("admin"));
+var VALID_ROLES = ["admin", "doctor", "cashier"];
+function publicUserRow(user, staffName) {
+  const { passwordHash: _hash, ...rest } = user;
+  return { ...rest, staffName: staffName ?? null };
+}
+async function countActiveAdmins(clinicId) {
+  const rows = await db.select({ id: users.id }).from(users).where(
+    (0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(users.clinicId, clinicId), (0, import_drizzle_orm4.eq)(users.role, "admin"), (0, import_drizzle_orm4.eq)(users.isActive, true))
+  );
+  return rows.length;
+}
+async function getClinicUser(req, id) {
+  const clinicId = req.sessionClinicId;
+  const [user] = await db.select().from(users).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(users.id, id), (0, import_drizzle_orm4.eq)(users.clinicId, clinicId))).limit(1);
+  return user ?? null;
+}
+async function invalidateUserSessions(userId) {
+  await db.delete(localSessions).where((0, import_drizzle_orm4.eq)(localSessions.userId, userId));
+}
+router2.get("/", async (req, res) => {
+  try {
+    const clinicId = req.sessionClinicId;
+    const list = await db.select().from(users).where((0, import_drizzle_orm4.eq)(users.clinicId, clinicId));
+    const staffRows = await db.select({ id: staff.id, name: staff.name }).from(staff).where((0, import_drizzle_orm4.eq)(staff.clinicId, clinicId));
+    const staffNames = new Map(staffRows.map((s) => [s.id, s.name]));
+    res.json(list.map((u) => publicUserRow(u, u.staffId ? staffNames.get(u.staffId) : null)));
+  } catch (error) {
+    console.error("List users error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+router2.post("/", async (req, res) => {
+  try {
+    const clinicId = req.sessionClinicId;
+    const { username, password, displayName, role, staffId } = req.body || {};
+    if (!username || !password || !displayName || !role) {
+      return res.status(400).json({ error: "Username, password, display name and role are required" });
+    }
+    if (String(password).length < 6) {
+      return res.status(400).json({ error: "Password must be at least 6 characters" });
+    }
+    if (!VALID_ROLES.includes(role)) {
+      return res.status(400).json({ error: "Role must be admin, doctor or cashier" });
+    }
+    const normalizedUsername = String(username).trim();
+    const [duplicate] = await db.select({ id: users.id }).from(users).where(
+      (0, import_drizzle_orm4.and)(
+        (0, import_drizzle_orm4.eq)(users.clinicId, clinicId),
+        import_drizzle_orm4.sql`lower(${users.username}) = lower(${normalizedUsername})`
+      )
+    ).limit(1);
+    if (duplicate) {
+      return res.status(400).json({ error: "That username is already taken" });
+    }
+    let staffName = null;
+    if (staffId) {
+      const [linked] = await db.select({ id: staff.id, name: staff.name }).from(staff).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(staff.id, String(staffId)), (0, import_drizzle_orm4.eq)(staff.clinicId, clinicId))).limit(1);
+      if (!linked) {
+        return res.status(400).json({ error: "Linked staff member not found in this clinic" });
+      }
+      staffName = linked.name;
+    }
+    const [created] = await db.insert(users).values({
+      clinicId,
+      username: normalizedUsername,
+      passwordHash: await import_bcryptjs2.default.hash(String(password), 10),
+      role,
+      displayName: String(displayName),
+      staffId: staffId ? String(staffId) : null,
+      isActive: true,
+      mustChangePassword: true,
+      createdBy: req.sessionUserId
+    }).returning();
+    res.status(201).json(publicUserRow(created, staffName));
+  } catch (error) {
+    console.error("Create user error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+router2.put("/:id/role", async (req, res) => {
+  try {
+    const { role } = req.body || {};
+    if (!VALID_ROLES.includes(role)) {
+      return res.status(400).json({ error: "Role must be admin, doctor or cashier" });
+    }
+    const user = await getClinicUser(req, String(req.params.id));
+    if (!user) return res.status(404).json({ error: "User not found" });
+    if (user.role === "admin" && role !== "admin" && user.isActive !== false) {
+      const clinicId = req.sessionClinicId;
+      if (await countActiveAdmins(clinicId) <= 1) {
+        return res.status(400).json({ error: "Cannot demote the last active admin" });
+      }
+    }
+    const [updated] = await db.update(users).set({ role }).where((0, import_drizzle_orm4.eq)(users.id, user.id)).returning();
+    res.json(publicUserRow(updated));
+  } catch (error) {
+    console.error("Change role error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+router2.put("/:id/active", async (req, res) => {
+  try {
+    const { isActive } = req.body || {};
+    if (typeof isActive !== "boolean") {
+      return res.status(400).json({ error: "isActive (boolean) is required" });
+    }
+    const user = await getClinicUser(req, String(req.params.id));
+    if (!user) return res.status(404).json({ error: "User not found" });
+    if (user.role === "admin" && isActive === false && user.isActive !== false) {
+      const clinicId = req.sessionClinicId;
+      if (await countActiveAdmins(clinicId) <= 1) {
+        return res.status(400).json({ error: "Cannot deactivate the last active admin" });
+      }
+    }
+    const [updated] = await db.update(users).set({ isActive }).where((0, import_drizzle_orm4.eq)(users.id, user.id)).returning();
+    if (isActive === false) {
+      await invalidateUserSessions(user.id);
+    }
+    res.json(publicUserRow(updated));
+  } catch (error) {
+    console.error("Set user active error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+router2.post("/:id/reset-password", async (req, res) => {
+  try {
+    const { newPassword } = req.body || {};
+    if (!newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({ error: "New password (min 6 characters) is required" });
+    }
+    const user = await getClinicUser(req, String(req.params.id));
+    if (!user) return res.status(404).json({ error: "User not found" });
+    await db.update(users).set({
+      passwordHash: await import_bcryptjs2.default.hash(String(newPassword), 10),
+      mustChangePassword: true
+    }).where((0, import_drizzle_orm4.eq)(users.id, user.id));
+    await invalidateUserSessions(user.id);
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Reset password error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+router2.delete("/:id", async (req, res) => {
+  try {
+    const user = await getClinicUser(req, String(req.params.id));
+    if (!user) return res.status(404).json({ error: "User not found" });
+    if (user.role === "admin" && user.isActive !== false) {
+      const clinicId = req.sessionClinicId;
+      if (await countActiveAdmins(clinicId) <= 1) {
+        return res.status(400).json({ error: "Cannot delete the last active admin" });
+      }
+    }
+    await db.update(users).set({ createdBy: null }).where((0, import_drizzle_orm4.eq)(users.createdBy, user.id));
+    await invalidateUserSessions(user.id);
+    await db.delete(users).where((0, import_drizzle_orm4.eq)(users.id, user.id));
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Delete user error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+var users_routes_default = router2;
 
 // server/tenantDb.ts
 init_db();
@@ -2128,7 +2597,7 @@ async function closeAllPools() {
 
 // server/googleCalendar.ts
 var import_googleapis = require("googleapis");
-var import_drizzle_orm4 = require("drizzle-orm");
+var import_drizzle_orm5 = require("drizzle-orm");
 init_schema();
 var CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar";
 var CALENDAR_TIMEZONE = process.env.GOOGLE_CALENDAR_TIMEZONE || "Asia/Karachi";
@@ -2207,7 +2676,7 @@ var handleGoogleCallback = async (database, code, state) => {
   if (!clinicId) return { success: false, message: "Missing clinicId" };
   const oauthClient = getOauthClient();
   const { tokens } = await oauthClient.getToken(code);
-  const existing = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm4.eq)(googleCalendarTokens.clinicId, clinicId));
+  const existing = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
   const existingToken = Array.isArray(existing) ? existing[0] : void 0;
   const refreshToken = tokens.refresh_token || existingToken?.refreshToken || null;
   if (existingToken) {
@@ -2219,7 +2688,7 @@ var handleGoogleCallback = async (database, code, state) => {
       expiryDate: tokens.expiry_date ? new Date(tokens.expiry_date).toISOString() : existingToken.expiryDate,
       calendarId: existingToken.calendarId || "primary",
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-    }).where((0, import_drizzle_orm4.eq)(googleCalendarTokens.clinicId, clinicId));
+    }).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
   } else {
     await database.insert(googleCalendarTokens).values({
       clinicId,
@@ -2234,7 +2703,7 @@ var handleGoogleCallback = async (database, code, state) => {
   return { success: true, clinicId };
 };
 var getCalendarClient = async (database, clinicId) => {
-  const tokens = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm4.eq)(googleCalendarTokens.clinicId, clinicId));
+  const tokens = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
   const token = Array.isArray(tokens) ? tokens[0] : void 0;
   if (!token?.refreshToken && !token?.accessToken) return null;
   const oauthClient = getOauthClient();
@@ -2253,7 +2722,7 @@ var getCalendarClient = async (database, clinicId) => {
       tokenType: newTokens.token_type || token.tokenType,
       expiryDate: newTokens.expiry_date ? new Date(newTokens.expiry_date).toISOString() : token.expiryDate,
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-    }).where((0, import_drizzle_orm4.eq)(googleCalendarTokens.clinicId, clinicId));
+    }).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
   });
   return {
     calendar: import_googleapis.google.calendar({ version: "v3", auth: oauthClient }),
@@ -2265,10 +2734,10 @@ var upsertCalendarEvent = async (database, clinicId, sourceType, sourceId, paylo
   if (!client) return;
   const { calendar, calendarId } = client;
   const existing = await database.select().from(googleCalendarEvents).where(
-    (0, import_drizzle_orm4.and)(
-      (0, import_drizzle_orm4.eq)(googleCalendarEvents.clinicId, clinicId),
-      (0, import_drizzle_orm4.eq)(googleCalendarEvents.sourceType, sourceType),
-      (0, import_drizzle_orm4.eq)(googleCalendarEvents.sourceId, sourceId)
+    (0, import_drizzle_orm5.and)(
+      (0, import_drizzle_orm5.eq)(googleCalendarEvents.clinicId, clinicId),
+      (0, import_drizzle_orm5.eq)(googleCalendarEvents.sourceType, sourceType),
+      (0, import_drizzle_orm5.eq)(googleCalendarEvents.sourceId, sourceId)
     )
   );
   const record = Array.isArray(existing) ? existing[0] : void 0;
@@ -2290,7 +2759,7 @@ var upsertCalendarEvent = async (database, clinicId, sourceType, sourceId, paylo
       sendUpdates: "all",
       requestBody: payload
     });
-    await database.update(googleCalendarEvents).set({ updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm4.eq)(googleCalendarEvents.id, record.id));
+    await database.update(googleCalendarEvents).set({ updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm5.eq)(googleCalendarEvents.id, record.id));
     return;
   }
   if (CALENDAR_DEBUG) {
@@ -2323,10 +2792,10 @@ var deleteCalendarEvent = async (database, clinicId, sourceType, sourceId) => {
   if (!client) return;
   const { calendar, calendarId } = client;
   const existing = await database.select().from(googleCalendarEvents).where(
-    (0, import_drizzle_orm4.and)(
-      (0, import_drizzle_orm4.eq)(googleCalendarEvents.clinicId, clinicId),
-      (0, import_drizzle_orm4.eq)(googleCalendarEvents.sourceType, sourceType),
-      (0, import_drizzle_orm4.eq)(googleCalendarEvents.sourceId, sourceId)
+    (0, import_drizzle_orm5.and)(
+      (0, import_drizzle_orm5.eq)(googleCalendarEvents.clinicId, clinicId),
+      (0, import_drizzle_orm5.eq)(googleCalendarEvents.sourceType, sourceType),
+      (0, import_drizzle_orm5.eq)(googleCalendarEvents.sourceId, sourceId)
     )
   );
   const record = Array.isArray(existing) ? existing[0] : void 0;
@@ -2335,7 +2804,7 @@ var deleteCalendarEvent = async (database, clinicId, sourceType, sourceId) => {
     calendarId,
     eventId: record.eventId
   });
-  await database.delete(googleCalendarEvents).where((0, import_drizzle_orm4.eq)(googleCalendarEvents.id, record.id));
+  await database.delete(googleCalendarEvents).where((0, import_drizzle_orm5.eq)(googleCalendarEvents.id, record.id));
 };
 var syncAppointmentToCalendar = async (database, clinicId, appointment) => {
   const dateValue = parseDate(appointment?.scheduledAt || appointment?.scheduled_at);
@@ -2350,7 +2819,7 @@ var syncAppointmentToCalendar = async (database, clinicId, appointment) => {
   };
   const appointmentPatientId = appointment?.patientId || appointment?.patient_id;
   if (appointmentPatientId) {
-    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(patients.id, appointmentPatientId), (0, import_drizzle_orm4.eq)(patients.clinicId, clinicId)));
+    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(patients.id, appointmentPatientId), (0, import_drizzle_orm5.eq)(patients.clinicId, clinicId)));
     const patient = patientRecords?.[0];
     const ownerEmail = patient?.ownerEmail || patient?.owner_email || patient?.email;
     addAttendeeIfValid(ownerEmail);
@@ -2367,10 +2836,10 @@ var syncAppointmentToCalendar = async (database, clinicId, appointment) => {
   const assignedStaffValue = appointment?.assignedStaff || appointment?.assigned_staff;
   if (assignedStaffValue) {
     let matchedStaff = null;
-    const byId = await database.select().from(staff).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(staff.id, String(assignedStaffValue)), (0, import_drizzle_orm4.eq)(staff.clinicId, clinicId)));
+    const byId = await database.select().from(staff).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(staff.id, String(assignedStaffValue)), (0, import_drizzle_orm5.eq)(staff.clinicId, clinicId)));
     matchedStaff = byId?.[0];
     if (!matchedStaff) {
-      const byName = await database.select().from(staff).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(staff.name, String(assignedStaffValue)), (0, import_drizzle_orm4.eq)(staff.clinicId, clinicId)));
+      const byName = await database.select().from(staff).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(staff.name, String(assignedStaffValue)), (0, import_drizzle_orm5.eq)(staff.clinicId, clinicId)));
       matchedStaff = byName?.[0];
     }
     const staffEmail = matchedStaff?.email;
@@ -2413,7 +2882,7 @@ var syncVaccinationToCalendar = async (database, clinicId, vaccination) => {
   const attendees = [];
   const vaccinationPatientId = vaccination?.patientId || vaccination?.patient_id;
   if (vaccinationPatientId) {
-    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(patients.id, vaccinationPatientId), (0, import_drizzle_orm4.eq)(patients.clinicId, clinicId)));
+    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(patients.id, vaccinationPatientId), (0, import_drizzle_orm5.eq)(patients.clinicId, clinicId)));
     const patient = patientRecords?.[0];
     const ownerEmail = patient?.ownerEmail || patient?.owner_email;
     if (ownerEmail) {
@@ -2437,7 +2906,7 @@ var syncDewormingToCalendar = async (database, clinicId, deworming) => {
   const attendees = [];
   const dewormingPatientId = deworming?.patientId || deworming?.patient_id;
   if (dewormingPatientId) {
-    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(patients.id, dewormingPatientId), (0, import_drizzle_orm4.eq)(patients.clinicId, clinicId)));
+    const patientRecords = await database.select().from(patients).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(patients.id, dewormingPatientId), (0, import_drizzle_orm5.eq)(patients.clinicId, clinicId)));
     const patient = patientRecords?.[0];
     const ownerEmail = patient?.ownerEmail || patient?.owner_email;
     if (ownerEmail) {
@@ -2507,12 +2976,12 @@ var deleteInventoryFromCalendar = async (database, clinicId, id) => {
 };
 var syncClinicCalendar = async (database, clinicId) => {
   const [apt, vax, dew, rem, bill, inv] = await Promise.all([
-    database.select().from(appointments).where((0, import_drizzle_orm4.eq)(appointments.clinicId, clinicId)),
-    database.select().from(vaccinations).where((0, import_drizzle_orm4.eq)(vaccinations.clinicId, clinicId)),
-    database.select().from(dewormings).where((0, import_drizzle_orm4.eq)(dewormings.clinicId, clinicId)),
-    database.select().from(reminders).where((0, import_drizzle_orm4.eq)(reminders.clinicId, clinicId)),
-    database.select().from(bills).where((0, import_drizzle_orm4.eq)(bills.clinicId, clinicId)),
-    database.select().from(inventoryItems).where((0, import_drizzle_orm4.eq)(inventoryItems.clinicId, clinicId))
+    database.select().from(appointments).where((0, import_drizzle_orm5.eq)(appointments.clinicId, clinicId)),
+    database.select().from(vaccinations).where((0, import_drizzle_orm5.eq)(vaccinations.clinicId, clinicId)),
+    database.select().from(dewormings).where((0, import_drizzle_orm5.eq)(dewormings.clinicId, clinicId)),
+    database.select().from(reminders).where((0, import_drizzle_orm5.eq)(reminders.clinicId, clinicId)),
+    database.select().from(bills).where((0, import_drizzle_orm5.eq)(bills.clinicId, clinicId)),
+    database.select().from(inventoryItems).where((0, import_drizzle_orm5.eq)(inventoryItems.clinicId, clinicId))
   ]);
   for (const item of apt) await syncAppointmentToCalendar(database, clinicId, item);
   for (const item of vax) await syncVaccinationToCalendar(database, clinicId, item);
@@ -2562,7 +3031,7 @@ async function registerRoutes(app2) {
     return Number.isFinite(num) ? num : fallback;
   };
   const ensureMiscInventoryItemId = async (database, clinicId) => {
-    const [existing] = await database.select({ id: inventoryItems.id }).from(inventoryItems).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(inventoryItems.clinicId, clinicId), (0, import_drizzle_orm5.eq)(inventoryItems.name, "Miscellaneous"))).limit(1);
+    const [existing] = await database.select({ id: inventoryItems.id }).from(inventoryItems).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId), (0, import_drizzle_orm6.eq)(inventoryItems.name, "Miscellaneous"))).limit(1);
     if (existing) return existing.id;
     const [created] = await database.insert(inventoryItems).values({ clinicId, type: "store", name: "Miscellaneous", price: 0, stockQty: 0 }).returning();
     return created.id;
@@ -2571,7 +3040,7 @@ async function registerRoutes(app2) {
     if (!rows.length) return rows;
     const ids = [...new Set(rows.map((r) => r.inventoryItemId).filter(Boolean))];
     if (!ids.length) return rows;
-    const found = await database.select({ id: inventoryItems.id }).from(inventoryItems).where((0, import_drizzle_orm5.inArray)(inventoryItems.id, ids));
+    const found = await database.select({ id: inventoryItems.id }).from(inventoryItems).where((0, import_drizzle_orm6.inArray)(inventoryItems.id, ids));
     const foundIds = new Set(found.map((r) => r.id));
     if (foundIds.size === ids.length) return rows;
     const miscId = await ensureMiscInventoryItemId(database, clinicId);
@@ -2719,9 +3188,9 @@ async function registerRoutes(app2) {
       const quantity = getInventoryQty(item);
       if (!inventoryItemId || !quantity) continue;
       await database.update(inventoryItems).set({
-        stockQty: import_drizzle_orm5.sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
+        stockQty: import_drizzle_orm6.sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(inventoryItems.id, inventoryItemId), (0, import_drizzle_orm5.eq)(inventoryItems.clinicId, clinicId)));
+      }).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(inventoryItems.id, inventoryItemId), (0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId)));
     }
   };
   app2.use(async (req, res, next) => {
@@ -2741,7 +3210,12 @@ async function registerRoutes(app2) {
     const clinicId = session.clinicId;
     req.sessionClinicId = clinicId;
     req.sessionIsDemo = session.isDemo;
+    req.sessionUserId = session.userId ?? null;
+    req.sessionRole = session.role ?? null;
     req.clinicId = clinicId;
+    if (!enforceRouteRole(req, res)) {
+      return;
+    }
     try {
       if (typeof req.url === "string") {
         req.url = req.url.replace(/([?&])clinicId=[^&]*/g, `$1clinicId=${encodeURIComponent(clinicId)}`);
@@ -2772,17 +3246,40 @@ async function registerRoutes(app2) {
     next();
   });
   app2.use("/api/auth", auth_routes_default);
+  app2.use("/api/users", users_routes_default);
   app2.get("/api/doctors/:id", async (req, res) => {
     try {
       const { id } = req.params;
       const clinicId = req.sessionClinicId;
-      if (!clinicId || id !== clinicId) {
+      const userId = req.sessionUserId;
+      if (!clinicId) {
         return res.status(404).json({ error: "Doctor not found" });
       }
-      const [clinic] = await db.select().from(clinics).where((0, import_drizzle_orm5.eq)(clinics.id, clinicId)).limit(1);
-      if (!clinic) return res.status(404).json({ error: "Doctor not found" });
-      const { password: _password, ...rest } = clinic;
-      res.json({ ...rest, clinicId: clinic.id });
+      if (req.sessionIsDemo) {
+        if (id !== clinicId) {
+          return res.status(404).json({ error: "Doctor not found" });
+        }
+        const [clinic2] = await db.select().from(clinics).where((0, import_drizzle_orm6.eq)(clinics.id, clinicId)).limit(1);
+        if (!clinic2) return res.status(404).json({ error: "Doctor not found" });
+        const { password: _password, ...rest2 } = clinic2;
+        return res.json({ ...rest2, clinicId: clinic2.id });
+      }
+      if (!userId || id !== userId && id !== clinicId) {
+        return res.status(404).json({ error: "Doctor not found" });
+      }
+      const [user] = await db.select().from(users).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(users.id, userId), (0, import_drizzle_orm6.eq)(users.clinicId, clinicId))).limit(1);
+      if (!user) return res.status(404).json({ error: "Doctor not found" });
+      const [clinic] = await db.select().from(clinics).where((0, import_drizzle_orm6.eq)(clinics.id, clinicId)).limit(1);
+      const { passwordHash: _hash, ...rest } = user;
+      res.json({
+        ...rest,
+        name: user.displayName,
+        displayName: user.displayName,
+        clinicId,
+        clinicName: clinic?.name ?? "",
+        isDemo: false,
+        mustChangePassword: user.mustChangePassword === true
+      });
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -2918,7 +3415,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const tokens = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm5.eq)(googleCalendarTokens.clinicId, clinicId));
+      const tokens = await database.select().from(googleCalendarTokens).where((0, import_drizzle_orm6.eq)(googleCalendarTokens.clinicId, clinicId));
       res.json({ connected: Array.isArray(tokens) && tokens.length > 0 });
     } catch (error) {
       console.error(error);
@@ -2947,16 +3444,16 @@ async function registerRoutes(app2) {
       const clinicId = String(req.params.clinicId);
       const { name, email, phone, specialization } = req.body;
       if (name) {
-        await db.update(clinics).set({ name }).where((0, import_drizzle_orm5.eq)(clinics.id, clinicId));
+        await db.update(clinics).set({ name }).where((0, import_drizzle_orm6.eq)(clinics.id, clinicId));
       }
       if (email || phone || specialization) {
-        const [staffMember] = await db.select().from(staff).where((0, import_drizzle_orm5.eq)(staff.clinicId, clinicId)).limit(1);
+        const [staffMember] = await db.select().from(staff).where((0, import_drizzle_orm6.eq)(staff.clinicId, clinicId)).limit(1);
         if (staffMember) {
           const updates = {};
           if (email) updates.email = email;
           if (phone) updates.phone = phone;
           if (specialization) updates.role = specialization;
-          await db.update(staff).set(updates).where((0, import_drizzle_orm5.eq)(staff.id, staffMember.id));
+          await db.update(staff).set(updates).where((0, import_drizzle_orm6.eq)(staff.id, staffMember.id));
         }
       }
       res.json({ success: true });
@@ -2968,7 +3465,7 @@ async function registerRoutes(app2) {
   app2.get("/api/config/:clinicId", async (req, res) => {
     try {
       const clinicId = String(req.params.clinicId);
-      const [config] = await db.select().from(appConfig).where((0, import_drizzle_orm5.eq)(appConfig.clinicId, clinicId)).limit(1);
+      const [config] = await db.select().from(appConfig).where((0, import_drizzle_orm6.eq)(appConfig.clinicId, clinicId)).limit(1);
       if (!config) {
         return res.status(404).json({ error: "Configuration not found" });
       }
@@ -2982,7 +3479,7 @@ async function registerRoutes(app2) {
     try {
       const clinicId = String(req.params.clinicId);
       const updates = req.body;
-      await db.update(appConfig).set({ ...updates, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm5.eq)(appConfig.clinicId, clinicId));
+      await db.update(appConfig).set({ ...updates, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }).where((0, import_drizzle_orm6.eq)(appConfig.clinicId, clinicId));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -2993,9 +3490,9 @@ async function registerRoutes(app2) {
     try {
       const clinicId = String(req.params.clinicId);
       const announcements = await db.select().from(homeAnnouncements).where(
-        (0, import_drizzle_orm5.and)(
-          (0, import_drizzle_orm5.eq)(homeAnnouncements.clinicId, clinicId),
-          (0, import_drizzle_orm5.eq)(homeAnnouncements.isActive, true)
+        (0, import_drizzle_orm6.and)(
+          (0, import_drizzle_orm6.eq)(homeAnnouncements.clinicId, clinicId),
+          (0, import_drizzle_orm6.eq)(homeAnnouncements.isActive, true)
         )
       ).orderBy(homeAnnouncements.priority);
       res.json(announcements);
@@ -3017,7 +3514,7 @@ async function registerRoutes(app2) {
   app2.put("/api/announcements/:id", async (req, res) => {
     try {
       const id = String(req.params.id);
-      await db.update(homeAnnouncements).set(req.body).where((0, import_drizzle_orm5.eq)(homeAnnouncements.id, id));
+      await db.update(homeAnnouncements).set(req.body).where((0, import_drizzle_orm6.eq)(homeAnnouncements.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -3027,7 +3524,7 @@ async function registerRoutes(app2) {
   app2.delete("/api/announcements/:id", async (req, res) => {
     try {
       const { id } = req.params;
-      await db.delete(homeAnnouncements).where((0, import_drizzle_orm5.eq)(homeAnnouncements.id, id));
+      await db.delete(homeAnnouncements).where((0, import_drizzle_orm6.eq)(homeAnnouncements.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -3046,9 +3543,9 @@ async function registerRoutes(app2) {
       if (!database) {
         return res.status(400).json({ error: "clinicId is required" });
       }
-      const [pet] = await database.select().from(patients).where((0, import_drizzle_orm5.eq)(patients.id, id));
+      const [pet] = await database.select().from(patients).where((0, import_drizzle_orm6.eq)(patients.id, id));
       if (!pet) return res.status(404).json({ error: "Patient not found" });
-      res.json(pet);
+      res.json(redactPatientRow(req.sessionRole, pet));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3066,8 +3563,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const petsList = await database.select().from(patients).where((0, import_drizzle_orm5.eq)(patients.clinicId, clinicId));
-      res.json(petsList);
+      const petsList = await database.select().from(patients).where((0, import_drizzle_orm6.eq)(patients.clinicId, clinicId));
+      res.json(redactPatientRows(req.sessionRole, petsList));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3179,7 +3676,7 @@ async function registerRoutes(app2) {
       };
       console.log("[PUT /api/pets/:id] Final updateData:", JSON.stringify(updateData, null, 2));
       console.log("[PUT /api/pets/:id] updateData.isWalkIn:", updateData.isWalkIn);
-      const result = await database.update(patients).set(updateData).where((0, import_drizzle_orm5.eq)(patients.id, id)).execute();
+      const result = await database.update(patients).set(updateData).where((0, import_drizzle_orm6.eq)(patients.id, id)).execute();
       console.log("[PUT /api/pets/:id] Update result:", result);
       console.log("[PUT /api/pets/:id] Update successful for patient:", id);
       const clinicId = req.query.clinicId || req.clinicId || req.body?.clinicId;
@@ -3210,7 +3707,7 @@ async function registerRoutes(app2) {
       if (!clinicId) {
         return res.status(400).json({ error: "clinicId is required" });
       }
-      const [patient] = await database.select().from(patients).where((0, import_drizzle_orm5.eq)(patients.id, id));
+      const [patient] = await database.select().from(patients).where((0, import_drizzle_orm6.eq)(patients.id, id));
       if (!patient) return res.status(404).json({ error: "Patient not found" });
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const reminderIds = [];
@@ -3220,17 +3717,17 @@ async function registerRoutes(app2) {
       const billIdsForCalendar = [];
       database.transaction((tx) => {
         tx.insert(archivedPatients).values({ ...patient, status: "archived" }).run();
-        const byPatient = (table) => (0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(table.patientId, id), (0, import_drizzle_orm5.eq)(table.clinicId, clinicId));
+        const byPatient = (table) => (0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(table.patientId, id), (0, import_drizzle_orm6.eq)(table.clinicId, clinicId));
         const prescriptionsRows = tx.select().from(prescriptions).where(byPatient(prescriptions)).all();
         const prescriptionIds = prescriptionsRows.map((row) => row.id);
         if (prescriptionsRows.length) {
           tx.insert(archivedPrescriptions).values(prescriptionsRows.map((row) => ({ ...row, archivedAt: now }))).run();
         }
         if (prescriptionIds.length) {
-          const items = tx.select().from(prescriptionItems).where((0, import_drizzle_orm5.inArray)(prescriptionItems.prescriptionId, prescriptionIds)).all();
+          const items = tx.select().from(prescriptionItems).where((0, import_drizzle_orm6.inArray)(prescriptionItems.prescriptionId, prescriptionIds)).all();
           if (items.length) {
             tx.insert(archivedPrescriptionItems).values(items.map((row) => ({ ...row, archivedAt: now }))).run();
-            tx.delete(prescriptionItems).where((0, import_drizzle_orm5.inArray)(prescriptionItems.prescriptionId, prescriptionIds)).run();
+            tx.delete(prescriptionItems).where((0, import_drizzle_orm6.inArray)(prescriptionItems.prescriptionId, prescriptionIds)).run();
           }
         }
         if (prescriptionsRows.length) {
@@ -3271,10 +3768,10 @@ async function registerRoutes(app2) {
           tx.insert(archivedBills).values(billsRows.map((row) => ({ ...row, archivedAt: now }))).run();
         }
         if (billIds.length) {
-          const items = tx.select().from(billItems).where((0, import_drizzle_orm5.inArray)(billItems.billId, billIds)).all();
+          const items = tx.select().from(billItems).where((0, import_drizzle_orm6.inArray)(billItems.billId, billIds)).all();
           if (items.length) {
             tx.insert(archivedBillItems).values(items.map((row) => ({ ...row, archivedAt: now }))).run();
-            tx.delete(billItems).where((0, import_drizzle_orm5.inArray)(billItems.billId, billIds)).run();
+            tx.delete(billItems).where((0, import_drizzle_orm6.inArray)(billItems.billId, billIds)).run();
           }
         }
         if (billsRows.length) {
@@ -3291,7 +3788,7 @@ async function registerRoutes(app2) {
           tx.delete(reminders).where(byPatient(reminders)).run();
         }
         tx.delete(archivedReminders).where(byPatient(archivedReminders)).run();
-        tx.delete(patients).where((0, import_drizzle_orm5.eq)(patients.id, id)).run();
+        tx.delete(patients).where((0, import_drizzle_orm6.eq)(patients.id, id)).run();
       });
       if (clinicId) {
         for (const reminderId of reminderIds) {
@@ -3342,8 +3839,8 @@ async function registerRoutes(app2) {
     let database = existingTenantDb;
     try {
       if (!database) database = await getTenantDb(clinicId);
-      const list = await database.select().from(archivedPatients).where((0, import_drizzle_orm5.eq)(archivedPatients.clinicId, clinicId));
-      res.json(list);
+      const list = await database.select().from(archivedPatients).where((0, import_drizzle_orm6.eq)(archivedPatients.clinicId, clinicId));
+      res.json(redactPatientRows(req.sessionRole, list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3363,7 +3860,7 @@ async function registerRoutes(app2) {
       if (!clinicId) {
         return res.status(400).json({ error: "clinicId is required" });
       }
-      const [archived] = await database.select().from(archivedPatients).where((0, import_drizzle_orm5.eq)(archivedPatients.id, id));
+      const [archived] = await database.select().from(archivedPatients).where((0, import_drizzle_orm6.eq)(archivedPatients.id, id));
       if (!archived) return res.status(404).json({ error: "Archived patient not found" });
       const restoredAppointments = [];
       const restoredVaccinations = [];
@@ -3372,17 +3869,17 @@ async function registerRoutes(app2) {
       const restoredReminders = [];
       database.transaction((tx) => {
         tx.insert(patients).values({ ...archived, status: "active" }).run();
-        const byPatient = (table) => (0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(table.patientId, id), (0, import_drizzle_orm5.eq)(table.clinicId, clinicId));
+        const byPatient = (table) => (0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(table.patientId, id), (0, import_drizzle_orm6.eq)(table.clinicId, clinicId));
         const archivedPrescriptionsRows = tx.select().from(archivedPrescriptions).where(byPatient(archivedPrescriptions)).all();
         const prescriptionIds = archivedPrescriptionsRows.map((row) => row.id);
         if (archivedPrescriptionsRows.length) {
           tx.insert(prescriptions).values(archivedPrescriptionsRows.map(({ archivedAt, ...row }) => row)).run();
         }
         if (prescriptionIds.length) {
-          const items = tx.select().from(archivedPrescriptionItems).where((0, import_drizzle_orm5.inArray)(archivedPrescriptionItems.prescriptionId, prescriptionIds)).all();
+          const items = tx.select().from(archivedPrescriptionItems).where((0, import_drizzle_orm6.inArray)(archivedPrescriptionItems.prescriptionId, prescriptionIds)).all();
           if (items.length) {
             tx.insert(prescriptionItems).values(items.map(({ archivedAt, ...row }) => row)).run();
-            tx.delete(archivedPrescriptionItems).where((0, import_drizzle_orm5.inArray)(archivedPrescriptionItems.prescriptionId, prescriptionIds)).run();
+            tx.delete(archivedPrescriptionItems).where((0, import_drizzle_orm6.inArray)(archivedPrescriptionItems.prescriptionId, prescriptionIds)).run();
           }
         }
         if (archivedPrescriptionsRows.length) {
@@ -3427,10 +3924,10 @@ async function registerRoutes(app2) {
           tx.insert(bills).values(rows).run();
         }
         if (billIds.length) {
-          const items = tx.select().from(archivedBillItems).where((0, import_drizzle_orm5.inArray)(archivedBillItems.billId, billIds)).all();
+          const items = tx.select().from(archivedBillItems).where((0, import_drizzle_orm6.inArray)(archivedBillItems.billId, billIds)).all();
           if (items.length) {
             tx.insert(billItems).values(items.map(({ archivedAt, ...row }) => row)).run();
-            tx.delete(archivedBillItems).where((0, import_drizzle_orm5.inArray)(archivedBillItems.billId, billIds)).run();
+            tx.delete(archivedBillItems).where((0, import_drizzle_orm6.inArray)(archivedBillItems.billId, billIds)).run();
           }
         }
         if (archivedBillsRows.length) {
@@ -3448,7 +3945,7 @@ async function registerRoutes(app2) {
           tx.insert(reminders).values(rows).run();
           tx.delete(archivedReminders).where(byPatient(archivedReminders)).run();
         }
-        tx.delete(archivedPatients).where((0, import_drizzle_orm5.eq)(archivedPatients.id, id)).run();
+        tx.delete(archivedPatients).where((0, import_drizzle_orm6.eq)(archivedPatients.id, id)).run();
       });
       if (clinicId) {
         for (const appointment of restoredAppointments) {
@@ -3501,7 +3998,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const appointmentsList = await database.select().from(appointments).where((0, import_drizzle_orm5.eq)(appointments.clinicId, clinicId));
+      const appointmentsList = await database.select().from(appointments).where((0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId));
       res.json(appointmentsList);
     } catch (error) {
       console.error(error);
@@ -3594,9 +4091,9 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       if (clinicId) {
-        await database.delete(appointments).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(appointments.id, id), (0, import_drizzle_orm5.eq)(appointments.clinicId, clinicId)));
+        await database.delete(appointments).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(appointments.id, id), (0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId)));
       } else {
-        await database.delete(appointments).where((0, import_drizzle_orm5.eq)(appointments.id, id));
+        await database.delete(appointments).where((0, import_drizzle_orm6.eq)(appointments.id, id));
       }
       if (clinicId) {
         try {
@@ -3655,12 +4152,12 @@ async function registerRoutes(app2) {
         updates.scheduledAt = parsed && !isNaN(parsed.getTime()) ? parsed.toISOString() : null;
       }
       if (clinicId) {
-        await database.update(appointments).set(updates).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(appointments.id, id), (0, import_drizzle_orm5.eq)(appointments.clinicId, clinicId)));
+        await database.update(appointments).set(updates).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(appointments.id, id), (0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId)));
       } else {
-        await database.update(appointments).set(updates).where((0, import_drizzle_orm5.eq)(appointments.id, id));
+        await database.update(appointments).set(updates).where((0, import_drizzle_orm6.eq)(appointments.id, id));
       }
       if (clinicId) {
-        const updated = await database.select().from(appointments).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(appointments.id, id), (0, import_drizzle_orm5.eq)(appointments.clinicId, clinicId)));
+        const updated = await database.select().from(appointments).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(appointments.id, id), (0, import_drizzle_orm6.eq)(appointments.clinicId, clinicId)));
         const appointment = Array.isArray(updated) ? updated[0] : void 0;
         if (appointment) {
           try {
@@ -3705,7 +4202,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const staffList = await database.select().from(staff).where((0, import_drizzle_orm5.eq)(staff.clinicId, clinicId));
+      const staffList = await database.select().from(staff).where((0, import_drizzle_orm6.eq)(staff.clinicId, clinicId));
       res.json(staffList);
     } catch (error) {
       console.error(error);
@@ -3751,7 +4248,7 @@ async function registerRoutes(app2) {
       }
       const updates = { ...req.body || {} };
       delete updates.clinicId;
-      const whereClause = clinicId ? (0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(staff.id, id), (0, import_drizzle_orm5.eq)(staff.clinicId, clinicId)) : (0, import_drizzle_orm5.eq)(staff.id, id);
+      const whereClause = clinicId ? (0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(staff.id, id), (0, import_drizzle_orm6.eq)(staff.clinicId, clinicId)) : (0, import_drizzle_orm6.eq)(staff.id, id);
       const updated = await database.update(staff).set(updates).where(whereClause).returning();
       const staffMember = Array.isArray(updated) ? updated[0] : updated[0];
       if (!staffMember) return res.status(404).json({ error: "Staff not found" });
@@ -3775,7 +4272,7 @@ async function registerRoutes(app2) {
         if (!clinicId) return res.status(400).json({ error: "Missing clinicId" });
         database = await getTenantDb(clinicId);
       }
-      const whereClause = clinicId ? (0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(staff.id, id), (0, import_drizzle_orm5.eq)(staff.clinicId, clinicId)) : (0, import_drizzle_orm5.eq)(staff.id, id);
+      const whereClause = clinicId ? (0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(staff.id, id), (0, import_drizzle_orm6.eq)(staff.clinicId, clinicId)) : (0, import_drizzle_orm6.eq)(staff.id, id);
       const deleted = await database.delete(staff).where(whereClause).returning();
       const staffMember = Array.isArray(deleted) ? deleted[0] : deleted[0];
       if (!staffMember) return res.status(404).json({ error: "Staff not found" });
@@ -3797,7 +4294,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const items = await database.select().from(inventoryItems).where((0, import_drizzle_orm5.eq)(inventoryItems.clinicId, clinicId));
+      const items = await database.select().from(inventoryItems).where((0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId));
       res.json(items);
     } catch (error) {
       console.error(error);
@@ -3821,9 +4318,9 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       const existingItems = await database.select().from(inventoryItems).where(
-        (0, import_drizzle_orm5.and)(
-          (0, import_drizzle_orm5.eq)(inventoryItems.clinicId, clinicId),
-          import_drizzle_orm5.sql`lower(${inventoryItems.name}) = lower(${rawName})`
+        (0, import_drizzle_orm6.and)(
+          (0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId),
+          import_drizzle_orm6.sql`lower(${inventoryItems.name}) = lower(${rawName})`
         )
       ).limit(1);
       const existingItem = existingItems[0];
@@ -3842,7 +4339,7 @@ async function registerRoutes(app2) {
           type: payload.type ?? existingItem.type,
           isActive: payload.isActive ?? existingItem.isActive,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(inventoryItems.id, existingItem.id), (0, import_drizzle_orm5.eq)(inventoryItems.clinicId, clinicId))).returning();
+        }).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(inventoryItems.id, existingItem.id), (0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId))).returning();
         item = Array.isArray(updated) ? updated[0] : updated[0];
       } else {
         const inserted = await database.insert(inventoryItems).values({ ...payload, name: rawName, price: payload.price !== void 0 ? toCents(payload.price, 0) : 0 }).returning();
@@ -3878,7 +4375,7 @@ async function registerRoutes(app2) {
         ...req.body,
         ...req.body.price !== void 0 ? { price: toCents(req.body.price, 0) } : {},
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }).where((0, import_drizzle_orm5.eq)(inventoryItems.id, id)).returning();
+      }).where((0, import_drizzle_orm6.eq)(inventoryItems.id, id)).returning();
       const item = Array.isArray(updated) ? updated[0] : updated[0];
       if (clinicId) {
         try {
@@ -3906,7 +4403,7 @@ async function registerRoutes(app2) {
       if (!existingTenantDb) {
         database = await getTenantDb(clinicId);
       }
-      const refs = await database.all(import_drizzle_orm5.sql`
+      const refs = await database.all(import_drizzle_orm6.sql`
         SELECT 'bill_items' AS src FROM bill_items WHERE inventory_item_id = ${id}
         UNION ALL SELECT 'prescription_items' FROM prescription_items WHERE inventory_item_id = ${id}
         UNION ALL SELECT 'archived_bill_items' FROM archived_bill_items WHERE inventory_item_id = ${id}
@@ -3920,7 +4417,7 @@ async function registerRoutes(app2) {
       if (refs.length) {
         return res.status(409).json({ error: `Inventory item is used by ${refs[0].src} and cannot be deleted` });
       }
-      const deleted = await database.delete(inventoryItems).where((0, import_drizzle_orm5.eq)(inventoryItems.id, id)).returning();
+      const deleted = await database.delete(inventoryItems).where((0, import_drizzle_orm6.eq)(inventoryItems.id, id)).returning();
       const item = Array.isArray(deleted) ? deleted[0] : deleted[0];
       if (!item) {
         if (!existingTenantDb) {
@@ -3959,9 +4456,9 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       const updated = await database.update(inventoryItems).set({
-        stockQty: import_drizzle_orm5.sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
+        stockQty: import_drizzle_orm6.sql`max(${inventoryItems.stockQty} - ${quantity}, 0)`,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(inventoryItems.id, id), (0, import_drizzle_orm5.eq)(inventoryItems.clinicId, clinicId))).returning();
+      }).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(inventoryItems.id, id), (0, import_drizzle_orm6.eq)(inventoryItems.clinicId, clinicId))).returning();
       const item = Array.isArray(updated) ? updated[0] : updated[0];
       if (!item) {
         return res.status(404).json({ error: "Inventory item not found" });
@@ -3980,8 +4477,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(prescriptions).where((0, import_drizzle_orm5.eq)(prescriptions.clinicId, clinicId));
-      res.json(list);
+      const list = await database.select().from(prescriptions).where((0, import_drizzle_orm6.eq)(prescriptions.clinicId, clinicId));
+      res.json(redactClinicalRows(req.sessionRole, "prescriptions", list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4079,7 +4576,7 @@ async function registerRoutes(app2) {
       };
       if (patientId) updates.patientId = patientId;
       if (staffId) updates.staffId = staffId;
-      const updated = await database.update(prescriptions).set(updates).where((0, import_drizzle_orm5.eq)(prescriptions.id, id)).returning();
+      const updated = await database.update(prescriptions).set(updates).where((0, import_drizzle_orm6.eq)(prescriptions.id, id)).returning();
       const prescription = Array.isArray(updated) ? updated[0] : updated[0];
       res.json(prescription || { success: true });
     } catch (error) {
@@ -4105,8 +4602,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      await database.delete(prescriptionItems).where((0, import_drizzle_orm5.eq)(prescriptionItems.prescriptionId, id));
-      await database.delete(prescriptions).where((0, import_drizzle_orm5.eq)(prescriptions.id, id));
+      await database.delete(prescriptionItems).where((0, import_drizzle_orm6.eq)(prescriptionItems.prescriptionId, id));
+      await database.delete(prescriptions).where((0, import_drizzle_orm6.eq)(prescriptions.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -4127,23 +4624,28 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(bills).where((0, import_drizzle_orm5.eq)(bills.clinicId, clinicId));
+      const list = await database.select().from(bills).where((0, import_drizzle_orm6.eq)(bills.clinicId, clinicId));
       if (!list.length) {
         res.json(list);
         return;
       }
       const billIds = list.map((row) => row.id);
-      const itemsRows = await database.select().from(billItems).where((0, import_drizzle_orm5.inArray)(billItems.billId, billIds));
+      const itemsRows = await database.select().from(billItems).where((0, import_drizzle_orm6.inArray)(billItems.billId, billIds));
       const itemsByBillId = /* @__PURE__ */ new Map();
       for (const row of itemsRows) {
         const mapped = mapBillItemsRows([row])[0];
         if (!itemsByBillId.has(row.billId)) itemsByBillId.set(row.billId, []);
         itemsByBillId.get(row.billId).push(mapped);
       }
-      res.json(list.map((bill) => ({
-        ...bill,
-        items: itemsByBillId.get(bill.id) || []
-      })));
+      res.json(
+        redactMoneyRows(
+          req.sessionRole,
+          list.map((bill) => ({
+            ...bill,
+            items: itemsByBillId.get(bill.id) || []
+          }))
+        )
+      );
     } catch (error) {
       console.error("[GET /api/bills] Error for clinicId:", clinicId);
       console.error("[GET /api/bills] Error message:", error?.message);
@@ -4230,7 +4732,7 @@ async function registerRoutes(app2) {
           console.error("Failed to decrement inventory for paid bill:", error);
         }
       }
-      res.json(bill);
+      res.json(redactMoneyRow(req.sessionRole, bill));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4267,7 +4769,7 @@ async function registerRoutes(app2) {
       let priorStatus = void 0;
       if (isStockDecrementStatus(incomingStatus)) {
         try {
-          const priorRows = await database.select({ status: bills.status }).from(bills).where((0, import_drizzle_orm5.eq)(bills.id, id));
+          const priorRows = await database.select({ status: bills.status }).from(bills).where((0, import_drizzle_orm6.eq)(bills.id, id));
           priorStatus = Array.isArray(priorRows) ? priorRows[0]?.status : priorRows?.status;
         } catch (error) {
           console.error("Failed to load existing bill status:", error);
@@ -4301,7 +4803,7 @@ async function registerRoutes(app2) {
         insuranceClaimAmount: body.insuranceClaimAmount !== void 0 ? toCents(body.insuranceClaimAmount, 0) : void 0
       };
       Object.keys(updates).forEach((key) => updates[key] === void 0 && delete updates[key]);
-      const updated = await database.update(bills).set(updates).where((0, import_drizzle_orm5.eq)(bills.id, id)).returning();
+      const updated = await database.update(bills).set(updates).where((0, import_drizzle_orm6.eq)(bills.id, id)).returning();
       const bill = Array.isArray(updated) ? updated[0] : updated[0];
       if (!bill) {
         return res.status(404).json({ error: "Bill not found" });
@@ -4309,7 +4811,7 @@ async function registerRoutes(app2) {
       let itemsForResponse;
       if (body.items !== void 0 && bill?.id) {
         const normalizedItems = normalizeItems(body.items);
-        await database.delete(billItems).where((0, import_drizzle_orm5.eq)(billItems.billId, bill.id));
+        await database.delete(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, bill.id));
         const billItemRows = buildBillItemRows(bill.id, normalizedItems);
         const resolvedBillItemRows = await resolveInventoryItemIds(database, resolvedClinicId, billItemRows);
         if (resolvedBillItemRows.length) {
@@ -4317,7 +4819,7 @@ async function registerRoutes(app2) {
         }
         itemsForResponse = normalizedItems;
       } else if (bill?.id) {
-        const rows = await database.select().from(billItems).where((0, import_drizzle_orm5.eq)(billItems.billId, bill.id));
+        const rows = await database.select().from(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, bill.id));
         itemsForResponse = mapBillItemsRows(rows);
       }
       if (bill && itemsForResponse) {
@@ -4335,7 +4837,7 @@ async function registerRoutes(app2) {
           console.error("Failed to decrement inventory for paid bill:", error);
         }
       }
-      res.json(bill);
+      res.json(redactMoneyRow(req.sessionRole, bill));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4356,16 +4858,16 @@ async function registerRoutes(app2) {
       if (!database && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [bill] = await database.select().from(bills).where((0, import_drizzle_orm5.eq)(bills.id, id));
+      const [bill] = await database.select().from(bills).where((0, import_drizzle_orm6.eq)(bills.id, id));
       if (!bill) return res.status(404).json({ error: "Bill not found" });
       database.transaction((tx) => {
         tx.insert(archivedBills).values({ ...bill, archivedAt: (/* @__PURE__ */ new Date()).toISOString() }).run();
-        const items = tx.select().from(billItems).where((0, import_drizzle_orm5.eq)(billItems.billId, id)).all();
+        const items = tx.select().from(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, id)).all();
         if (items.length) {
           tx.insert(archivedBillItems).values(items.map((row) => ({ ...row, archivedAt: (/* @__PURE__ */ new Date()).toISOString() }))).run();
-          tx.delete(billItems).where((0, import_drizzle_orm5.eq)(billItems.billId, id)).run();
+          tx.delete(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, id)).run();
         }
-        tx.delete(bills).where((0, import_drizzle_orm5.eq)(bills.id, id)).run();
+        tx.delete(bills).where((0, import_drizzle_orm6.eq)(bills.id, id)).run();
       });
       if (clinicId) {
         try {
@@ -4389,16 +4891,16 @@ async function registerRoutes(app2) {
       if (!database && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [bill] = await database.select().from(bills).where((0, import_drizzle_orm5.eq)(bills.id, id));
+      const [bill] = await database.select().from(bills).where((0, import_drizzle_orm6.eq)(bills.id, id));
       if (!bill) return res.status(404).json({ error: "Bill not found" });
       database.transaction((tx) => {
         tx.insert(archivedBills).values({ ...bill, archivedAt: (/* @__PURE__ */ new Date()).toISOString() }).run();
-        const items = tx.select().from(billItems).where((0, import_drizzle_orm5.eq)(billItems.billId, id)).all();
+        const items = tx.select().from(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, id)).all();
         if (items.length) {
           tx.insert(archivedBillItems).values(items.map((row) => ({ ...row, archivedAt: (/* @__PURE__ */ new Date()).toISOString() }))).run();
-          tx.delete(billItems).where((0, import_drizzle_orm5.eq)(billItems.billId, id)).run();
+          tx.delete(billItems).where((0, import_drizzle_orm6.eq)(billItems.billId, id)).run();
         }
-        tx.delete(bills).where((0, import_drizzle_orm5.eq)(bills.id, id)).run();
+        tx.delete(bills).where((0, import_drizzle_orm6.eq)(bills.id, id)).run();
       });
       if (clinicId) {
         try {
@@ -4421,8 +4923,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(archivedBills).where((0, import_drizzle_orm5.eq)(archivedBills.clinicId, clinicId));
-      res.json(list);
+      const list = await database.select().from(archivedBills).where((0, import_drizzle_orm6.eq)(archivedBills.clinicId, clinicId));
+      res.json(redactMoneyRows(req.sessionRole, list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4441,17 +4943,17 @@ async function registerRoutes(app2) {
       if (!database && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [archived] = await database.select().from(archivedBills).where((0, import_drizzle_orm5.eq)(archivedBills.id, id));
+      const [archived] = await database.select().from(archivedBills).where((0, import_drizzle_orm6.eq)(archivedBills.id, id));
       if (!archived) return res.status(404).json({ error: "Archived bill not found" });
       const { archivedAt: _archivedAt, ...liveBill } = archived;
       database.transaction((tx) => {
         tx.insert(bills).values(liveBill).run();
-        const items = tx.select().from(archivedBillItems).where((0, import_drizzle_orm5.eq)(archivedBillItems.billId, id)).all();
+        const items = tx.select().from(archivedBillItems).where((0, import_drizzle_orm6.eq)(archivedBillItems.billId, id)).all();
         if (items.length) {
           tx.insert(billItems).values(items.map(({ archivedAt: _a, ...row }) => row)).run();
-          tx.delete(archivedBillItems).where((0, import_drizzle_orm5.eq)(archivedBillItems.billId, id)).run();
+          tx.delete(archivedBillItems).where((0, import_drizzle_orm6.eq)(archivedBillItems.billId, id)).run();
         }
-        tx.delete(archivedBills).where((0, import_drizzle_orm5.eq)(archivedBills.id, id)).run();
+        tx.delete(archivedBills).where((0, import_drizzle_orm6.eq)(archivedBills.id, id)).run();
       });
       res.json({ success: true });
     } catch (error) {
@@ -4467,8 +4969,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(vaccinations).where((0, import_drizzle_orm5.eq)(vaccinations.clinicId, clinicId));
-      res.json(list);
+      const list = await database.select().from(vaccinations).where((0, import_drizzle_orm6.eq)(vaccinations.clinicId, clinicId));
+      res.json(redactClinicalRows(req.sessionRole, "vaccinations", list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4587,7 +5089,7 @@ async function registerRoutes(app2) {
         items: Array.isArray(body.items) ? body.items : void 0
       };
       Object.keys(updates).forEach((key) => updates[key] === void 0 && delete updates[key]);
-      const updated = await database.update(vaccinations).set(updates).where((0, import_drizzle_orm5.eq)(vaccinations.id, id)).returning();
+      const updated = await database.update(vaccinations).set(updates).where((0, import_drizzle_orm6.eq)(vaccinations.id, id)).returning();
       const vax = Array.isArray(updated) ? updated[0] : updated[0];
       try {
         await syncVaccinationToCalendar(database, resolvedClinicId, vax);
@@ -4618,7 +5120,7 @@ async function registerRoutes(app2) {
       if (!existingTenantDb) {
         database = await getTenantDb(clinicId);
       }
-      await database.delete(vaccinations).where((0, import_drizzle_orm5.eq)(vaccinations.id, id));
+      await database.delete(vaccinations).where((0, import_drizzle_orm6.eq)(vaccinations.id, id));
       if (clinicId) {
         try {
           await deleteVaccinationFromCalendar(database, clinicId, id);
@@ -4646,8 +5148,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(dewormings).where((0, import_drizzle_orm5.eq)(dewormings.clinicId, clinicId));
-      res.json(list);
+      const list = await database.select().from(dewormings).where((0, import_drizzle_orm6.eq)(dewormings.clinicId, clinicId));
+      res.json(redactClinicalRows(req.sessionRole, "dewormings", list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4766,7 +5268,7 @@ async function registerRoutes(app2) {
         items: Array.isArray(body.items) ? body.items : void 0
       };
       Object.keys(updates).forEach((key) => updates[key] === void 0 && delete updates[key]);
-      const updated = await database.update(dewormings).set(updates).where((0, import_drizzle_orm5.eq)(dewormings.id, id)).returning();
+      const updated = await database.update(dewormings).set(updates).where((0, import_drizzle_orm6.eq)(dewormings.id, id)).returning();
       const deworming = Array.isArray(updated) ? updated[0] : updated[0];
       try {
         await syncDewormingToCalendar(database, resolvedClinicId, deworming);
@@ -4797,7 +5299,7 @@ async function registerRoutes(app2) {
       if (!existingTenantDb) {
         database = await getTenantDb(clinicId);
       }
-      await database.delete(dewormings).where((0, import_drizzle_orm5.eq)(dewormings.id, id));
+      await database.delete(dewormings).where((0, import_drizzle_orm6.eq)(dewormings.id, id));
       if (clinicId) {
         try {
           await deleteDewormingFromCalendar(database, clinicId, id);
@@ -4825,7 +5327,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(diagnoses).where((0, import_drizzle_orm5.eq)(diagnoses.clinicId, clinicId));
+      const list = await database.select().from(diagnoses).where((0, import_drizzle_orm6.eq)(diagnoses.clinicId, clinicId));
       const normalized = list.map((d) => {
         const date = d.date || (d.diagnosedAt ? new Date(d.diagnosedAt).toISOString().split("T")[0] : void 0);
         const time = d.time || (d.diagnosedAt ? new Date(d.diagnosedAt).toISOString().split("T")[1]?.slice(0, 5) : void 0);
@@ -4836,7 +5338,7 @@ async function registerRoutes(app2) {
           time
         };
       });
-      res.json(normalized);
+      res.json(redactClinicalRows(req.sessionRole, "diagnoses", normalized));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4923,7 +5425,7 @@ async function registerRoutes(app2) {
         diagnosedAt: diagnosedAt && !isNaN(diagnosedAt.getTime()) ? diagnosedAt.toISOString() : void 0
       };
       Object.keys(updates).forEach((key) => updates[key] === void 0 && delete updates[key]);
-      const updated = await database.update(diagnoses).set(updates).where((0, import_drizzle_orm5.eq)(diagnoses.id, id)).returning();
+      const updated = await database.update(diagnoses).set(updates).where((0, import_drizzle_orm6.eq)(diagnoses.id, id)).returning();
       const diagnosis = Array.isArray(updated) ? updated[0] : updated[0];
       res.json(diagnosis);
     } catch (error) {
@@ -4935,7 +5437,7 @@ async function registerRoutes(app2) {
     try {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
-      await database.delete(diagnoses).where((0, import_drizzle_orm5.eq)(diagnoses.id, id));
+      await database.delete(diagnoses).where((0, import_drizzle_orm6.eq)(diagnoses.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -4950,8 +5452,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(procedures).where((0, import_drizzle_orm5.eq)(procedures.clinicId, clinicId));
-      res.json(list);
+      const list = await database.select().from(procedures).where((0, import_drizzle_orm6.eq)(procedures.clinicId, clinicId));
+      res.json(redactClinicalRows(req.sessionRole, "procedures", list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -5047,7 +5549,7 @@ async function registerRoutes(app2) {
       if (body.patientId || body.petId) {
         updates.patientId = body.patientId || body.petId;
       }
-      const updated = await database.update(procedures).set(updates).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(procedures.id, id), (0, import_drizzle_orm5.eq)(procedures.clinicId, clinicId))).returning();
+      const updated = await database.update(procedures).set(updates).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(procedures.id, id), (0, import_drizzle_orm6.eq)(procedures.clinicId, clinicId))).returning();
       const procedure = Array.isArray(updated) ? updated[0] : updated[0];
       res.json(procedure);
     } catch (error) {
@@ -5073,7 +5575,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      await database.delete(procedures).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(procedures.id, id), (0, import_drizzle_orm5.eq)(procedures.clinicId, clinicId)));
+      await database.delete(procedures).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(procedures.id, id), (0, import_drizzle_orm6.eq)(procedures.clinicId, clinicId)));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -5096,7 +5598,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const rows = await database.all(import_drizzle_orm5.sql`
+      const rows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
@@ -5123,7 +5625,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const rows = await database.all(import_drizzle_orm5.sql`
+      const rows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
@@ -5157,7 +5659,7 @@ async function registerRoutes(app2) {
       }
       await ensureInsuranceTables(database);
       if (body.activeStatus) {
-        await database.run(import_drizzle_orm5.sql`
+        await database.run(import_drizzle_orm6.sql`
           UPDATE pet_insurance
           SET active_status = 0,
               updated_at = CURRENT_TIMESTAMP
@@ -5165,14 +5667,14 @@ async function registerRoutes(app2) {
             AND pet_id = ${body.petId}
         `);
       }
-      const rows = await database.all(import_drizzle_orm5.sql`
+      const rows = await database.all(import_drizzle_orm6.sql`
         INSERT INTO pet_insurance (
           id, clinic_id, pet_id, provider_name, policy_number, coverage_type,
           start_date, end_date, claim_contact_email, policy_document_url, attachments,
           notes, deductible_amount, annual_limit, co_pay_percentage, active_status,
           created_at, updated_at
         ) VALUES (
-          ${import_node_crypto2.default.randomUUID()}, ${clinicId}, ${body.petId}, ${body.providerName}, ${body.policyNumber}, ${toNullable(body.coverageType)},
+          ${import_node_crypto3.default.randomUUID()}, ${clinicId}, ${body.petId}, ${body.providerName}, ${body.policyNumber}, ${toNullable(body.coverageType)},
           ${toNullable(body.startDate)}, ${toNullable(body.endDate)}, ${toNullable(body.claimContactEmail)}, ${toNullable(body.policyDocumentUrl)}, ${toJson(body.attachments)},
           ${toNullable(body.notes)}, ${body.deductibleAmount !== void 0 ? toCents(body.deductibleAmount, 0) : null}, ${body.annualLimit !== void 0 ? toCents(body.annualLimit, 0) : null}, ${body.coPayPercentage !== void 0 ? toPctHundredths(body.coPayPercentage, 0) : null}, ${body.activeStatus !== false ? 1 : 0},
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
@@ -5204,7 +5706,7 @@ async function registerRoutes(app2) {
       }
       await ensureInsuranceTables(database);
       if (body.activeStatus) {
-        await database.run(import_drizzle_orm5.sql`
+        await database.run(import_drizzle_orm6.sql`
           UPDATE pet_insurance
           SET active_status = 0,
               updated_at = CURRENT_TIMESTAMP
@@ -5213,7 +5715,7 @@ async function registerRoutes(app2) {
             AND id <> ${id}
         `);
       }
-      const rows = await database.all(import_drizzle_orm5.sql`
+      const rows = await database.all(import_drizzle_orm6.sql`
         UPDATE pet_insurance
         SET provider_name = ${body.providerName},
             policy_number = ${body.policyNumber},
@@ -5270,7 +5772,7 @@ async function registerRoutes(app2) {
       const buffer = Buffer.from(base64Body, "base64");
       await import_node_fs.promises.writeFile(serverPath, buffer);
       const documentUrl = `/uploads/insurance/${serverFileName}`;
-      const insertedRows = await database.all(import_drizzle_orm5.sql`
+      const insertedRows = await database.all(import_drizzle_orm6.sql`
         INSERT INTO insurance_documents (
           id,
           clinic_id,
@@ -5280,7 +5782,7 @@ async function registerRoutes(app2) {
           document_url,
           created_at
         ) VALUES (
-          ${import_node_crypto2.default.randomUUID()},
+          ${import_node_crypto3.default.randomUUID()},
           ${clinicId},
           ${insuranceId},
           ${fileName},
@@ -5290,7 +5792,7 @@ async function registerRoutes(app2) {
         )
         RETURNING *
       `);
-      await database.run(import_drizzle_orm5.sql`
+      await database.run(import_drizzle_orm6.sql`
         UPDATE pet_insurance
         SET policy_document_url = ${documentUrl},
             updated_at = CURRENT_TIMESTAMP
@@ -5326,7 +5828,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(String(clinicId));
       }
       await ensureInsuranceTables(database);
-      const rows = await database.all(import_drizzle_orm5.sql`
+      const rows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM insurance_documents
         WHERE clinic_id = ${String(clinicId)}
@@ -5357,7 +5859,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(String(clinicId));
       }
       await ensureInsuranceTables(database);
-      const existingRows = await database.all(import_drizzle_orm5.sql`
+      const existingRows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM insurance_documents
         WHERE id = ${documentId}
@@ -5369,13 +5871,13 @@ async function registerRoutes(app2) {
       if (!row) {
         return res.status(404).json({ error: "Document not found" });
       }
-      await database.run(import_drizzle_orm5.sql`
+      await database.run(import_drizzle_orm6.sql`
         DELETE FROM insurance_documents
         WHERE id = ${documentId}
           AND insurance_id = ${insuranceId}
           AND clinic_id = ${String(clinicId)}
       `);
-      const nextLatestRows = await database.all(import_drizzle_orm5.sql`
+      const nextLatestRows = await database.all(import_drizzle_orm6.sql`
         SELECT document_url
         FROM insurance_documents
         WHERE insurance_id = ${insuranceId}
@@ -5384,7 +5886,7 @@ async function registerRoutes(app2) {
         LIMIT 1
       `);
       const latestUrl = nextLatestRows[0]?.document_url || null;
-      await database.run(import_drizzle_orm5.sql`
+      await database.run(import_drizzle_orm6.sql`
         UPDATE pet_insurance
         SET policy_document_url = ${toNullable(latestUrl)},
             updated_at = CURRENT_TIMESTAMP
@@ -5419,7 +5921,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const rows = await database.all(import_drizzle_orm5.sql`
+      const rows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM insurance_claims
         WHERE clinic_id = ${clinicId}
@@ -5451,7 +5953,7 @@ async function registerRoutes(app2) {
         database = await getTenantDb(clinicId);
       }
       await ensureInsuranceTables(database);
-      const insuranceRows = await database.all(import_drizzle_orm5.sql`
+      const insuranceRows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM pet_insurance
         WHERE clinic_id = ${clinicId}
@@ -5464,7 +5966,7 @@ async function registerRoutes(app2) {
       if (!insurance) {
         return res.status(400).json({ error: "No active insurance policy for this pet" });
       }
-      const petRows = await database.all(import_drizzle_orm5.sql`
+      const petRows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM patients
         WHERE clinic_id = ${clinicId}
@@ -5475,14 +5977,14 @@ async function registerRoutes(app2) {
       if (!pet) {
         return res.status(404).json({ error: "Pet not found" });
       }
-      const clinicRows = await database.all(import_drizzle_orm5.sql`
+      const clinicRows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM clinics
         WHERE id = ${clinicId}
         LIMIT 1
       `);
       const clinic = clinicRows[0];
-      const billRows = await database.all(import_drizzle_orm5.sql`
+      const billRows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM bills
         WHERE clinic_id = ${clinicId}
@@ -5494,12 +5996,12 @@ async function registerRoutes(app2) {
       if (!bill) {
         return res.status(404).json({ error: "Bill not found for this pet" });
       }
-      const items = await database.all(import_drizzle_orm5.sql`
+      const items = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM bill_items
         WHERE bill_id = ${billId}
       `);
-      const diagnosisRows = await database.all(import_drizzle_orm5.sql`
+      const diagnosisRows = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM diagnoses
         WHERE clinic_id = ${clinicId}
@@ -5508,7 +6010,7 @@ async function registerRoutes(app2) {
         LIMIT 1
       `);
       const latestDiagnosis = diagnosisRows[0];
-      const latestProcedures = await database.all(import_drizzle_orm5.sql`
+      const latestProcedures = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM procedures
         WHERE clinic_id = ${clinicId}
@@ -5517,7 +6019,7 @@ async function registerRoutes(app2) {
         ORDER BY created_at DESC
         LIMIT 5
       `);
-      const latestPrescriptions = await database.all(import_drizzle_orm5.sql`
+      const latestPrescriptions = await database.all(import_drizzle_orm6.sql`
         SELECT *
         FROM prescriptions
         WHERE clinic_id = ${clinicId}
@@ -5526,12 +6028,12 @@ async function registerRoutes(app2) {
         LIMIT 5
       `);
       const amount = Number(bill.total || 0);
-      const claimRows = await database.all(import_drizzle_orm5.sql`
+      const claimRows = await database.all(import_drizzle_orm6.sql`
         INSERT INTO insurance_claims (
           id, clinic_id, pet_id, visit_id, insurance_id, bill_id,
           claim_date, claim_amount, claim_status, claim_document_url, created_at
         ) VALUES (
-          ${import_node_crypto2.default.randomUUID()}, ${clinicId}, ${petId}, ${toNullable(latestDiagnosis?.id || null)}, ${insurance.id}, ${billId},
+          ${import_node_crypto3.default.randomUUID()}, ${clinicId}, ${petId}, ${toNullable(latestDiagnosis?.id || null)}, ${insurance.id}, ${billId},
           CURRENT_TIMESTAMP, ${amount}, 'Draft', NULL, CURRENT_TIMESTAMP
         )
         RETURNING *
@@ -5596,7 +6098,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(broadcasts).where((0, import_drizzle_orm5.eq)(broadcasts.clinicId, clinicId));
+      const list = await database.select().from(broadcasts).where((0, import_drizzle_orm6.eq)(broadcasts.clinicId, clinicId));
       res.json(list);
     } catch (error) {
       console.error(error);
@@ -5645,7 +6147,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(reminders).where((0, import_drizzle_orm5.eq)(reminders.clinicId, clinicId));
+      const list = await database.select().from(reminders).where((0, import_drizzle_orm6.eq)(reminders.clinicId, clinicId));
       res.json(list);
     } catch (error) {
       console.error(error);
@@ -5702,7 +6204,7 @@ async function registerRoutes(app2) {
         ...body,
         reminderDate: body.reminderDate ? new Date(body.reminderDate).toISOString() : body.reminderDate
       };
-      const updated = await database.update(reminders).set(normalized).where((0, import_drizzle_orm5.eq)(reminders.id, id)).returning();
+      const updated = await database.update(reminders).set(normalized).where((0, import_drizzle_orm6.eq)(reminders.id, id)).returning();
       const reminder = Array.isArray(updated) ? updated[0] : updated[0];
       if (clinicId) {
         try {
@@ -5730,10 +6232,10 @@ async function registerRoutes(app2) {
       if (!existingTenantDb && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [reminder] = await database.select().from(reminders).where((0, import_drizzle_orm5.eq)(reminders.id, id));
+      const [reminder] = await database.select().from(reminders).where((0, import_drizzle_orm6.eq)(reminders.id, id));
       if (!reminder) return res.status(404).json({ error: "Reminder not found" });
       await database.insert(archivedReminders).values({ ...reminder, archivedAt: (/* @__PURE__ */ new Date()).toISOString() });
-      await database.delete(reminders).where((0, import_drizzle_orm5.eq)(reminders.id, id));
+      await database.delete(reminders).where((0, import_drizzle_orm6.eq)(reminders.id, id));
       if (clinicId) {
         try {
           await deleteReminderFromCalendar(database, clinicId, id);
@@ -5755,7 +6257,7 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(archivedReminders).where((0, import_drizzle_orm5.eq)(archivedReminders.clinicId, clinicId));
+      const list = await database.select().from(archivedReminders).where((0, import_drizzle_orm6.eq)(archivedReminders.clinicId, clinicId));
       res.json(list);
     } catch (error) {
       console.error(error);
@@ -5775,11 +6277,11 @@ async function registerRoutes(app2) {
       if (!existingTenantDb && clinicId) {
         database = await getTenantDb(clinicId);
       }
-      const [archived] = await database.select().from(archivedReminders).where((0, import_drizzle_orm5.eq)(archivedReminders.id, id));
+      const [archived] = await database.select().from(archivedReminders).where((0, import_drizzle_orm6.eq)(archivedReminders.id, id));
       if (!archived) return res.status(404).json({ error: "Archived reminder not found" });
       const { archivedAt: _archivedAt, ...liveReminder } = archived;
       await database.insert(reminders).values(liveReminder);
-      await database.delete(archivedReminders).where((0, import_drizzle_orm5.eq)(archivedReminders.id, id));
+      await database.delete(archivedReminders).where((0, import_drizzle_orm6.eq)(archivedReminders.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -5794,8 +6296,8 @@ async function registerRoutes(app2) {
       if (!database) {
         database = await getTenantDb(clinicId);
       }
-      const list = await database.select().from(estimates).where((0, import_drizzle_orm5.eq)(estimates.clinicId, clinicId));
-      res.json(list);
+      const list = await database.select().from(estimates).where((0, import_drizzle_orm6.eq)(estimates.clinicId, clinicId));
+      res.json(redactMoneyRows(req.sessionRole, list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -5813,7 +6315,7 @@ async function registerRoutes(app2) {
       const resolvedPatientId = body.patientId || body.petId || body.patient?.id || body.pet?.id || body.patient_id || body.pet_id || "unknown";
       const inserted = await database.insert(estimates).values({ ...req.body, total: toCents(req.body.total, 0) }).returning();
       const estimate = Array.isArray(inserted) ? inserted[0] : inserted[0];
-      res.json(estimate);
+      res.json(redactMoneyRow(req.sessionRole, estimate));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -5825,9 +6327,9 @@ async function registerRoutes(app2) {
       const database = req.tenantDb ? req.tenantDb : db;
       const body = req.body || {};
       const resolvedClinicId = body.clinicId || req.clinicId;
-      const updated = await database.update(estimates).set({ ...req.body, ...req.body.total !== void 0 ? { total: toCents(req.body.total, 0) } : {} }).where((0, import_drizzle_orm5.eq)(estimates.id, id)).returning();
+      const updated = await database.update(estimates).set({ ...req.body, ...req.body.total !== void 0 ? { total: toCents(req.body.total, 0) } : {} }).where((0, import_drizzle_orm6.eq)(estimates.id, id)).returning();
       const estimate = Array.isArray(updated) ? updated[0] : updated[0];
-      res.json(estimate);
+      res.json(redactMoneyRow(req.sessionRole, estimate));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -5837,7 +6339,7 @@ async function registerRoutes(app2) {
     try {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
-      await database.delete(estimates).where((0, import_drizzle_orm5.eq)(estimates.id, id));
+      await database.delete(estimates).where((0, import_drizzle_orm6.eq)(estimates.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -5850,19 +6352,19 @@ async function registerRoutes(app2) {
       const clinicId = req.query.clinicId;
       let query = database.select().from(walkinInvoices);
       if (clinicId) {
-        query = query.where((0, import_drizzle_orm5.eq)(walkinInvoices.clinicId, clinicId));
+        query = query.where((0, import_drizzle_orm6.eq)(walkinInvoices.clinicId, clinicId));
       }
       const invoices = await query;
       if (invoices.length > 0) {
         const invoiceIds = invoices.map((inv) => inv.id);
-        const items = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm5.inArray)(walkinInvoiceItems.invoiceId, invoiceIds));
+        const items = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm6.inArray)(walkinInvoiceItems.invoiceId, invoiceIds));
         const invoicesWithItems = invoices.map((inv) => ({
           ...inv,
           items: items.filter((item) => item.invoiceId === inv.id)
         }));
-        res.json(invoicesWithItems);
+        res.json(redactMoneyRows(req.sessionRole, invoicesWithItems));
       } else {
-        res.json(invoices);
+        res.json(redactMoneyRows(req.sessionRole, invoices));
       }
     } catch (error) {
       console.error(error);
@@ -5873,13 +6375,13 @@ async function registerRoutes(app2) {
     try {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
-      const invoice = await database.select().from(walkinInvoices).where((0, import_drizzle_orm5.eq)(walkinInvoices.id, id)).limit(1);
+      const invoice = await database.select().from(walkinInvoices).where((0, import_drizzle_orm6.eq)(walkinInvoices.id, id)).limit(1);
       if (Array.isArray(invoice) && invoice.length > 0) {
         const inv = invoice[0];
-        const items = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm5.eq)(walkinInvoiceItems.invoiceId, id));
-        res.json({ ...inv, items });
+        const items = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm6.eq)(walkinInvoiceItems.invoiceId, id));
+        res.json(redactMoneyRow(req.sessionRole, { ...inv, items }));
       } else {
-        res.json(Array.isArray(invoice) ? invoice[0] : invoice);
+        res.json(redactMoneyRow(req.sessionRole, Array.isArray(invoice) ? invoice[0] : invoice));
       }
     } catch (error) {
       console.error(error);
@@ -6002,7 +6504,7 @@ async function registerRoutes(app2) {
         const resolvedItemRows = await resolveInventoryItemIds(database, body.clinicId || req.clinicId, itemRows);
         await database.insert(walkinInvoiceItems).values(resolvedItemRows);
       }
-      res.json(invoice);
+      res.json(redactMoneyRow(req.sessionRole, invoice));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -6046,14 +6548,14 @@ async function registerRoutes(app2) {
       if ("paidAmount" in body) updates.paidAmount = toCents(body.paidAmount, 0);
       if ("balanceAmount" in body) updates.balanceAmount = toCents(body.balanceAmount, 0);
       if ("paymentStatus" in body || "status" in body) updates.status = paymentStatus;
-      const updated = await database.update(walkinInvoices).set(updates).where((0, import_drizzle_orm5.eq)(walkinInvoices.id, id)).returning();
+      const updated = await database.update(walkinInvoices).set(updates).where((0, import_drizzle_orm6.eq)(walkinInvoices.id, id)).returning();
       const invoice = Array.isArray(updated) ? updated[0] : updated[0];
       if (!invoice) {
         return res.status(404).json({ error: "Invoice not found" });
       }
       let itemsForResponse;
       if (Array.isArray(body.items)) {
-        await database.delete(walkinInvoiceItems).where((0, import_drizzle_orm5.eq)(walkinInvoiceItems.invoiceId, invoice.id));
+        await database.delete(walkinInvoiceItems).where((0, import_drizzle_orm6.eq)(walkinInvoiceItems.invoiceId, invoice.id));
         if (body.items.length > 0) {
           const itemRows = body.items.map((item, index2) => {
             const quantity = getInventoryQty(item) || 1;
@@ -6084,13 +6586,13 @@ async function registerRoutes(app2) {
           itemsForResponse = [];
         }
       } else {
-        const rows = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm5.eq)(walkinInvoiceItems.invoiceId, invoice.id));
+        const rows = await database.select().from(walkinInvoiceItems).where((0, import_drizzle_orm6.eq)(walkinInvoiceItems.invoiceId, invoice.id));
         itemsForResponse = rows;
       }
       if (itemsForResponse) {
         invoice.items = itemsForResponse;
       }
-      res.json(invoice);
+      res.json(redactMoneyRow(req.sessionRole, invoice));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -6100,8 +6602,8 @@ async function registerRoutes(app2) {
     try {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
-      await database.delete(walkinInvoiceItems).where((0, import_drizzle_orm5.eq)(walkinInvoiceItems.invoiceId, id));
-      await database.delete(walkinInvoices).where((0, import_drizzle_orm5.eq)(walkinInvoices.id, id));
+      await database.delete(walkinInvoiceItems).where((0, import_drizzle_orm6.eq)(walkinInvoiceItems.invoiceId, id));
+      await database.delete(walkinInvoices).where((0, import_drizzle_orm6.eq)(walkinInvoices.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -6115,19 +6617,19 @@ async function registerRoutes(app2) {
       await ensureWalkinEstimateColumns(database);
       let query = database.select().from(walkinEstimates);
       if (clinicId) {
-        query = query.where((0, import_drizzle_orm5.eq)(walkinEstimates.clinicId, clinicId));
+        query = query.where((0, import_drizzle_orm6.eq)(walkinEstimates.clinicId, clinicId));
       }
       const estimates2 = await query;
       if (estimates2.length > 0) {
         const estimateIds = estimates2.map((est) => est.id);
-        const items = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm5.inArray)(walkinEstimateItems.estimateId, estimateIds));
+        const items = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm6.inArray)(walkinEstimateItems.estimateId, estimateIds));
         const estimatesWithItems = estimates2.map((est) => ({
           ...est,
           items: items.filter((item) => item.estimateId === est.id)
         }));
-        res.json(estimatesWithItems);
+        res.json(redactMoneyRows(req.sessionRole, estimatesWithItems));
       } else {
-        res.json(estimates2);
+        res.json(redactMoneyRows(req.sessionRole, estimates2));
       }
     } catch (error) {
       console.error(error);
@@ -6139,13 +6641,13 @@ async function registerRoutes(app2) {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
       await ensureWalkinEstimateColumns(database);
-      const estimate = await database.select().from(walkinEstimates).where((0, import_drizzle_orm5.eq)(walkinEstimates.id, id)).limit(1);
+      const estimate = await database.select().from(walkinEstimates).where((0, import_drizzle_orm6.eq)(walkinEstimates.id, id)).limit(1);
       if (Array.isArray(estimate) && estimate.length > 0) {
         const est = estimate[0];
-        const items = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm5.eq)(walkinEstimateItems.estimateId, id));
-        res.json({ ...est, items });
+        const items = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm6.eq)(walkinEstimateItems.estimateId, id));
+        res.json(redactMoneyRow(req.sessionRole, { ...est, items }));
       } else {
-        res.json(Array.isArray(estimate) ? estimate[0] : estimate);
+        res.json(redactMoneyRow(req.sessionRole, Array.isArray(estimate) ? estimate[0] : estimate));
       }
     } catch (error) {
       console.error(error);
@@ -6211,7 +6713,7 @@ async function registerRoutes(app2) {
         const resolvedItemRows = await resolveInventoryItemIds(database, body.clinicId || req.clinicId, itemRows);
         await database.insert(walkinEstimateItems).values(resolvedItemRows);
       }
-      res.json(estimate);
+      res.json(redactMoneyRow(req.sessionRole, estimate));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -6246,14 +6748,14 @@ async function registerRoutes(app2) {
       if ("notes" in body) updates.notes = body.notes;
       if ("registeredPatientId" in body) updates.registeredPatientId = body.registeredPatientId;
       if ("status" in body) updates.status = body.status || "draft";
-      const updated = await database.update(walkinEstimates).set(updates).where((0, import_drizzle_orm5.eq)(walkinEstimates.id, id)).returning();
+      const updated = await database.update(walkinEstimates).set(updates).where((0, import_drizzle_orm6.eq)(walkinEstimates.id, id)).returning();
       const estimate = Array.isArray(updated) ? updated[0] : updated[0];
       if (!estimate) {
         return res.status(404).json({ error: "Estimate not found" });
       }
       let itemsForResponse;
       if (Array.isArray(body.items)) {
-        await database.delete(walkinEstimateItems).where((0, import_drizzle_orm5.eq)(walkinEstimateItems.estimateId, estimate.id));
+        await database.delete(walkinEstimateItems).where((0, import_drizzle_orm6.eq)(walkinEstimateItems.estimateId, estimate.id));
         if (body.items.length > 0) {
           const itemRows = body.items.map((item, index2) => {
             const quantity = getInventoryQty(item) || 1;
@@ -6284,13 +6786,13 @@ async function registerRoutes(app2) {
           itemsForResponse = [];
         }
       } else {
-        const rows = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm5.eq)(walkinEstimateItems.estimateId, estimate.id));
+        const rows = await database.select().from(walkinEstimateItems).where((0, import_drizzle_orm6.eq)(walkinEstimateItems.estimateId, estimate.id));
         itemsForResponse = rows;
       }
       if (itemsForResponse) {
         estimate.items = itemsForResponse;
       }
-      res.json(estimate);
+      res.json(redactMoneyRow(req.sessionRole, estimate));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -6301,8 +6803,8 @@ async function registerRoutes(app2) {
       const { id } = req.params;
       const database = req.tenantDb ? req.tenantDb : db;
       await ensureWalkinEstimateColumns(database);
-      await database.delete(walkinEstimateItems).where((0, import_drizzle_orm5.eq)(walkinEstimateItems.estimateId, id));
-      await database.delete(walkinEstimates).where((0, import_drizzle_orm5.eq)(walkinEstimates.id, id));
+      await database.delete(walkinEstimateItems).where((0, import_drizzle_orm6.eq)(walkinEstimateItems.estimateId, id));
+      await database.delete(walkinEstimates).where((0, import_drizzle_orm6.eq)(walkinEstimates.id, id));
       res.json({ success: true });
     } catch (error) {
       console.error(error);
@@ -6319,7 +6821,7 @@ async function registerRoutes(app2) {
 var fs3 = __toESM(require("fs"));
 var path3 = __toESM(require("path"));
 import_dotenv.default.config();
-var app = (0, import_express3.default)();
+var app = (0, import_express4.default)();
 var log = console.log;
 function setupCors(app2) {
   app2.use((req, res, next) => {
@@ -6351,7 +6853,7 @@ function setupHealthCheck(app2) {
   app2.get("/api/health", async (_req, res) => {
     try {
       const { db: db2 } = await Promise.resolve().then(() => (init_db(), db_exports));
-      await db2.execute(import_drizzle_orm6.sql`SELECT 1`);
+      await db2.execute(import_drizzle_orm7.sql`SELECT 1`);
       res.json({
         status: "ok",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -6375,14 +6877,14 @@ function setupHealthCheck(app2) {
 }
 function setupBodyParsing(app2) {
   app2.use(
-    import_express3.default.json({
+    import_express4.default.json({
       limit: "10mb",
       verify: (req, _res, buf) => {
         req.rawBody = buf;
       }
     })
   );
-  app2.use(import_express3.default.urlencoded({ extended: false, limit: "10mb" }));
+  app2.use(import_express4.default.urlencoded({ extended: false, limit: "10mb" }));
 }
 function setupRequestLogging(app2) {
   app2.use((req, res, next) => {
@@ -6437,7 +6939,7 @@ function setupStaticFiles(app2) {
     return res.status(404).end();
   });
   if (publicPath) {
-    app2.use(import_express3.default.static(publicPath));
+    app2.use(import_express4.default.static(publicPath));
   }
   app2.get(/.*/, (req, res) => {
     if (!req.path.startsWith("/api") && publicPath) {

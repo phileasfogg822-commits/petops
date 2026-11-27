@@ -259,7 +259,7 @@ const ReportsScreen = () => {
       ]}
       showsVerticalScrollIndicator={false}
     >
-      <KpiSection data={reportData.summary} />
+      <KpiSection data={reportData.summary} hideRevenue={doctor?.role === 'doctor'} />
       <FiltersRow
         startDate={startDate}
         endDate={endDate}

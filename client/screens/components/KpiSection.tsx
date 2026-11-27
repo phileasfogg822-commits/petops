@@ -18,7 +18,7 @@ const KpiCard = ({ label, value, subValue }: { label: string; value: string; sub
   </View>
 );
 
-const KpiSection = ({ data }: { data?: any }) => {
+const KpiSection = ({ data, hideRevenue }: { data?: any; hideRevenue?: boolean }) => {
   const { width } = useWindowDimensions();
   const isDesktop = width >= 1024;
   const summaryData = data || {
@@ -35,11 +35,13 @@ const KpiSection = ({ data }: { data?: any }) => {
     <View style={containerStyle}>
       <KpiCard label="Patients" value={summaryData.patients.toString()} />
       <KpiCard label="Appointments" value={summaryData.appointments.toString()} />
-      <KpiCard
-        label="Revenue"
-        value={`£ ${summaryData.revenue.toLocaleString()}`}
-        subValue={`Receivable: £ ${summaryData.receivable.toLocaleString()}`}
-      />
+      {hideRevenue ? null : (
+        <KpiCard
+          label="Revenue"
+          value={`£ ${summaryData.revenue.toLocaleString()}`}
+          subValue={`Receivable: £ ${summaryData.receivable.toLocaleString()}`}
+        />
+      )}
       <KpiCard label="Completion" value={`${summaryData.completionRate}%`} />
     </View>
   );

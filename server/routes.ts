@@ -42,9 +42,19 @@ import {
   walkinEstimateItems,
   appConfig,
   homeAnnouncements,
+  users,
 } from "../shared/schema";
 import { eq, and, inArray, sql, desc } from "drizzle-orm";
 import authRoutes, { validateLocalSession, requireLocalAuth } from "./auth/auth.routes";
+import usersRoutes from "./auth/users.routes";
+import {
+  enforceRouteRole,
+  redactMoneyRows,
+  redactMoneyRow,
+  redactClinicalRows,
+  redactPatientRows,
+  redactPatientRow,
+} from "./auth/roles";
 import { getTenantDb, releaseTenantDb } from "./tenantDb";
 import {
   buildGoogleAuthUrl,
@@ -355,7 +365,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const clinicId = session.clinicId;
     (req as any).sessionClinicId = clinicId;
     (req as any).sessionIsDemo = session.isDemo;
+    // Phase B (§5): per-user sessions also bind the user id + current
+    // role (re-read from users on every validation). NULL for demo and
+    // legacy clinic-level sessions.
+    (req as any).sessionUserId = session.userId ?? null;
+    (req as any).sessionRole = session.role ?? null;
     (req as any).clinicId = clinicId;
+    // Phase B (§5): route role gate — admin-only / role-restricted writes
+    // and demo bars are enforced here, server-side, before any handler
+    // runs. Rejects with 403; returns true when the request may proceed.
+    if (!enforceRouteRole(req, res)) {
+      return;
+    }
     try {
       if (typeof req.url === "string") {
         // Rewrite ?clinicId= in the query string (Express parses req.query
@@ -402,22 +423,56 @@ export async function registerRoutes(app: Express): Promise<Server> {
    */
   app.use("/api/auth", authRoutes);
 
-  // Phase B fix (Phase A gap): the client validates its stored doctor
-  // every 6h via GET /api/doctors/:id (AuthContext.startAuthValidation)
-  // and retries clinicId resolution the same way — but Phase A had no
-  // such route, so every validation 404'd. The "doctor" is the session
-  // clinic itself; never return another clinic's row.
+  // Phase B (§5): Users & Roles — admin-only (the router enforces
+  // requireLocalAuth + requireRole('admin'); the route role gate above
+  // enforces the same bar a second time).
+  app.use("/api/users", usersRoutes);
+
+  // Phase B fix (Phase A gap), Step 2: the client validates its stored
+  // identity every 6h via GET /api/doctors/:id (AuthContext) and retries
+  // clinicId resolution the same way. Step 1 returned the session clinic
+  // as the "doctor"; the identity is now the real users row. Accepts the
+  // session user id AND the clinic id (older stored identities carry the
+  // clinic id) — anything else 404s, and a session can never read
+  // another clinic's row. Demo sessions get the demo clinic pseudo-
+  // doctor, as before.
   app.get("/api/doctors/:id", async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
       const clinicId = (req as any).sessionClinicId as string | undefined;
-      if (!clinicId || id !== clinicId) {
+      const userId = (req as any).sessionUserId as string | null | undefined;
+      if (!clinicId) {
         return res.status(404).json({ error: "Doctor not found" });
       }
+      if ((req as any).sessionIsDemo) {
+        if (id !== clinicId) {
+          return res.status(404).json({ error: "Doctor not found" });
+        }
+        const [clinic] = await db.select().from(clinics).where(eq(clinics.id, clinicId)).limit(1);
+        if (!clinic) return res.status(404).json({ error: "Doctor not found" });
+        const { password: _password, ...rest } = clinic as any;
+        return res.json({ ...rest, clinicId: clinic.id });
+      }
+      if (!userId || (id !== userId && id !== clinicId)) {
+        return res.status(404).json({ error: "Doctor not found" });
+      }
+      const [user] = await db
+        .select()
+        .from(users)
+        .where(and(eq(users.id, userId), eq(users.clinicId, clinicId)))
+        .limit(1);
+      if (!user) return res.status(404).json({ error: "Doctor not found" });
       const [clinic] = await db.select().from(clinics).where(eq(clinics.id, clinicId)).limit(1);
-      if (!clinic) return res.status(404).json({ error: "Doctor not found" });
-      const { password: _password, ...rest } = clinic as any;
-      res.json({ ...rest, clinicId: clinic.id });
+      const { passwordHash: _hash, ...rest } = user as any;
+      res.json({
+        ...rest,
+        name: user.displayName,
+        displayName: user.displayName,
+        clinicId,
+        clinicName: clinic?.name ?? "",
+        isDemo: false,
+        mustChangePassword: user.mustChangePassword === true,
+      });
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -824,7 +879,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [pet] = await database.select().from(patients).where(eq(patients.id, id));
       if (!pet) return res.status(404).json({ error: "Patient not found" });
 
-      res.json(pet);
+      res.json(redactPatientRow((req as any).sessionRole, pet));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -850,7 +905,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(patients)
         .where(eq(patients.clinicId, clinicId));
 
-      res.json(petsList);
+      res.json(redactPatientRows((req as any).sessionRole, petsList));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -1179,7 +1234,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       if (!database) database = await getTenantDb(clinicId);
       const list = await database.select().from(archivedPatients).where(eq(archivedPatients.clinicId, clinicId));
-      res.json(list);
+      res.json(redactPatientRows((req as any).sessionRole, list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -2008,7 +2063,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .select()
         .from(prescriptions)
         .where(eq(prescriptions.clinicId, clinicId));
-      res.json(list);
+      res.json(redactClinicalRows((req as any).sessionRole, "prescriptions", list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -2212,10 +2267,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         itemsByBillId.get(row.billId)!.push(mapped);
       }
 
-      res.json(list.map((bill: any) => ({
-        ...bill,
-        items: itemsByBillId.get(bill.id) || [],
-      })));
+      res.json(
+        redactMoneyRows(
+          (req as any).sessionRole,
+          list.map((bill: any) => ({
+            ...bill,
+            items: itemsByBillId.get(bill.id) || [],
+          })),
+        ),
+      );
     } catch (error: any) {
       console.error("[GET /api/bills] Error for clinicId:", clinicId);
       console.error("[GET /api/bills] Error message:", error?.message);
@@ -2323,7 +2383,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           console.error("Failed to decrement inventory for paid bill:", error);
         }
       }
-      res.json(bill);
+      res.json(redactMoneyRow((req as any).sessionRole, bill));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -2460,7 +2520,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           console.error("Failed to decrement inventory for paid bill:", error);
         }
       }
-      res.json(bill);
+      res.json(redactMoneyRow((req as any).sessionRole, bill));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -2573,7 +2633,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .select()
         .from(archivedBills)
         .where(eq(archivedBills.clinicId, clinicId));
-      res.json(list);
+      res.json(redactMoneyRows((req as any).sessionRole, list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -2638,7 +2698,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .select()
         .from(vaccinations)
         .where(eq(vaccinations.clinicId, clinicId));
-      res.json(list);
+      res.json(redactClinicalRows((req as any).sessionRole, "vaccinations", list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -2880,7 +2940,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .select()
         .from(dewormings)
         .where(eq(dewormings.clinicId, clinicId));
-      res.json(list);
+      res.json(redactClinicalRows((req as any).sessionRole, "dewormings", list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3153,7 +3213,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         };
       });
 
-      res.json(normalized);
+      res.json(redactClinicalRows((req as any).sessionRole, "diagnoses", normalized));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -3295,7 +3355,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .select()
         .from(procedures)
         .where(eq(procedures.clinicId, clinicId));
-      res.json(list);
+      res.json(redactClinicalRows((req as any).sessionRole, "procedures", list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4302,7 +4362,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .select()
         .from(estimates)
         .where(eq(estimates.clinicId, clinicId));
-      res.json(list);
+      res.json(redactMoneyRows((req as any).sessionRole, list));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4334,7 +4394,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .returning();
 
       const estimate = Array.isArray(inserted) ? inserted[0] : (inserted as any)[0];
-      res.json(estimate);
+      res.json(redactMoneyRow((req as any).sessionRole, estimate));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4356,7 +4416,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .returning();
 
       const estimate = Array.isArray(updated) ? updated[0] : (updated as any)[0];
-      res.json(estimate);
+      res.json(redactMoneyRow((req as any).sessionRole, estimate));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4408,9 +4468,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           items: items.filter((item: any) => item.invoiceId === inv.id),
         }));
         
-        res.json(invoicesWithItems);
+        res.json(redactMoneyRows((req as any).sessionRole, invoicesWithItems));
       } else {
-        res.json(invoices);
+        res.json(redactMoneyRows((req as any).sessionRole, invoices));
       }
     } catch (error) {
       console.error(error);
@@ -4435,9 +4495,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .select()
           .from(walkinInvoiceItems)
           .where(eq(walkinInvoiceItems.invoiceId, id));
-        res.json({ ...inv, items });
+        res.json(redactMoneyRow((req as any).sessionRole, { ...inv, items }));
       } else {
-        res.json(Array.isArray(invoice) ? invoice[0] : invoice);
+        res.json(redactMoneyRow((req as any).sessionRole, Array.isArray(invoice) ? invoice[0] : invoice));
       }
     } catch (error) {
       console.error(error);
@@ -4575,7 +4635,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await database.insert(walkinInvoiceItems).values(resolvedItemRows);
       }
 
-      res.json(invoice);
+      res.json(redactMoneyRow((req as any).sessionRole, invoice));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4687,7 +4747,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         invoice.items = itemsForResponse;
       }
 
-      res.json(invoice);
+      res.json(redactMoneyRow((req as any).sessionRole, invoice));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4745,9 +4805,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           items: items.filter((item: any) => item.estimateId === est.id),
         }));
         
-        res.json(estimatesWithItems);
+        res.json(redactMoneyRows((req as any).sessionRole, estimatesWithItems));
       } else {
-        res.json(estimates);
+        res.json(redactMoneyRows((req as any).sessionRole, estimates));
       }
     } catch (error) {
       console.error(error);
@@ -4773,9 +4833,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           .select()
           .from(walkinEstimateItems)
           .where(eq(walkinEstimateItems.estimateId, id));
-        res.json({ ...est, items });
+        res.json(redactMoneyRow((req as any).sessionRole, { ...est, items }));
       } else {
-        res.json(Array.isArray(estimate) ? estimate[0] : estimate);
+        res.json(redactMoneyRow((req as any).sessionRole, Array.isArray(estimate) ? estimate[0] : estimate));
       }
     } catch (error) {
       console.error(error);
@@ -4854,7 +4914,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await database.insert(walkinEstimateItems).values(resolvedItemRows);
       }
 
-      res.json(estimate);
+      res.json(redactMoneyRow((req as any).sessionRole, estimate));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });
@@ -4957,7 +5017,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         estimate.items = itemsForResponse;
       }
 
-      res.json(estimate);
+      res.json(redactMoneyRow((req as any).sessionRole, estimate));
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Internal server error" });

@@ -28,6 +28,7 @@ import { SQL, getTableName, isTable } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/sqlite-core";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { randomUUID } from "node:crypto";
 import * as schema from "@shared/schema";
 import { seedDemoIfNeeded } from "./demoSeed";
 
@@ -214,6 +215,50 @@ export function ensureSchema(sqlite: Database.Database): void {
   }
 }
 
+/**
+ * Eager owner migration (Phase B §5): on first Phase B launch, a legacy
+ * clinic-level login (clinics.username/password, no users row) becomes
+ * an admin user — the bcrypt hash is copied verbatim (bcryptjs verifies
+ * existing hashes, no re-hash needed), display_name = clinic name,
+ * created_by = NULL. All of the clinic's sessions are deleted so the
+ * stale clinic-level tokens stop working and the owner signs in again
+ * as the admin user. Idempotent: clinics that already have users are
+ * skipped. Runs at every open; a fresh install (no real clinic) is a
+ * no-op. The demo clinic (is_demo = 1) never owns users.
+ */
+export function migrateLegacyOwnerToUsers(sqlite: Database.Database): void {
+  const clinics = sqlite
+    .prepare(`SELECT id, name, username, password, is_active FROM clinics WHERE is_demo = 0`)
+    .all() as Array<{
+    id: string;
+    name: string;
+    username: string;
+    password: string;
+    is_active: number;
+  }>;
+  for (const clinic of clinics) {
+    const existing = sqlite
+      .prepare(`SELECT id FROM users WHERE clinic_id = ? LIMIT 1`)
+      .get(clinic.id);
+    if (existing) continue;
+    sqlite
+      .prepare(
+        `INSERT INTO users (id, clinic_id, username, password_hash, role, display_name, ` +
+          `staff_id, is_active, must_change_password, created_by, created_at) ` +
+          `VALUES (?, ?, ?, ?, 'admin', ?, NULL, ?, 0, NULL, CURRENT_TIMESTAMP)`,
+      )
+      .run(
+        randomUUID(),
+        clinic.id,
+        clinic.username,
+        clinic.password,
+        clinic.name,
+        clinic.is_active === 0 ? 0 : 1,
+      );
+    sqlite.prepare(`DELETE FROM local_sessions WHERE clinic_id = ?`).run(clinic.id);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Singleton handle
 // ---------------------------------------------------------------------------
@@ -229,6 +274,7 @@ function openDatabase(seedDemo: boolean): void {
   sqlite.pragma("foreign_keys = ON");
   sqlite.pragma("busy_timeout = 5000");
   ensureSchema(sqlite);
+  migrateLegacyOwnerToUsers(sqlite);
   drizzleDb = drizzle(sqlite, { schema });
   if (seedDemo) seedDemoIfNeeded(sqlite);
 }

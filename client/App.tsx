@@ -16,6 +16,7 @@ import RootStackNavigator from '@/navigation/RootStackNavigator';
 import TabSystemRoot from '@/navigation/TabSystemRoot';
 import LoginScreen from '@/screens/LoginScreen';
 import SetupScreen from '@/screens/SetupScreen';
+import ChangePasswordScreen from '@/screens/ChangePasswordScreen';
 import { getApiUrl } from '@/lib/query-client';
 import BackendStatusScreen from '@/components/BackendStatusScreen';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -203,6 +204,17 @@ function AppContent() {
         <LoginScreen
           onLoginSuccess={login}
         />
+        <StatusBar style={isDarkMode ? 'light' : 'dark'} />
+      </GestureHandlerRootView>
+    );
+  }
+
+  // Phase B (§5): an admin-set temporary password must be replaced
+  // before the user can reach the app.
+  if (doctor?.mustChangePassword) {
+    return (
+      <GestureHandlerRootView style={styles.root} onLayout={onLayoutRootView}>
+        <ChangePasswordScreen />
         <StatusBar style={isDarkMode ? 'light' : 'dark'} />
       </GestureHandlerRootView>
     );

@@ -55,6 +55,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
     photoUrl: raw?.photoUrl || raw?.avatarUrl,
     clinicId: raw?.clinicId,
     isDemo: raw?.isDemo === true,
+    // Phase B (§5): per-user login identity. Demo sessions carry the
+    // 'demo' pseudo-role; user sessions carry their users-row role.
+    role: raw?.role || (raw?.isDemo === true ? "demo" : undefined),
+    userId: raw?.userId || (raw?.isDemo === true ? undefined : raw?.id || undefined),
+    mustChangePassword: raw?.mustChangePassword === true,
   });
 
   // Health check - verify backend is available

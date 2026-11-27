@@ -111,6 +111,63 @@ export const api = {
     });
   },
 
+  async changePassword(token: string, oldPassword: string, newPassword: string): Promise<void> {
+    return request('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ oldPassword, newPassword }),
+      token,
+    });
+  },
+
+  /**
+   * Users & Roles (Phase B §5) — admin-only server-side.
+   */
+  async listUsers(token: string): Promise<any[]> {
+    return request<any[]>('/users', { token });
+  },
+
+  async createUser(
+    token: string,
+    user: { username: string; password: string; displayName: string; role: string; staffId?: string | null },
+  ): Promise<any> {
+    return request('/users', {
+      method: 'POST',
+      body: JSON.stringify(user),
+      token,
+    });
+  },
+
+  async updateUserRole(token: string, userId: string, role: string): Promise<any> {
+    return request(`/users/${userId}/role`, {
+      method: 'PUT',
+      body: JSON.stringify({ role }),
+      token,
+    });
+  },
+
+  async setUserActive(token: string, userId: string, isActive: boolean): Promise<any> {
+    return request(`/users/${userId}/active`, {
+      method: 'PUT',
+      body: JSON.stringify({ isActive }),
+      token,
+    });
+  },
+
+  async resetUserPassword(token: string, userId: string, newPassword: string): Promise<void> {
+    return request(`/users/${userId}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ newPassword }),
+      token,
+    });
+  },
+
+  async deleteUser(token: string, userId: string): Promise<void> {
+    return request(`/users/${userId}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+
   /**
    * Doctor/Staff
    */

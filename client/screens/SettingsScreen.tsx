@@ -496,6 +496,46 @@ export default function SettingsScreen() {
       >
         <View style={styles.settingLeft}>
           <View style={[styles.fieldIcon, { backgroundColor: theme.primaryLight }]}>
+            <Feather name="user" size={16} color={theme.primary} />
+          </View>
+          <View>
+            <ThemedText type="body">Signed in</ThemedText>
+            <ThemedText type="small" style={{ color: theme.textSecondary }}>
+              {doctor?.name || doctor?.username || 'Unknown'}
+              {doctor?.role ? ` · ${doctor.role}` : ''}
+              {doctor?.isDemo ? ' · demo' : ''}
+            </ThemedText>
+          </View>
+        </View>
+      </View>
+
+      {doctor?.role === 'admin' ? (
+        <Pressable
+          style={[
+            styles.archiveButton,
+            { borderColor: theme.border, backgroundColor: theme.backgroundDefault },
+          ]}
+          onPress={() => navigation.navigate('UsersRoles' as never)}
+        >
+          <Feather name="users" size={16} color={theme.textSecondary} />
+          <ThemedText type="body" style={{ marginLeft: Spacing.sm }}>
+            Users &amp; Roles
+          </ThemedText>
+        </Pressable>
+      ) : (
+        <ThemedText type="small" style={{ color: theme.textSecondary }}>
+          User accounts are managed by the clinic admin.
+        </ThemedText>
+      )}
+
+      <View
+        style={[
+          styles.settingRow,
+          { backgroundColor: theme.backgroundDefault, alignItems: 'flex-start' },
+        ]}
+      >
+        <View style={styles.settingLeft}>
+          <View style={[styles.fieldIcon, { backgroundColor: theme.primaryLight }]}>
             <Feather name="sliders" size={16} color={theme.primary} />
           </View>
           <View>

@@ -14,6 +14,14 @@ export interface Doctor {
   clinicId?: string;
   /** Desktop: true when signed in to the built-in demo clinic. */
   isDemo?: boolean;
+  /** Phase B (§5): the signed-in user's role. 'demo' for the
+   *  passwordless demo session (a pseudo-role, not a users row). */
+  role?: 'admin' | 'doctor' | 'cashier' | 'demo';
+  /** Phase B (§5): the signed-in users-row id (NULL for demo). */
+  userId?: string;
+  /** Phase B (§5): true when an admin set a temporary password and the
+   *  user must pick their own password before continuing. */
+  mustChangePassword?: boolean;
 }
 
 export interface Pet {
@@ -76,8 +84,11 @@ export interface InsurancePolicy {
   policyDocumentUrl?: string;
   attachments?: InsuranceAttachment[];
   notes?: string;
+  /** INTEGER cents (5050 = £50.50). */
   deductibleAmount?: number;
+  /** INTEGER cents (100000 = £1000.00). */
   annualLimit?: number;
+  /** INTEGER hundredths of a percent (1000 = 10.00%). */
   coPayPercentage?: number;
   activeStatus?: boolean;
   createdAt?: string;
@@ -98,6 +109,7 @@ export interface InsuranceClaim {
   insuranceId?: string;
   billId?: string;
   claimDate?: string;
+  /** INTEGER cents. */
   claimAmount?: number;
   claimStatus?: 'Draft' | 'Submitted' | 'Approved' | 'Rejected' | 'Paid' | string;
   claimDocumentUrl?: string;
@@ -123,10 +135,14 @@ export interface BillLineItem {
   description: string;
   category: 'consultation' | 'procedure' | 'medication' | 'service' | 'other' | string;
   quantity: number;
+  /** INTEGER cents. */
   unitPrice: number;
+  /** INTEGER cents (optional override). */
   lineTotal?: number; // optional override
   notes?: string;
+  /** INTEGER hundredths of a percent (1000 = 10.00%). */
   discountPercent?: number; // per-item discount percentage (0-100)
+  /** INTEGER cents. */
   discountAmount?: number; // per-item fixed discount amount
   inventoryItemId?: string; // optional link to inventory for stock tracking
 }
@@ -135,6 +151,7 @@ export interface PaymentEntry {
   id: string;
   date: string;
   method: 'cash' | 'card' | 'online' | 'insurance' | string;
+  /** INTEGER cents. */
   amount: number;
   reference?: string;
   notes?: string;
@@ -153,24 +170,35 @@ export interface Bill {
   staffId?: string; // staff ID (UUID)
   responsible?: string; // staff name (legacy, kept for backwards compatibility)
   items: BillLineItem[];
+  /** INTEGER cents. */
   subtotal?: number;
+  /** INTEGER cents (legacy fixed discount). */
   discount?: number; // fixed discount (legacy)
+  /** INTEGER cents. */
   discountAmount?: number; // fixed discount
+  /** INTEGER hundredths of a percent (1000 = 10.00%). */
   discountPercent?: number; // percent discount (0-100)
+  /** INTEGER cents (legacy tax amount). */
   tax?: number; // tax amount (legacy)
+  /** INTEGER hundredths of a percent (1000 = 10.00%). */
   taxPercent?: number; // percent
+  /** INTEGER cents. */
   total?: number;
   payments?: PaymentEntry[];
   
   // Payment tracking fields
   paymentStatus?: 'issued' | 'paid' | 'partially_paid' | 'due'; // payment status
+  /** INTEGER cents. */
   paidAmount?: number; // total amount paid
+  /** INTEGER cents. */
   balanceAmount?: number; // remaining balance (total - paidAmount)
   paymentMode?: 'Cash' | 'PayPal' | 'Bank Transfer' | 'Card' | 'Other' | string;
   isInsuranceClaim?: boolean;
   insurancePolicyId?: string;
   insuranceProviderName?: string;
+  /** INTEGER hundredths of a percent. */
   insuranceCoveragePercent?: number;
+  /** INTEGER cents. */
   insuranceClaimAmount?: number;
   
   notes?: string;
@@ -230,7 +258,7 @@ export interface Medication {
   clinicalNotes?: string;
   // Optional link to an `InventoryItem` (id) for stock tracking
   inventoryId?: string;
-  // Optional captured inventory price at prescription time
+  // Optional captured inventory price at prescription time — INTEGER cents.
   price?: number;
 }
 
@@ -246,6 +274,7 @@ export interface InventoryItem {
   species?: string[];
   manufacturer?: string;
   barcode?: string;
+  /** INTEGER cents. */
   price?: number;
   stock?: number;
   stockQty?: number;
@@ -266,6 +295,7 @@ export interface Vaccination {
     vaccineId: string;
     vaccineName: string;
     quantity?: number;
+    /** INTEGER cents. */
     cost?: number;
     description?: string;
     dosage?: string;
@@ -287,8 +317,11 @@ export interface Vaccination {
   reminderInterval?: '1y' | '3y' | 'custom' | string;
   customInterval?: string;
   billable?: boolean;
+  /** INTEGER cents. */
   cost?: number;
+  /** INTEGER cents. */
   adminFee?: number;
+  /** INTEGER cents. */
   total?: number;
   quantity?: number;
   billRef?: string;
@@ -302,6 +335,7 @@ export interface DewormingRecord {
     productId: string;
     productName: string;
     quantity?: number;
+    /** INTEGER cents. */
     cost?: number;
     description?: string;
     dosage?: string;
@@ -440,7 +474,7 @@ export interface Procedure {
   outcome?: string;
   followUpNotes?: string;
   clinicalNotes?: string;
-  procedureItems?: { id: string; name: string; inventoryId?: string; category?: string; price?: number }[];
+  procedureItems?: { id: string; name: string; inventoryId?: string; category?: string; /** INTEGER cents (stored verbatim by the server). */ price?: number }[];
   // Inventory items used during the procedure (inventory item ids)
   usedInventoryIds?: string[];
 }
