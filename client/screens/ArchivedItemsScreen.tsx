@@ -8,6 +8,7 @@ import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
+import { formatCents } from "@/lib/money";
 import type { Bill, Pet } from "@/types";
 
 export default function ArchivedItemsScreen() {
@@ -128,7 +129,7 @@ export default function ArchivedItemsScreen() {
               </View>
               <View style={styles.billRow}>
                 <ThemedText type="small" style={{ color: theme.textSecondary }}>Total</ThemedText>
-                <ThemedText type="body" style={{ fontWeight: "600" }}>£ {Number(total).toFixed(2)}</ThemedText>
+                <ThemedText type="body" style={{ fontWeight: "600" }}>£ {formatCents(total)}</ThemedText>
               </View>
               <Pressable onPress={() => restoreBill(bill)} style={[styles.restoreButton, { backgroundColor: theme.primary }]}
               >

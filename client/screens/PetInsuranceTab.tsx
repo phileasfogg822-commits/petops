@@ -11,6 +11,7 @@ import { storage } from '@/lib/storage';
 import { getApiUrl } from '@/lib/query-client';
 import { getFileTypeFromBase64, uriToBase64 } from '@/lib/imageUtils';
 import { buildBillReportHtml } from '@/lib/reportBuilderBilling';
+import { formatCents, formatPercent, toCents, toPctHundredths } from '@/lib/money';
 import type { InsuranceAttachment, InsurancePolicy, InsuranceClaim } from '@/types';
 import { Feather } from '@expo/vector-icons';
 
@@ -36,6 +37,22 @@ export default function PetInsuranceTab({ petId }: Props) {
   const [saving, setSaving] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [documents, setDocuments] = useState<InsuranceAttachment[]>([]);
+  // Raw decimal text typed into the money/percent fields. editingPolicy
+  // holds INTEGER cents (deductible/annual limit) and INTEGER hundredths
+  // (co-pay); the draft is what the user sees while typing.
+  const [moneyDrafts, setMoneyDrafts] = useState<Record<string, string>>({});
+  const draftMoney = (key: string, cents: number | undefined) =>
+    cents === undefined ? (moneyDrafts[key] ?? '') : (moneyDrafts[key] ?? formatCents(cents));
+  const commitMoneyDraft = (key: string, text: string, commit: (cents: number | undefined) => void) => {
+    setMoneyDrafts((prev) => ({ ...prev, [key]: text }));
+    commit(text ? toCents(text) : undefined);
+  };
+  const draftPercent = (key: string, hundredths: number | undefined) =>
+    hundredths === undefined ? (moneyDrafts[key] ?? '') : (moneyDrafts[key] ?? formatPercent(hundredths));
+  const commitPercentDraft = (key: string, text: string, commit: (hundredths: number | undefined) => void) => {
+    setMoneyDrafts((prev) => ({ ...prev, [key]: text }));
+    commit(text ? toPctHundredths(text) : undefined);
+  };
 
   const activePolicy = useMemo(
     () => policies.find((policy) => policy.activeStatus) || null,
@@ -54,6 +71,7 @@ export default function PetInsuranceTab({ petId }: Props) {
 
     if (selectedPolicy) {
       setEditingPolicy(selectedPolicy);
+      setMoneyDrafts({});
       setEditMode(false);
       if (selectedPolicy.attachments?.length) {
         setDocuments(selectedPolicy.attachments);
@@ -256,8 +274,8 @@ export default function PetInsuranceTab({ petId }: Props) {
               <tr><td>Start Date:</td><td>${policy.startDate || 'N/A'}</td></tr>
               <tr><td>End Date:</td><td>${policy.endDate || 'N/A'}</td></tr>
               <tr><td>Claim Contact:</td><td>${policy.claimContactEmail || 'N/A'}</td></tr>
-              <tr><td>Deductible:</td><td>£ ${policy.deductibleAmount || 'N/A'}</td></tr>
-              <tr><td>Annual Limit:</td><td>£ ${policy.annualLimit || 'N/A'}</td></tr>
+              <tr><td>Deductible:</td><td>£ ${policy.deductibleAmount !== undefined ? formatCents(policy.deductibleAmount) : 'N/A'}</td></tr>
+              <tr><td>Annual Limit:</td><td>£ ${policy.annualLimit !== undefined ? formatCents(policy.annualLimit) : 'N/A'}</td></tr>
             </table>
           </div>
 
@@ -348,48 +366,33 @@ export default function PetInsuranceTab({ petId }: Props) {
         />
         <ThemedTextInput
           placeholder="Deductible Amount (£)"
-          value={
-            editingPolicy.deductibleAmount !== undefined
-              ? String(editingPolicy.deductibleAmount)
-              : ''
-          }
+          value={draftMoney('deductible', editingPolicy.deductibleAmount)}
           onChangeText={(text) =>
-            setEditingPolicy((prev) => ({
-              ...prev,
-              deductibleAmount: text ? Number(text) : undefined,
-            }))
+            commitMoneyDraft('deductible', text, (deductibleAmount) =>
+              setEditingPolicy((prev) => ({ ...prev, deductibleAmount })),
+            )
           }
           editable={editMode}
           keyboardType="decimal-pad"
         />
         <ThemedTextInput
           placeholder="Annual Limit (£)"
-          value={
-            editingPolicy.annualLimit !== undefined
-              ? String(editingPolicy.annualLimit)
-              : ''
-          }
+          value={draftMoney('annual-limit', editingPolicy.annualLimit)}
           onChangeText={(text) =>
-            setEditingPolicy((prev) => ({
-              ...prev,
-              annualLimit: text ? Number(text) : undefined,
-            }))
+            commitMoneyDraft('annual-limit', text, (annualLimit) =>
+              setEditingPolicy((prev) => ({ ...prev, annualLimit })),
+            )
           }
           editable={editMode}
           keyboardType="decimal-pad"
         />
         <ThemedTextInput
           placeholder="Co-pay Percentage (%)"
-          value={
-            editingPolicy.coPayPercentage !== undefined
-              ? String(editingPolicy.coPayPercentage)
-              : ''
-          }
+          value={draftPercent('copay', editingPolicy.coPayPercentage)}
           onChangeText={(text) =>
-            setEditingPolicy((prev) => ({
-              ...prev,
-              coPayPercentage: text ? Number(text) : undefined,
-            }))
+            commitPercentDraft('copay', text, (coPayPercentage) =>
+              setEditingPolicy((prev) => ({ ...prev, coPayPercentage })),
+            )
           }
           editable={editMode}
           keyboardType="decimal-pad"
@@ -549,7 +552,7 @@ export default function PetInsuranceTab({ petId }: Props) {
                 type="small"
                 style={{ color: theme.textSecondary, marginTop: 2 }}
               >
-                Amount: {Number(claim.claimAmount || 0).toFixed(2)}
+                Amount: {formatCents(claim.claimAmount || 0)}
               </ThemedText>
             </View>
           ))

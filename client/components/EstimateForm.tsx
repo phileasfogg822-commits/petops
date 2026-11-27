@@ -13,6 +13,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { Spacing, BorderRadius } from '@/constants/theme';
 import { storage } from '@/lib/storage';
 import buildBillReportHtml from '@/lib/reportBuilderBilling';
+import { formatCents, formatPercent, percentOf, toCents, toCentsInt, toPctHundredths } from '@/lib/money';
 import type { Bill, BillLineItem, PaymentEntry } from '@/types';
 
 interface EstimateFormProps {
@@ -86,11 +87,30 @@ export function EstimateForm({
   const [selectedStaff, setSelectedStaff] = useState<any>(getInitialStaff());
   const [responsibleQuery, setResponsibleQuery] = useState(selectedStaff?.name || '');
   const [items, setItems] = useState<BillLineItem[]>(initialData?.items || []);
+  // Money is INTEGER cents internally, percents INTEGER hundredths.
+  // discountPercent/taxPercent state below is hundredths (1000 = 10.00%).
   const [discountPercent, setDiscountPercent] = useState(initialData?.discountPercent || 0);
   const [taxPercent, setTaxPercent] = useState(initialData?.taxPercent || 0);
   const [notes, setNotes] = useState(initialData?.notes || '');
   const [payments, setPayments] = useState<PaymentEntry[]>(initialData?.payments || []);
   const [paidAmount, setPaidAmount] = useState(initialData?.paidAmount || 0);
+  // Raw decimal text the user is typing into a money/percent field, keyed
+  // by field. The displayed value is the draft while typing (so "24." and
+  // "7.5" survive keystrokes) and formatCents/formatPercent otherwise;
+  // every commit parses the draft to integer cents/hundredths.
+  const [moneyDrafts, setMoneyDrafts] = useState<Record<string, string>>({});
+  const draftMoney = (key: string, cents: number | undefined) =>
+    moneyDrafts[key] ?? formatCents(cents ?? 0);
+  const commitMoneyDraft = (key: string, text: string, commit: (cents: number) => void) => {
+    setMoneyDrafts((prev) => ({ ...prev, [key]: text }));
+    commit(toCents(text));
+  };
+  const draftPercent = (key: string, hundredths: number | undefined) =>
+    moneyDrafts[key] ?? formatPercent(hundredths ?? 0);
+  const commitPercentDraft = (key: string, text: string, commit: (hundredths: number) => void) => {
+    setMoneyDrafts((prev) => ({ ...prev, [key]: text }));
+    commit(toPctHundredths(text));
+  };
   const [isInsuranceClaim, setIsInsuranceClaim] = useState(Boolean(initialData?.isInsuranceClaim));
   // Helper function to convert UI payment mode to database format
   const toDatabasePaymentMode = (mode: Bill['paymentMode']): string => {
@@ -153,6 +173,7 @@ export function EstimateForm({
     setNotes(initialData?.notes || '');
     setPayments(initialData?.payments || []);
     setPaidAmount(initialData?.paidAmount || 0);
+    setMoneyDrafts({});
     setPaymentMode(normalizePaymentMode(initialData?.paymentMode));
     setIsInsuranceClaim(Boolean(initialData?.isInsuranceClaim));
   }, [initialData, generatedRef, isEstimateMode, staff]);
@@ -241,16 +262,17 @@ export function EstimateForm({
   };
 
   const computeTotals = useMemo(() => {
-    // Calculate subtotal by subtracting per-item discounts from each line
+    // All integer-cent math: subtotal/discount/tax/total/paid/balance are
+    // INTEGER cents; discountPercent/taxPercent are INTEGER hundredths.
     const subtotal = items.reduce((s, it) => {
       const lineSubtotal = (it.quantity || 1) * (it.unitPrice || 0);
       const itemDiscount = (it.discountAmount || 0);
       return s + Math.max(0, lineSubtotal - itemDiscount);
     }, 0);
-    
-    const discount = subtotal * (discountPercent / 100);
+
+    const discount = percentOf(subtotal, discountPercent);
     const taxed = Math.max(0, subtotal - discount);
-    const tax = taxed * (taxPercent / 100);
+    const tax = percentOf(taxed, taxPercent);
     const total = Math.max(0, taxed + tax);
     const paid = status === 'partially_paid' ? paidAmount : (payments.reduce((s, p) => s + (p.amount || 0), 0));
     const balance = Math.max(0, total - paid);
@@ -295,11 +317,10 @@ export function EstimateForm({
       if (it.id === id) {
         const updated = { ...it, ...updates };
         
-        // Auto-calculate discount amount from percentage
+        // Auto-calculate discount amount from percentage (hundredths).
         if (updates.discountPercent !== undefined && updates.discountAmount === undefined) {
           const subtotalBeforeDiscount = (it.quantity || 1) * (it.unitPrice || 0);
-          const calculatedAmount = (subtotalBeforeDiscount * (updates.discountPercent || 0)) / 100;
-          updated.discountAmount = Math.round(calculatedAmount * 100) / 100; // Round to 2 decimals
+          updated.discountAmount = percentOf(subtotalBeforeDiscount, updates.discountPercent || 0);
         }
         
         return updated;
@@ -330,8 +351,8 @@ export function EstimateForm({
           const matchedInventory = inventory.find((i: any) =>
             String(i.name || '').toLowerCase().includes(String(med.name || '').toLowerCase())
           );
-          const savedPrice = Number(med?.price ?? med?.unitPrice ?? med?.inventoryPrice);
-          const unitPrice = Number.isFinite(savedPrice) ? savedPrice : Number(matchedInventory?.price || 0);
+          const rawPrice = Number(med?.price ?? med?.unitPrice ?? med?.inventoryPrice);
+          const unitPrice = Number.isFinite(rawPrice) ? toCentsInt(rawPrice) : toCentsInt(matchedInventory?.price || 0);
           const savedQty = Number(med?.quantity ?? med?.qty ?? 1);
           const quantity = Number.isFinite(savedQty) && savedQty > 0 ? savedQty : 1;
           return {
@@ -381,8 +402,8 @@ export function EstimateForm({
       const items = Array.isArray(pr?.procedureItems) ? pr.procedureItems : [];
       if (items.length > 0) {
         return items.map((item: any, idx: number) => {
-          const savedPrice = Number(item?.price ?? item?.unitPrice ?? item?.inventoryPrice);
-          const unitPrice = Number.isFinite(savedPrice) ? savedPrice : 0;
+          const rawPrice = Number(item?.price ?? item?.unitPrice ?? item?.inventoryPrice);
+          const unitPrice = Number.isFinite(rawPrice) ? toCentsInt(rawPrice) : 0;
           return {
             id: `proc-${pr.id}-${idx}`,
             description: item?.name || pr?.name || 'Procedure',
@@ -393,13 +414,13 @@ export function EstimateForm({
           };
         });
       }
-      const fallbackPrice = Number(pr?.price);
+      const rawFallback = Number(pr?.price);
       return [{
         id: `proc-${pr.id}`,
         description: pr?.name || 'Procedure',
         category: 'procedure',
         quantity: 1,
-        unitPrice: Number.isFinite(fallbackPrice) ? fallbackPrice : 0,
+        unitPrice: Number.isFinite(rawFallback) ? toCentsInt(rawFallback) : 0,
       }];
     });
     const combined = [...rx, ...vac, ...proc];
@@ -705,9 +726,9 @@ export function EstimateForm({
                 </ThemedText>
                 <View style={{ flex: 1 }}>
                   <ThemedTextInput
-                    value={String(it.unitPrice)}
-                    onChangeText={(t) => updateLine(it.id, { unitPrice: Number(t) || 0 })}
-                    placeholder="0"
+                    value={draftMoney(`unit-${it.id}`, it.unitPrice)}
+                    onChangeText={(t) => commitMoneyDraft(`unit-${it.id}`, t, (cents) => updateLine(it.id, { unitPrice: cents }))}
+                    placeholder="0.00"
                     keyboardType="numeric"
                     placeholderTextColor={theme.textSecondary}
                     style={{
@@ -726,8 +747,8 @@ export function EstimateForm({
                 </ThemedText>
                 <View style={{ width: 90 }}>
                   <ThemedTextInput
-                    value={String(it.discountPercent || 0)}
-                    onChangeText={(t) => updateLine(it.id, { discountPercent: Number(t) || 0 })}
+                    value={draftPercent(`discpct-${it.id}`, it.discountPercent)}
+                    onChangeText={(t) => commitPercentDraft(`discpct-${it.id}`, t, (hundredths) => updateLine(it.id, { discountPercent: hundredths }))}
                     placeholder="0"
                     keyboardType="numeric"
                     placeholderTextColor={theme.textSecondary}
@@ -745,7 +766,7 @@ export function EstimateForm({
             </View>
 
             <ThemedText type="small" style={{ marginTop: Spacing.md, fontWeight: '600' }}>
-              Line total: £ {(Math.max(0, (it.quantity * it.unitPrice) - (it.discountAmount || 0)) || 0).toFixed(2)}
+              Line total: £ {formatCents(Math.max(0, (it.quantity * it.unitPrice) - (it.discountAmount || 0)) || 0)}
             </ThemedText>
           </View>
           );
@@ -817,7 +838,7 @@ export function EstimateForm({
                               {item.name}
                             </ThemedText>
                             <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 2 }}>
-                              £ {Number(item.price || 0).toFixed(2)} • Stock: {item.stockQty || item.stock || 0}
+                              £ {formatCents(item.price || 0)} • Stock: {item.stockQty || item.stock || 0}
                             </ThemedText>
                           </View>
                           <View
@@ -918,8 +939,8 @@ export function EstimateForm({
                 Discount %
               </ThemedText>
               <ThemedTextInput
-                value={String(discountPercent)}
-                onChangeText={(t) => setDiscountPercent(Number(t) || 0)}
+                value={draftPercent('bill-discount-percent', discountPercent)}
+                onChangeText={(t) => commitPercentDraft('bill-discount-percent', t, setDiscountPercent)}
                 keyboardType="numeric"
                 placeholderTextColor={theme.textSecondary}
                 style={{
@@ -938,8 +959,8 @@ export function EstimateForm({
                 Tax %
               </ThemedText>
               <ThemedTextInput
-                value={String(taxPercent)}
-                onChangeText={(t) => setTaxPercent(Number(t) || 0)}
+                value={draftPercent('bill-tax-percent', taxPercent)}
+                onChangeText={(t) => commitPercentDraft('bill-tax-percent', t, setTaxPercent)}
                 keyboardType="numeric"
                 placeholderTextColor={theme.textSecondary}
                 style={{
@@ -990,7 +1011,7 @@ export function EstimateForm({
             backgroundColor: theme.backgroundSecondary,
           }}
         >
-          <ThemedText type="small">Subtotal: £ {computeTotals.subtotal.toFixed(2)}</ThemedText>
+          <ThemedText type="small">Subtotal: £ {formatCents(computeTotals.subtotal)}</ThemedText>
 
           {/* Payment Status - Invoices Only */}
           {!hidePaymentDetails && !isEstimateMode && (
@@ -1091,9 +1112,9 @@ export function EstimateForm({
                 Paid Amount (£)
               </ThemedText>
               <ThemedTextInput
-                value={String(paidAmount)}
-                onChangeText={(t) => setPaidAmount(Number(t) || 0)}
-                placeholder="0"
+                value={draftMoney('paid-amount', paidAmount)}
+                onChangeText={(t) => commitMoneyDraft('paid-amount', t, setPaidAmount)}
+                placeholder="0.00"
                 keyboardType="numeric"
                 placeholderTextColor={theme.textSecondary}
                 style={{
@@ -1110,7 +1131,7 @@ export function EstimateForm({
 
           {/* Balance Section */}
           <ThemedText type="h3" style={{ marginTop: Spacing.md, fontWeight: '700' }}>
-            Balance: £ {computeTotals.balance.toFixed(2)}
+            Balance: £ {formatCents(computeTotals.balance)}
           </ThemedText>
         </View>
 

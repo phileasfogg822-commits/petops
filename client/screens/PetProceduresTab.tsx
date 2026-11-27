@@ -13,6 +13,7 @@ import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { format24To12 } from '@/lib/timeFormat';
 import { formatProcedureForPrint, generateProfessionalPrint } from '@/lib/printUtils';
+import { toCentsInt } from '@/lib/money';
 import type { Procedure, InventoryItem } from '@/types';
 
 type Props = {
@@ -84,8 +85,8 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
       // If no procedures exist, seed with demo data
       if (uniqueProcedures.length === 0) {
         const demoProcedures: InventoryItem[] = [
-          { id: 'proc-1', name: 'Suture Kit', category: 'procedure', type: 'procedure', price: 45.0, stock: 10 },
-          { id: 'proc-2', name: 'IV Set', category: 'procedure', type: 'procedure', price: 5.5, stock: 100 },
+          { id: 'proc-1', name: 'Suture Kit', category: 'procedure', type: 'procedure', price: 4500, stock: 10 },
+          { id: 'proc-2', name: 'IV Set', category: 'procedure', type: 'procedure', price: 550, stock: 100 },
         ];
         await storage.setInventory([...inv, ...demoProcedures]);
         setInventory(demoProcedures);
@@ -141,7 +142,7 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
       name: item.name || '',
       inventoryId: item.inventoryId || item.id || undefined,
       category: item.category || undefined,
-      price: item.price !== undefined ? Number(item.price) || 0 : undefined,
+      price: item.price !== undefined ? toCentsInt(item.price) : undefined,
     })));
     setDescription(p.description || '');
     setFollowUpNotes(p.followUpNotes || '');
@@ -168,7 +169,7 @@ export default function PetProceduresTab({ petId, insets = { bottom: 0 } }: Prop
   const selectProcedureFromInventory = (index: number, inv: InventoryItem) => {
     const rowId = selectedProcedures[index]?.id;
     setSelectedProcedures((prev) => prev.map((p, i) => (
-      i === index ? { ...p, name: inv.name, inventoryId: inv.id, category: inv.category, price: Number(inv.price || 0) } : p
+      i === index ? { ...p, name: inv.name, inventoryId: inv.id, category: inv.category, price: toCentsInt(inv.price || 0) } : p
     )));
     if (!category && inv.category) {
       setCategory(inv.category);

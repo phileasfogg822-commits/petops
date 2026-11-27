@@ -11,6 +11,7 @@ import { storage } from '@/lib/storage';
 import { default as sync } from '@/lib/sync';
 import { useAuth } from '@/contexts/AuthContext';
 import { generateBillReference } from '@/lib/estimateBillUtils';
+import { toCentsInt } from '@/lib/money';
 import { setBillingScanContext } from '@/lib/billingScanContext';
 import { subscribeScanEvents } from '@/lib/scanEvents';
 import type { Bill, Pet, BillLineItem, InventoryItem } from '@/types';
@@ -104,7 +105,7 @@ export default function EstimateBillScreen() {
     description: item.name || 'Item',
     category: item.type === 'procedure' ? 'procedure' : item.type === 'vaccine' ? 'vaccination' : item.type === 'deworming' ? 'deworming' : item.type === 'store' ? 'service' : 'medication',
     quantity: 1,
-    unitPrice: Number(item.price || 0),
+    unitPrice: toCentsInt(item.price || 0),
     discountPercent: 0,
     discountAmount: 0,
     inventoryItemId: item.id,

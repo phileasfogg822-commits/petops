@@ -19,6 +19,7 @@ import { format24To12 } from '@/lib/timeFormat';
 import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { formatPrescriptionForPrint, generateProfessionalPrint } from '@/lib/printUtils';
+import { toCentsInt } from '@/lib/money';
 import type { Prescription, Medication, Diagnosis, InventoryItem } from '@/types';
 
 type Props = {
@@ -172,7 +173,7 @@ export default function PetRxTab({ petId }: Props) {
       name: inventoryItem.name,
       form,
       inventoryId: inventoryItem.id,
-      price: Number(inventoryItem.price || 0),
+      price: toCentsInt(inventoryItem.price || 0),
     });
     setMedicineSearch((prev) => {
       const next = { ...prev };

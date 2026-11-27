@@ -11,6 +11,7 @@ import { storage } from '@/lib/storage';
 import { default as sync } from '@/lib/sync';
 import { useAuth } from '@/contexts/AuthContext';
 import { generateBillReference } from '@/lib/estimateBillUtils';
+import { toCentsInt } from '@/lib/money';
 import { setBillingScanContext } from '@/lib/billingScanContext';
 import { subscribeScanEvents } from '@/lib/scanEvents';
 import type { Bill, Pet, BillLineItem, InventoryItem } from '@/types';
@@ -31,7 +32,10 @@ export default function WalkinInvoiceScreen() {
   const [notes, setNotes] = useState<string>('');
   const [paymentStatus, setPaymentStatus] = useState<'issued' | 'partially_paid' | 'paid'>('issued');
   const [paymentMode, setPaymentMode] = useState<'Cash' | 'PayPal' | 'Bank Transfer' | 'Card' | 'Other'>('Cash');
-  const [paidAmount, setPaidAmount] = useState<number>(0);
+  // Vestigial display-only state: the submitted payload always uses the
+  // EstimateForm bill values ("Always use form values from bill, NOT screen
+  // state"), so this is a plain decimal string for natural typing only.
+  const [paidAmount, setPaidAmount] = useState<string>('');
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [scanEvent, setScanEvent] = useState<{ key: string; item: BillLineItem } | null>(null);
 
@@ -95,7 +99,7 @@ export default function WalkinInvoiceScreen() {
     description: item.name || 'Item',
     category: item.type === 'procedure' ? 'procedure' : item.type === 'vaccine' ? 'vaccination' : item.type === 'deworming' ? 'deworming' : item.type === 'store' ? 'service' : 'medication',
     quantity: 1,
-    unitPrice: Number(item.price || 0),
+    unitPrice: toCentsInt(item.price || 0),
     discountPercent: 0,
     discountAmount: 0,
     inventoryItemId: item.id,
@@ -497,9 +501,9 @@ export default function WalkinInvoiceScreen() {
                       Paid Amount (£)
                     </ThemedText>
                     <ThemedTextInput
-                      value={String(paidAmount)}
-                      onChangeText={(t) => setPaidAmount(Number(t) || 0)}
-                      placeholder="0"
+                      value={paidAmount}
+                      onChangeText={setPaidAmount}
+                      placeholder="0.00"
                       keyboardType="numeric"
                       placeholderTextColor={theme.textSecondary}
                       style={{

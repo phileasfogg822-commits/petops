@@ -1,6 +1,7 @@
 import React from "react";
 import { View, StyleSheet, useWindowDimensions } from "react-native";
 import { ThemedText } from "@/components/ThemedText";
+import { formatCents } from "@/lib/money";
 
 const KpiCard = ({ label, value, subValue }: { label: string; value: string; subValue?: string }) => (
   <View style={styles.card}>
@@ -38,8 +39,8 @@ const KpiSection = ({ data, hideRevenue }: { data?: any; hideRevenue?: boolean }
       {hideRevenue ? null : (
         <KpiCard
           label="Revenue"
-          value={`£ ${summaryData.revenue.toLocaleString()}`}
-          subValue={`Receivable: £ ${summaryData.receivable.toLocaleString()}`}
+          value={`£ ${formatCents(summaryData.revenue)}`}
+          subValue={`Receivable: £ ${formatCents(summaryData.receivable)}`}
         />
       )}
       <KpiCard label="Completion" value={`${summaryData.completionRate}%`} />

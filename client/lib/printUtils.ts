@@ -1,6 +1,7 @@
 import * as Print from 'expo-print';
 import { Alert } from 'react-native';
 import { formatTimeTo12Hour } from '@/lib/clinicTimings';
+import { formatCents, percentOf, toCentsInt } from '@/lib/money';
 
 export interface PrintData {
   title: string;
@@ -13,7 +14,7 @@ export interface PrintData {
     label: string;
     items: { key: string; value: any }[];
   }[];
-  totalAmount?: number;
+  totalAmount?: number; // INTEGER cents
   notes?: string;
 }
 
@@ -46,7 +47,7 @@ export async function generateProfessionalPrint(data: PrintData): Promise<void> 
     const totalHtml = data.totalAmount ? `
       <div style="margin-top: 20px; padding-top: 16px; border-top: 2px solid #007AFF;">
         <p style="font-size: 18px; font-weight: bold; color: #007AFF;">
-          Total Amount: £ ${data.totalAmount.toFixed(2)}
+          Total Amount: £ ${formatCents(data.totalAmount)}
         </p>
       </div>
     ` : '';
@@ -393,14 +394,15 @@ export function formatAppointmentForPrint(appointment: any, petName?: string, pe
 // Helper function for bills (already properly formatted, but using new function)
 export function formatBillForPrint(bill: any, petName?: string, petAge?: string, petType?: string, petOwner?: string): PrintData {
   const items = bill.items || [];
-  
-  // Calculate discount and tax
-  const discountAmount = bill.discountAmount || (bill.subtotal * (bill.discountPercent || 0) / 100);
-  const taxAmount = ((bill.subtotal || 0) - discountAmount) * ((bill.taxPercent || 0) / 100);
-  
+
+  // Calculate discount and tax — all INTEGER cents, percents INTEGER hundredths.
+  // (Falsy discountAmount falls through to the percent computation, as before.)
+  const discountAmount = toCentsInt(bill.discountAmount || bill.discount || percentOf(bill.subtotal || 0, bill.discountPercent || 0));
+  const taxAmount = percentOf((bill.subtotal || 0) - discountAmount, bill.taxPercent || 0);
+
   const itemsData = items.map((item: any) => ({
     key: item.description || 'Item',
-    value: `Qty: ${item.quantity || 1} × £ ${(item.unitPrice || 0).toFixed(2)}${item.discountAmount ? ` - Discount: £ ${item.discountAmount.toFixed(2)}` : ''} = £ ${(((item.quantity || 1) * (item.unitPrice || 0)) - (item.discountAmount || 0)).toFixed(2)}`
+    value: `Qty: ${item.quantity || 1} × £ ${formatCents(item.unitPrice || 0)}${item.discountAmount ? ` - Discount: £ ${formatCents(item.discountAmount)}` : ''} = £ ${formatCents(Math.max(0, ((item.quantity || 1) * toCentsInt(item.unitPrice || 0)) - toCentsInt(item.discountAmount || 0)))}`
   }));
 
   return {
@@ -418,14 +420,14 @@ export function formatBillForPrint(bill: any, petName?: string, petAge?: string,
       {
         label: 'Summary',
         items: [
-          { key: 'Subtotal', value: `£ ${(bill.subtotal || 0).toFixed(2)}` },
+          { key: 'Subtotal', value: `£ ${formatCents(bill.subtotal || 0)}` },
           ...(discountAmount > 0 ? [
-            { key: 'Discount', value: `£ ${discountAmount.toFixed(2)}` }
+            { key: 'Discount', value: `£ ${formatCents(discountAmount)}` }
           ] : []),
           ...(taxAmount > 0 ? [
-            { key: 'Tax', value: `£ ${taxAmount.toFixed(2)}` }
+            { key: 'Tax', value: `£ ${formatCents(taxAmount)}` }
           ] : []),
-          { key: 'Total', value: `£ ${(bill.total || 0).toFixed(2)}` }
+          { key: 'Total', value: `£ ${formatCents(bill.total || 0)}` }
         ]
       }
     ],
@@ -454,7 +456,7 @@ export function formatDewormingForPrint(deworming: any, petName?: string, petAge
       },
       ...(deworming.cost || deworming.cost === 0 ? [{
         label: 'Cost',
-        items: [{ key: 'Deworming Cost', value: `£ ${deworming.cost}` }]
+        items: [{ key: 'Deworming Cost', value: `£ ${formatCents(deworming.cost)}` }]
       }] : []),
       ...(deworming.notes ? [{
         label: 'Notes',

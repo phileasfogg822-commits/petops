@@ -14,16 +14,16 @@ import { EstimateForm } from '@/components/EstimateForm';
 import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { searchBillByReference } from '@/lib/estimateBillUtils';
+import { formatCents, formatPercent, percentOf, toCentsInt } from '@/lib/money';
 import { setBillingScanContext } from '@/lib/billingScanContext';
 import { subscribeScanEvents } from '@/lib/scanEvents';
 import type { Bill, BillLineItem, InventoryItem, InsurancePolicy } from '@/types';
 
 type Props = { petId?: string };
 
-const toNumber = (value: unknown) => {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-};
+// Money is INTEGER cents internally; coerce defensively (server returns
+// cents, but a stray decimal must never poison a display).
+const toNumber = (value: unknown) => toCentsInt(value);
 
 export default function BillingTab({ petId }: Props) {
   const { theme } = useTheme();
@@ -118,7 +118,7 @@ export default function BillingTab({ petId }: Props) {
     description: item.name || 'Item',
     category: item.type === 'procedure' ? 'procedure' : item.type === 'vaccine' ? 'vaccination' : item.type === 'deworming' ? 'deworming' : item.type === 'store' ? 'service' : 'medication',
     quantity: 1,
-    unitPrice: Number(item.price || 0),
+    unitPrice: toCentsInt(item.price || 0),
     discountPercent: 0,
     discountAmount: 0,
     inventoryItemId: item.id,
@@ -400,9 +400,9 @@ export default function BillingTab({ petId }: Props) {
             label: 'Financial Information',
             items: [
               { key: 'Invoice Number', value: payload.invoice?.number },
-              { key: 'Treatment Cost', value: `£ ${Number(payload.invoice?.treatmentCost || 0).toFixed(2)}` },
-              { key: 'Medication Cost', value: `£ ${Number(payload.invoice?.medicationCost || 0).toFixed(2)}` },
-              { key: 'Total Cost', value: `£ ${Number(payload.invoice?.totalCost || 0).toFixed(2)}` },
+              { key: 'Treatment Cost', value: `£ ${formatCents(payload.invoice?.treatmentCost || 0)}` },
+              { key: 'Medication Cost', value: `£ ${formatCents(payload.invoice?.medicationCost || 0)}` },
+              { key: 'Total Cost', value: `£ ${formatCents(payload.invoice?.totalCost || 0)}` },
             ],
           },
           {
@@ -414,7 +414,7 @@ export default function BillingTab({ petId }: Props) {
             ],
           },
         ],
-        totalAmount: Number(payload.invoice?.totalCost || 0),
+        totalAmount: toCentsInt(payload.invoice?.totalCost || 0),
       });
 
       await loadAll();
@@ -509,11 +509,11 @@ export default function BillingTab({ petId }: Props) {
                 <View key={`${activeView}-${b.id}`} style={{ borderRadius: BorderRadius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, backgroundColor: theme.backgroundDefault }}>
                   <ThemedText type="body" style={{ fontWeight: '600', marginBottom: Spacing.xs }}>{b.ref || '—'}</ThemedText>
                   <ThemedText type="small" style={{ color: theme.textSecondary, marginBottom: Spacing.sm }}>
-                    {`${b.date} - ${(b.items?.length || 0)} items - £ ${toNumber(b.total).toFixed(2)}`}
+                    {`${b.date} - ${(b.items?.length || 0)} items - £ ${formatCents(b.total)}`}
                   </ThemedText>
                   {activeView === 'invoices' && (b.paymentStatus === 'partially_paid' || b.status === 'partially_paid') && (
                     <ThemedText type="small" style={{ color: theme.warning, marginBottom: Spacing.sm }}>
-                      {`Paid: £ ${toNumber(b.paidAmount).toFixed(2)} - Due: £ ${toNumber(b.balanceAmount ?? Math.max(0, toNumber(b.total) - toNumber(b.paidAmount))).toFixed(2)}`}
+                      {`Paid: £ ${formatCents(b.paidAmount)} - Due: £ ${formatCents(b.balanceAmount ?? Math.max(0, toNumber(b.total) - toNumber(b.paidAmount)))}`}
                     </ThemedText>
                   )}
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginTop: Spacing.md }}>
@@ -608,7 +608,7 @@ export default function BillingTab({ petId }: Props) {
                   <View key={idx} style={{ marginBottom: Spacing.sm }}>
                     <ThemedText type="small" style={{ fontWeight: '600' }}>{item.description || 'Item'}</ThemedText>
                     <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 2 }}>
-                      {`Qty: ${item.quantity} - Price: £ ${toNumber(item.unitPrice).toFixed(2)} - Total: £ ${toNumber(item.lineTotal).toFixed(2)}`}
+                      {`Qty: ${item.quantity} - Price: £ ${formatCents(item.unitPrice)} - Total: £ ${formatCents(item.lineTotal)}`}
                     </ThemedText>
                   </View>
                 ))}
@@ -623,23 +623,23 @@ export default function BillingTab({ petId }: Props) {
               <View style={{ paddingVertical: Spacing.md, backgroundColor: theme.backgroundSecondary, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, marginBottom: Spacing.md }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
                   <ThemedText type="small">Subtotal:</ThemedText>
-                  <ThemedText type="small">£ {toNumber(viewingBill.subtotal).toFixed(2)}</ThemedText>
+                  <ThemedText type="small">£ {formatCents(viewingBill.subtotal)}</ThemedText>
                 </View>
                 {(toNumber(viewingBill.discountPercent) > 0 || toNumber(viewingBill.discountAmount) > 0) && (
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
-                    <ThemedText type="small">Discount {toNumber(viewingBill.discountPercent) > 0 ? `(${toNumber(viewingBill.discountPercent)}%)` : ''}:</ThemedText>
-                    <ThemedText type="small">- £ {toNumber(viewingBill.discountAmount || viewingBill.discount).toFixed(2)}</ThemedText>
+                    <ThemedText type="small">Discount {toNumber(viewingBill.discountPercent) > 0 ? `(${formatPercent(viewingBill.discountPercent)}%)` : ''}:</ThemedText>
+                    <ThemedText type="small">- £ {formatCents(viewingBill.discountAmount || viewingBill.discount)}</ThemedText>
                   </View>
                 )}
                 {toNumber(viewingBill.taxPercent) > 0 && (
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
-                    <ThemedText type="small">Tax ({toNumber(viewingBill.taxPercent)}%):</ThemedText>
-                    <ThemedText type="small">£ {((toNumber(viewingBill.subtotal) - toNumber(viewingBill.discountAmount)) * (toNumber(viewingBill.taxPercent) / 100)).toFixed(2)}</ThemedText>
+                    <ThemedText type="small">Tax ({formatPercent(viewingBill.taxPercent)}%):</ThemedText>
+                    <ThemedText type="small">£ {formatCents(percentOf(toNumber(viewingBill.subtotal) - toNumber(viewingBill.discountAmount), viewingBill.taxPercent))}</ThemedText>
                   </View>
                 )}
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: Spacing.sm, borderTopWidth: 1, borderTopColor: theme.border }}>
                   <ThemedText type="h4" style={{ fontWeight: '700' }}>Total:</ThemedText>
-                  <ThemedText type="h4" style={{ fontWeight: '700', color: theme.primary }}>£ {toNumber(viewingBill.total).toFixed(2)}</ThemedText>
+                  <ThemedText type="h4" style={{ fontWeight: '700', color: theme.primary }}>£ {formatCents(viewingBill.total)}</ThemedText>
                 </View>
 
                 {/* Payment Status for Invoices */}
@@ -647,11 +647,11 @@ export default function BillingTab({ petId }: Props) {
                   <View style={{ marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: theme.border }}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: Spacing.sm }}>
                       <ThemedText type="small">Paid:</ThemedText>
-                      <ThemedText type="small" style={{ fontWeight: '600', color: theme.success }}>£ {toNumber(viewingBill.paidAmount).toFixed(2)}</ThemedText>
+                      <ThemedText type="small" style={{ fontWeight: '600', color: theme.success }}>£ {formatCents(viewingBill.paidAmount)}</ThemedText>
                     </View>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                       <ThemedText type="h4" style={{ fontWeight: '700', color: theme.danger }}>Balance:</ThemedText>
-                      <ThemedText type="h4" style={{ fontWeight: '700', color: theme.danger }}>£ {toNumber(viewingBill.balanceAmount ?? Math.max(0, toNumber(viewingBill.total) - toNumber(viewingBill.paidAmount))).toFixed(2)}</ThemedText>
+                      <ThemedText type="h4" style={{ fontWeight: '700', color: theme.danger }}>£ {formatCents(viewingBill.balanceAmount ?? Math.max(0, toNumber(viewingBill.total) - toNumber(viewingBill.paidAmount)))}</ThemedText>
                     </View>
                   </View>
                 )}

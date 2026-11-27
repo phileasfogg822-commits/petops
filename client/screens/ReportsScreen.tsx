@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, View, useWindowDimensions } from "react-native"
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { storage } from "@/lib/storage";
+import { toCentsInt } from "@/lib/money";
 import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { ThemedText } from "@/components/ThemedText";
@@ -93,10 +94,9 @@ const ReportsScreen = () => {
       // Calculate KPIs
       const totalPatients = pets.length;
       const totalAppointments = filteredAppointments.length;
-      const toNumber = (value: any) => {
-        const num = Number(value);
-        return Number.isFinite(num) ? num : 0;
-      };
+      // Money is INTEGER cents; coerce defensively so a stray decimal
+      // can never poison a revenue/receivable sum.
+      const toNumber = (value: any) => toCentsInt(value);
       const nonEstimateBills = (filteredBills as Bill[]).filter((bill) => bill.type !== 'estimate');
       const getStatus = (bill: Bill) => String(bill.paymentStatus || bill.status || '').toLowerCase();
       const getTotal = (bill: Bill) => toNumber(bill.total);

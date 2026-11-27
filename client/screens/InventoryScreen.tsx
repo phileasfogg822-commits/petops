@@ -10,6 +10,7 @@ import { Spacing, BorderRadius } from '@/constants/theme';
 import { Button } from '@/components/Button';
 import { Feather } from '@expo/vector-icons';
 import { storage } from '@/lib/storage';
+import { formatCents, toCents } from '@/lib/money';
 import sync from '@/lib/sync';
 import type { InventoryItem } from '@/types';
 
@@ -77,17 +78,19 @@ export default function InventoryScreen() {
   };
 
   const openNew = (t: 'medicine' | 'procedure' | 'vaccine' | 'deworming' | 'store' | string = 'medicine') => { setEditing(null); setName(''); setCategory(''); setBarcode(route.params?.scannedBarcode || ''); setStock('0'); setMinStock('0'); setPrice('0'); setType(t); setShowModal(true); };
-  const openEdit = (it: InventoryItem) => { setEditing(it); setName(it.name||''); setCategory(it.category || ''); setBarcode(it.barcode || ''); setStock(String(it.stock??it.stockQty??0)); setMinStock(String(it.minStock ?? 0)); setPrice(String(it.price||0)); setType(it.type||'medicine'); setShowModal(true); };
+  const openEdit = (it: InventoryItem) => { setEditing(it); setName(it.name||''); setCategory(it.category || ''); setBarcode(it.barcode || ''); setStock(String(it.stock??it.stockQty??0)); setMinStock(String(it.minStock ?? 0)); setPrice(formatCents(it.price || 0)); setType(it.type||'medicine'); setShowModal(true); };
 
   const save = async () => {
     if (!name) return Alert.alert('Validation','Name is required');
+    // `price` is the decimal text from the input; parse to integer cents.
+    const priceCents = toCents(price);
     if (editing) {
-      const updates = { name, category, barcode: barcode || undefined, stockQty: Number(stock)||0, minStock: Number(minStock)||0, price: Number(price)||0, type };
+      const updates = { name, category, barcode: barcode || undefined, stockQty: Number(stock)||0, minStock: Number(minStock)||0, price: priceCents, type };
       await storage.updateInventoryItem(editing.id, updates);
       try { await sync.enqueueUpdate('inventory', editing.id, updates); } catch (e) { console.warn('enqueue inventory update failed', e); }
       await load();
     } else {
-      const obj = { name, category, barcode: barcode || undefined, stockQty: Number(stock)||0, minStock: Number(minStock)||0, price: Number(price)||0, type } as any;
+      const obj = { name, category, barcode: barcode || undefined, stockQty: Number(stock)||0, minStock: Number(minStock)||0, price: priceCents, type } as any;
       const saved = await storage.addInventoryItem(obj);
       try { await sync.enqueueCreate('inventory', saved || obj); } catch (e) { console.warn('enqueue inventory create failed', e); }
       await load();
@@ -150,7 +153,8 @@ export default function InventoryScreen() {
     const mapped: InventoryItem[] = rows.map(r=>{
       const id = r.id || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2,6)}`;
       const name = r.name || r.item || r.title || 'Item';
-      const price = Number(r.price || r.cost || 0) || 0;
+      // CSV prices are decimals; store as integer cents.
+      const price = toCents(r.price || r.cost || 0);
       const stock = Number(r.stock || r.qty || r.quantity || 0) || 0;
       const minStock = Number(r.minstock || r.min_stock || r.reorderlevel || r.reorderpoint || r.minimum || 0) || 0;
       const expiryDate = r.expiry || r.expiryDate || r.exp || undefined;
@@ -250,7 +254,7 @@ export default function InventoryScreen() {
       <View style={{ flex: 1 }}><ThemedText type="small" style={[{ color: theme.textSecondary }, compactRowTextStyle]}>{it.category || '-'}</ThemedText></View>
       <View style={{ flex: 1 }}><ThemedText type="small" style={compactRowTextStyle}>{it.stockQty ?? it.stock ?? 0}</ThemedText></View>
       <View style={{ flex: 1 }}><ThemedText type="small" style={compactRowTextStyle}>{it.minStock ?? 0}</ThemedText></View>
-      <View style={{ flex: 1 }}><ThemedText type="small" style={compactRowTextStyle}>£ {Number(it.price||0).toFixed(2)}</ThemedText></View>
+      <View style={{ flex: 1 }}><ThemedText type="small" style={compactRowTextStyle}>£ {formatCents(it.price || 0)}</ThemedText></View>
       <View style={{ flex: actionsFlex, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', minWidth: isCompact ? 72 : 96 }}>
         <Pressable onPress={()=>decrement(it.id)} style={{ marginRight: actionSpacing }}><Feather name="minus-circle" size={actionIconSize} color={theme.warning} /></Pressable>
         <Pressable onPress={()=>openEdit(it)} style={{ marginRight: actionSpacing }}><Feather name="edit-2" size={actionIconSize} color={theme.primary} /></Pressable>
@@ -552,7 +556,7 @@ export default function InventoryScreen() {
               {previewItems.map(it=> (
                 <View key={it.id} style={{ padding: Spacing.sm, borderRadius: BorderRadius.md, backgroundColor: theme.backgroundSecondary, marginBottom: Spacing.xs }}>
                   <ThemedText type="body">{it.name}</ThemedText>
-                  <ThemedText type="small" style={{ color: theme.textSecondary }}>{it.type} • {it.stock} • £ {Number(it.price||0).toFixed(2)}</ThemedText>
+                  <ThemedText type="small" style={{ color: theme.textSecondary }}>{it.type} • {it.stock} • £ {formatCents(it.price || 0)}</ThemedText>
                 </View>
               ))}
             </ScrollView>

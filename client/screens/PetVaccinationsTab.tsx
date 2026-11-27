@@ -12,6 +12,7 @@ import { storage } from '@/lib/storage';
 import sync from '@/lib/sync';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatVaccinationForPrint, formatDewormingForPrint, generateProfessionalPrint } from '@/lib/printUtils';
+import { formatCents, toCentsInt } from '@/lib/money';
 import type { Vaccination, InventoryItem } from '@/types';
 
 type Props = { petId?: string };
@@ -293,7 +294,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
         vaccineId: item.vaccineId,
         vaccineName: item.vaccineName,
         quantity: Math.max(1, Number(item.quantity || 1)),
-        cost: Number(item.cost || 0),
+        cost: toCentsInt(item.cost || 0),
         description: item.description || '',
         dosage: item.dosage || '',
         process: item.process || '',
@@ -358,7 +359,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
         vaccineId: item.vaccineId,
         vaccineName: item.vaccineName || invItem?.name || 'Vaccine',
         quantity: qty,
-        cost: Number(item.cost ?? invItem?.price ?? 0),
+        cost: toCentsInt(item.cost ?? invItem?.price ?? 0),
         description: item.description || '',
         dosage: item.dosage || '',
         process: item.process || '',
@@ -449,7 +450,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
         productId: item.productId,
         productName: item.productName,
         quantity: Math.max(1, Number(item.quantity || 1)),
-        cost: Number(item.cost || 0),
+        cost: toCentsInt(item.cost || 0),
         description: item.description || '',
         dosage: item.dosage || '',
         process: item.process || '',
@@ -505,7 +506,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
         productId: item.productId,
         productName: item.productName || invItem?.name || 'Deworming Product',
         quantity: qty,
-        cost: Number(item.cost ?? invItem?.price ?? 0),
+        cost: toCentsInt(item.cost ?? invItem?.price ?? 0),
         description: item.description || '',
         dosage: item.dosage || '',
         process: item.process || '',
@@ -897,7 +898,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                         <View style={{ flex: 1 }}>
                           <ThemedText type="body" style={{ fontWeight: selectedVaccineIds.includes(item.id) ? 'bold' : 'normal' }}>{item.name}</ThemedText>
-                          <ThemedText type="small" style={{ color: theme.textSecondary }}>Stock: {item.stock || 0} | Price: ${(item.price || 0).toFixed(2)}</ThemedText>
+                          <ThemedText type="small" style={{ color: theme.textSecondary }}>Stock: {item.stock || 0} | Price: ${formatCents(item.price || 0)}</ThemedText>
                         </View>
                         <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 2, borderColor: selectedVaccineIds.includes(item.id) ? theme.primary : theme.border, backgroundColor: selectedVaccineIds.includes(item.id) ? theme.primary : 'transparent', justifyContent: 'center', alignItems: 'center' }}>
                           {selectedVaccineIds.includes(item.id) && <ThemedText type="small" style={{ color: 'white', fontWeight: 'bold' }}>✓</ThemedText>}
@@ -1106,7 +1107,7 @@ export default function PetVaccinationsTab({ petId }: Props) {
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                         <View style={{ flex: 1 }}>
                           <ThemedText type="body" style={{ fontWeight: selectedDewormingIds.includes(item.id) ? 'bold' : 'normal' }}>{item.name}</ThemedText>
-                          <ThemedText type="small" style={{ color: theme.textSecondary }}>Stock: {item.stock || 0} | Price: ${(item.price || 0).toFixed(2)}</ThemedText>
+                          <ThemedText type="small" style={{ color: theme.textSecondary }}>Stock: {item.stock || 0} | Price: ${formatCents(item.price || 0)}</ThemedText>
                         </View>
                         <View style={{ width: 20, height: 20, borderRadius: 4, borderWidth: 2, borderColor: selectedDewormingIds.includes(item.id) ? theme.primary : theme.border, backgroundColor: selectedDewormingIds.includes(item.id) ? theme.primary : 'transparent', justifyContent: 'center', alignItems: 'center' }}>
                           {selectedDewormingIds.includes(item.id) && <ThemedText type="small" style={{ color: 'white', fontWeight: 'bold' }}>✓</ThemedText>}

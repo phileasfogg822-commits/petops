@@ -18,6 +18,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTab } from '@/contexts/TabContext';
 import { getEstimateByReference } from '@/lib/estimateBillUtils';
+import { formatCents } from '@/lib/money';
 import type { Pet } from '@/types';
 
 export default function PatientsScreen() {
@@ -194,7 +195,7 @@ export default function PatientsScreen() {
               Total:
             </ThemedText>
             <ThemedText type="h4" style={{ color: theme.primary }}>
-              £ {total.toFixed(2)}
+              £ {formatCents(total)}
             </ThemedText>
           </View>
         </View>
@@ -212,7 +213,7 @@ export default function PatientsScreen() {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
             Alert.alert(
               'Estimate Bill Details',
-              `Reference: ${estimateBillResult.ref}\n\nTotal Items: ${items.length}\nTotal Amount: £ ${total.toFixed(2)}\n\nThis estimate can be converted to an invoice in the Billing Tab.`,
+              `Reference: ${estimateBillResult.ref}\n\nTotal Items: ${items.length}\nTotal Amount: £ ${formatCents(total)}\n\nThis estimate can be converted to an invoice in the Billing Tab.`,
               [{ text: 'Close', onPress: () => {} }]
             );
           }}

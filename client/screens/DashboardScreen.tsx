@@ -14,6 +14,7 @@ import { BroadcastCard } from "@/components/BroadcastCard";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
+import { toCentsInt } from "@/lib/money";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTab } from "@/contexts/TabContext";
 import type { Appointment, Reminder, Broadcast, Pet, Bill, Vaccination, DewormingRecord } from "@/types";
@@ -517,7 +518,7 @@ export default function DashboardScreen() {
         case 'bill':
           if (reminder.sourceId) {
             const bill = billIndex.get(reminder.sourceId);
-            const total = Number(bill?.total || 0);
+            const total = toCentsInt(bill?.total || 0);
             await storage.updateBill(reminder.sourceId, {
               status: 'paid',
               paymentStatus: 'paid',

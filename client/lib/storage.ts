@@ -1,5 +1,15 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from './api';
+import {
+  normalizeBillMoney,
+  toCents,
+  toCentsInt,
+  toWireBill,
+  toWireDeworming,
+  toWireInsurancePolicy,
+  toWireInventoryItem,
+  toWireVaccination,
+} from './money';
 import type {
   Doctor,
   Pet,
@@ -217,7 +227,9 @@ function normalizeProcedureFromApi(raw: any) {
     inventoryId: item?.inventoryId || item?.inventory_id || item?.id,
     name: item?.name || item?.description || 'Procedure',
     category: item?.category || undefined,
-    price: item?.price !== undefined ? Number(item.price) : (item?.unitPrice !== undefined ? Number(item.unitPrice) : undefined),
+    // Procedure items are stored verbatim by the server (no money
+    // conversion), so the stored price is already integer cents.
+    price: item?.price !== undefined ? toCentsInt(item.price) : (item?.unitPrice !== undefined ? toCentsInt(item.unitPrice) : undefined),
   }));
 
   return {
@@ -239,7 +251,15 @@ function normalizeProcedureFromApi(raw: any) {
 }
 
 function normalizeVaccinationFromApi(raw: any) {
-  const items = normalizeArray(raw?.items);
+  // Phase B money: top-level cost/adminFee/total come back from the server
+  // as INTEGER cents (raw DB values). items[].cost is different — the
+  // server stores the items JSON verbatim as submitted, and the client
+  // submits decimals on the wire, so stored item costs are decimals and
+  // must be converted back to cents here.
+  const items = normalizeArray(raw?.items).map((item: any) => ({
+    ...item,
+    cost: item?.cost !== undefined ? toCents(item.cost) : undefined,
+  }));
   const firstItem: any = Array.isArray(items) ? items[0] : undefined;
   const adminDate = raw?.adminDate || raw?.admin_date || raw?.administeredDate || raw?.date;
 
@@ -259,14 +279,47 @@ function normalizeVaccinationFromApi(raw: any) {
     reminderInterval: raw?.reminderInterval || raw?.reminder_interval,
     customInterval: raw?.customInterval || raw?.custom_interval,
     billable: raw?.billable,
-    cost: raw?.cost !== undefined ? Number(raw.cost) : undefined,
-    adminFee: raw?.adminFee !== undefined ? Number(raw.adminFee) : undefined,
-    total: raw?.total !== undefined ? Number(raw.total) : undefined,
+    cost: raw?.cost !== undefined ? toCentsInt(raw.cost) : undefined,
+    adminFee: raw?.adminFee !== undefined ? toCentsInt(raw.adminFee) : undefined,
+    total: raw?.total !== undefined ? toCentsInt(raw.total) : undefined,
     quantity: raw?.quantity !== undefined ? Number(raw.quantity) : undefined,
     billRef: raw?.billRef || raw?.bill_ref,
     status: raw?.status,
     items,
   };
+}
+
+function normalizeDewormingFromApi(raw: any) {
+  // Same split as vaccinations: top-level money is INTEGER cents from the
+  // DB; items[].cost is stored verbatim as the submitted decimal.
+  const items = normalizeArray(raw?.items).map((item: any) => ({
+    ...item,
+    cost: item?.cost !== undefined ? toCents(item.cost) : undefined,
+  }));
+  return {
+    ...raw,
+    id: raw?.id || raw?._id || '',
+    petId: raw?.patientId || raw?.petId || '',
+    productId: raw?.productId || raw?.product_id || raw?.dewormingId,
+    productName: raw?.productName || raw?.product_name || raw?.dewormingName,
+    cost: raw?.cost !== undefined ? toCentsInt(raw.cost) : undefined,
+    adminFee: raw?.adminFee !== undefined ? toCentsInt(raw.adminFee) : undefined,
+    quantity: raw?.quantity !== undefined ? Number(raw.quantity) : undefined,
+    items,
+  };
+}
+
+/**
+ * Normalize a POST/PUT bill-ish response to client (cents) units.
+ * The bill-level fields come back as DB integers (already cents), but the
+ * `items` array on a POST/PUT response is the ECHO of what was submitted
+ * (wire decimals) — never trust it; keep the caller's cents items instead.
+ */
+function normalizeBillResponse(result: any, inputItems?: any[]): any {
+  if (!result || typeof result !== 'object') return result;
+  const normalized = normalizeBillMoney(result);
+  if (Array.isArray(inputItems)) normalized.items = inputItems;
+  return normalized;
 }
 
 function normalizePetFromApi(raw: any): Pet {
@@ -520,7 +573,7 @@ export const storage = {
     const billItemsCache = await readBillItemsCache();
     const billResponsibleCache = await readResponsibleCache(BILL_RESP_CACHE_KEY);
     const normalized = Array.isArray(bills)
-      ? bills.map((b: any) => ({
+      ? bills.map((b: any) => normalizeBillMoney({
           ...b,
           petId: b.petId || b.patientId || b.pet?.id || b.patient?.id,
           items: Array.isArray(b.items) && b.items.length ? b.items : (billItemsCache[b.id] || []),
@@ -536,7 +589,7 @@ export const storage = {
       const walkinInvoices = await this.getWalkinInvoices();
       console.log('[getBills] Walk-in invoices count:', walkinInvoices.length);
       if (Array.isArray(walkinInvoices) && walkinInvoices.length > 0) {
-        const normalizedWalkin = walkinInvoices.map((w: any) => ({
+        const normalizedWalkin = walkinInvoices.map((w: any) => normalizeBillMoney({
           ...w,
           petId: w.registeredPatientId,
           patientId: w.registeredPatientId,
@@ -576,9 +629,15 @@ export const storage = {
   async addBill(bill: any): Promise<any> {
     const token = await getToken();
     const patientId = bill.patientId || bill.petId || bill.patient?.id || bill.pet?.id;
+    // Convert to wire decimals BEFORE queueing/sending: the queued payload
+    // is replayed verbatim, so it must already be in wire units.
+    const wireBill = toWireBill({ ...bill, patientId });
     const result = await withClinicIdOrQueue(
-      { endpoint: '/bills', method: 'POST', payload: { ...bill, patientId } },
-      async (clinicId) => api.addBill(token || '', { ...bill, patientId, clinicId }),
+      { endpoint: '/bills', method: 'POST', payload: wireBill },
+      async (clinicId) => {
+        const saved = await api.addBill(token || '', { ...wireBill, clinicId });
+        return normalizeBillResponse(saved, bill.items);
+      },
       { ...bill, patientId }
     );
     const billId = result?.id || bill?.id;
@@ -589,9 +648,13 @@ export const storage = {
 
   async updateBill(_id: string, _updates: any): Promise<any> {
     const token = await getToken();
+    const wireUpdates = toWireBill(_updates);
     const result = await withClinicIdOrQueue(
-      { endpoint: `/bills/${_id}`, method: 'PUT', payload: _updates },
-      async (clinicId) => api.updateBill(token || '', _id, { ..._updates, clinicId }),
+      { endpoint: `/bills/${_id}`, method: 'PUT', payload: wireUpdates },
+      async (clinicId) => {
+        const saved = await api.updateBill(token || '', _id, { ...wireUpdates, clinicId });
+        return normalizeBillResponse(saved, _updates?.items);
+      },
       _updates
     );
     await upsertBillItemsCache(_id, _updates?.items);
@@ -626,7 +689,7 @@ export const storage = {
     const estimateItemsCache = await readEstimateItemsCache();
     const estimateResponsibleCache = await readResponsibleCache(ESTIMATE_RESP_CACHE_KEY);
     const normalized = Array.isArray(estimates)
-      ? estimates.map((e: any) => ({
+      ? estimates.map((e: any) => normalizeBillMoney({
           ...e,
           items: Array.isArray(e.items) && e.items.length ? e.items : (estimateItemsCache[e.id] || []),
           responsible: e.responsible || e.staff || e.staffId || e.responsibleStaffId || estimateResponsibleCache[e.id],
@@ -638,7 +701,7 @@ export const storage = {
     try {
       const walkinEstimates = await this.getWalkinEstimates();
       if (Array.isArray(walkinEstimates) && walkinEstimates.length > 0) {
-        const normalizedWalkin = walkinEstimates.map((w: any) => ({
+        const normalizedWalkin = walkinEstimates.map((w: any) => normalizeBillMoney({
           ...w,
           petId: w.registeredPatientId,
           patientId: w.registeredPatientId,
@@ -661,10 +724,11 @@ export const storage = {
   async addEstimate(estimate: any): Promise<void> {
     const token = await getToken();
     const patientId = estimate.patientId || estimate.petId || estimate.patient?.id || estimate.pet?.id;
+    const wireEstimate = toWireBill({ ...estimate, patientId });
     await withClinicIdOrQueue(
-      { endpoint: '/estimates', method: 'POST', payload: { ...estimate, patientId } },
+      { endpoint: '/estimates', method: 'POST', payload: wireEstimate },
       async (clinicId) => {
-        await api.addEstimate(token || '', { ...estimate, patientId, clinicId });
+        await api.addEstimate(token || '', { ...wireEstimate, clinicId });
       },
       undefined
     );
@@ -676,10 +740,11 @@ export const storage = {
   async updateEstimate(id: string, updates: any): Promise<void> {
     const token = await getToken();
     const patientId = updates.patientId || updates.petId || updates.patient?.id || updates.pet?.id;
+    const wireUpdates = toWireBill({ ...updates, patientId });
     await withClinicIdOrQueue(
-      { endpoint: `/estimates/${id}`, method: 'PUT', payload: { ...updates, patientId } },
+      { endpoint: `/estimates/${id}`, method: 'PUT', payload: wireUpdates },
       async (clinicId) => {
-        await api.updateEstimate(token || '', id, { ...updates, patientId, clinicId });
+        await api.updateEstimate(token || '', id, { ...wireUpdates, clinicId });
       },
       undefined
     );
@@ -708,7 +773,7 @@ export const storage = {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}` },
       });
-      return Array.isArray(invoices) ? invoices : [];
+      return Array.isArray(invoices) ? invoices.map((inv: any) => normalizeBillMoney(inv)) : [];
     } catch (error) {
       console.error('Error fetching walk-in invoices:', error);
       return [];
@@ -717,14 +782,16 @@ export const storage = {
 
   async addWalkinInvoice(invoice: any): Promise<any> {
     const token = await getToken();
+    const wireInvoice = toWireBill(invoice);
     const result = await withClinicIdOrQueue(
-      { endpoint: '/walkin-invoices', method: 'POST', payload: invoice },
+      { endpoint: '/walkin-invoices', method: 'POST', payload: wireInvoice },
       async (clinicId) => {
-        return await api.rawRequest('/walkin-invoices', {
+        const saved = await api.rawRequest('/walkin-invoices', {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...invoice, clinicId }),
+          body: JSON.stringify({ ...wireInvoice, clinicId }),
         });
+        return normalizeBillResponse(saved, invoice.items);
       },
       invoice
     );
@@ -733,14 +800,16 @@ export const storage = {
 
   async updateWalkinInvoice(id: string, updates: any): Promise<any> {
     const token = await getToken();
+    const wireUpdates = toWireBill(updates);
     const result = await withClinicIdOrQueue(
-      { endpoint: `/walkin-invoices/${id}`, method: 'PUT', payload: updates },
+      { endpoint: `/walkin-invoices/${id}`, method: 'PUT', payload: wireUpdates },
       async (clinicId) => {
-        return await api.rawRequest(`/walkin-invoices/${id}`, {
+        const saved = await api.rawRequest(`/walkin-invoices/${id}`, {
           method: 'PUT',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...updates, clinicId }),
+          body: JSON.stringify({ ...wireUpdates, clinicId }),
         });
+        return normalizeBillResponse(saved, updates?.items);
       },
       updates
     );
@@ -772,7 +841,7 @@ export const storage = {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}` },
       });
-      return Array.isArray(estimates) ? estimates : [];
+      return Array.isArray(estimates) ? estimates.map((est: any) => normalizeBillMoney(est)) : [];
     } catch (error) {
       console.error('Error fetching walk-in estimates:', error);
       return [];
@@ -781,14 +850,16 @@ export const storage = {
 
   async addWalkinEstimate(estimate: any): Promise<any> {
     const token = await getToken();
+    const wireEstimate = toWireBill(estimate);
     const result = await withClinicIdOrQueue(
-      { endpoint: '/walkin-estimates', method: 'POST', payload: estimate },
+      { endpoint: '/walkin-estimates', method: 'POST', payload: wireEstimate },
       async (clinicId) => {
-        return await api.rawRequest('/walkin-estimates', {
+        const saved = await api.rawRequest('/walkin-estimates', {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...estimate, clinicId }),
+          body: JSON.stringify({ ...wireEstimate, clinicId }),
         });
+        return normalizeBillResponse(saved, estimate.items);
       },
       estimate
     );
@@ -797,14 +868,16 @@ export const storage = {
 
   async updateWalkinEstimate(id: string, updates: any): Promise<any> {
     const token = await getToken();
+    const wireUpdates = toWireBill(updates);
     const result = await withClinicIdOrQueue(
-      { endpoint: `/walkin-estimates/${id}`, method: 'PUT', payload: updates },
+      { endpoint: `/walkin-estimates/${id}`, method: 'PUT', payload: wireUpdates },
       async (clinicId) => {
-        return await api.rawRequest(`/walkin-estimates/${id}`, {
+        const saved = await api.rawRequest(`/walkin-estimates/${id}`, {
           method: 'PUT',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...updates, clinicId }),
+          body: JSON.stringify({ ...wireUpdates, clinicId }),
         });
+        return normalizeBillResponse(saved, updates?.items);
       },
       updates
     );
@@ -835,7 +908,8 @@ export const storage = {
     if (!Array.isArray(items)) return [];
     return items.map((item: any) => {
       if (!item || typeof item !== 'object') return item;
-      const priceValue = Number(item.price ?? 0);
+      // Server returns INTEGER cents for price; coerce defensively.
+      const priceValue = toCentsInt(item.price ?? 0);
       const stockValue = Number(item.stock ?? item.stockQty ?? 0);
       const stockQtyValue = Number(item.stockQty ?? item.stock ?? 0);
       const minStockValue = Number(item.minStock ?? item.min_stock ?? 0);
@@ -856,10 +930,14 @@ export const storage = {
 
   async addInventoryItem(item: any): Promise<any> {
     const token = await getToken();
+    const wireItem = toWireInventoryItem(item);
     return withClinicIdOrQueue(
-      { endpoint: '/inventory', method: 'POST', payload: item },
+      { endpoint: '/inventory', method: 'POST', payload: wireItem },
       async (clinicId) => {
-        return api.addInventoryItem(token || '', { ...item, clinicId });
+        const saved = await api.addInventoryItem(token || '', { ...wireItem, clinicId });
+        return saved && typeof saved === 'object' && saved.price !== undefined
+          ? { ...saved, price: toCentsInt(saved.price) }
+          : saved;
       },
       undefined
     );
@@ -867,10 +945,14 @@ export const storage = {
 
   async updateInventoryItem(itemId: string, updates: any): Promise<any> {
     const token = await getToken();
+    const wireUpdates = toWireInventoryItem(updates);
     return withClinicIdOrQueue(
-      { endpoint: `/inventory/${itemId}`, method: 'PUT', payload: updates },
+      { endpoint: `/inventory/${itemId}`, method: 'PUT', payload: wireUpdates },
       async (clinicId) => {
-        return api.updateInventoryItem(token || '', itemId, { ...updates, clinicId });
+        const saved = await api.updateInventoryItem(token || '', itemId, { ...wireUpdates, clinicId });
+        return saved && typeof saved === 'object' && saved.price !== undefined
+          ? { ...saved, price: toCentsInt(saved.price) }
+          : saved;
       },
       updates
     );
@@ -909,10 +991,11 @@ export const storage = {
 
   async addVaccination(v: any): Promise<any> {
     const token = await getToken();
+    const wireVaccination = toWireVaccination(v);
     return withClinicIdOrQueue(
-      { endpoint: '/vaccinations', method: 'POST', payload: v },
+      { endpoint: '/vaccinations', method: 'POST', payload: wireVaccination },
       async (clinicId) => {
-        const saved = await api.addVaccination(token || '', { ...v, clinicId });
+        const saved = await api.addVaccination(token || '', { ...wireVaccination, clinicId });
         return normalizeVaccinationFromApi(saved);
       },
       undefined as any
@@ -921,10 +1004,11 @@ export const storage = {
 
   async updateVaccination(id: string, updates: any): Promise<any> {
     const token = await getToken();
+    const wireUpdates = toWireVaccination(updates);
     return withClinicIdOrQueue(
-      { endpoint: `/vaccinations/${id}`, method: 'PUT', payload: updates },
+      { endpoint: `/vaccinations/${id}`, method: 'PUT', payload: wireUpdates },
       async (clinicId) => {
-        const saved = await api.updateVaccination(token || '', id, { ...updates, clinicId });
+        const saved = await api.updateVaccination(token || '', id, { ...wireUpdates, clinicId });
         return normalizeVaccinationFromApi(saved);
       },
       undefined
@@ -948,24 +1032,30 @@ export const storage = {
     const clinicId = await resolveClinicId();
     if (!clinicId) return [];
     const all = await api.getDewormings(token || '', clinicId).catch(() => []);
-    return petId ? all.filter((d: any) => d.patientId === petId || d.petId === petId) : all;
+    const normalized = (Array.isArray(all) ? all : []).map((d: any) => normalizeDewormingFromApi(d));
+    return petId ? normalized.filter((d: any) => d.patientId === petId || d.petId === petId) : normalized;
   },
 
   async addDeworming(d: any): Promise<any> {
     const token = await getToken();
+    const wireDeworming = toWireDeworming(d);
     return withClinicIdOrQueue(
-      { endpoint: '/dewormings', method: 'POST', payload: d },
-      async (clinicId) => api.addDeworming(token || '', { ...d, clinicId }) as any,
+      { endpoint: '/dewormings', method: 'POST', payload: wireDeworming },
+      async (clinicId) => {
+        const saved = await api.addDeworming(token || '', { ...wireDeworming, clinicId }) as any;
+        return normalizeDewormingFromApi(saved);
+      },
       undefined as any
     );
   },
 
   async updateDeworming(id: string, updates: any): Promise<void> {
     const token = await getToken();
+    const wireUpdates = toWireDeworming(updates);
     await withClinicIdOrQueue(
-      { endpoint: `/dewormings/${id}`, method: 'PUT', payload: updates },
+      { endpoint: `/dewormings/${id}`, method: 'PUT', payload: wireUpdates },
       async (clinicId) => {
-        await api.updateDeworming(token || '', id, { ...updates, clinicId });
+        await api.updateDeworming(token || '', id, { ...wireUpdates, clinicId });
       },
       undefined
     );
@@ -1243,7 +1333,7 @@ export const storage = {
     const clinicId = await resolveClinicId();
     if (!clinicId) return [];
     const list = await api.getArchivedBills(token || '', clinicId).catch(() => []);
-    return Array.isArray(list) ? list : [];
+    return Array.isArray(list) ? list.map((b: any) => normalizeBillMoney(b)) : [];
   },
 
   async restoreArchivedPet(petId: string): Promise<void> {
@@ -1452,9 +1542,11 @@ export const storage = {
       policyDocumentUrl: row.policy_document_url || row.policyDocumentUrl,
       attachments: normalizeArray(row.attachments),
       notes: row.notes,
-      deductibleAmount: row.deductible_amount ? Number(row.deductible_amount) : undefined,
-      annualLimit: row.annual_limit ? Number(row.annual_limit) : undefined,
-      coPayPercentage: row.co_pay_percentage ? Number(row.co_pay_percentage) : undefined,
+      // Server returns INTEGER cents (deductible/limit) and INTEGER
+      // hundredths (co-pay percent).
+      deductibleAmount: row.deductible_amount !== undefined && row.deductible_amount !== null ? toCentsInt(row.deductible_amount) : undefined,
+      annualLimit: row.annual_limit !== undefined && row.annual_limit !== null ? toCentsInt(row.annual_limit) : undefined,
+      coPayPercentage: row.co_pay_percentage !== undefined && row.co_pay_percentage !== null ? toCentsInt(row.co_pay_percentage) : undefined,
       activeStatus: row.active_status ?? row.activeStatus,
       createdAt: row.created_at || row.createdAt,
       updatedAt: row.updated_at || row.updatedAt,
@@ -1479,9 +1571,9 @@ export const storage = {
       policyDocumentUrl: row.policy_document_url || row.policyDocumentUrl,
       attachments: normalizeArray(row.attachments),
       notes: row.notes,
-      deductibleAmount: row.deductible_amount ? Number(row.deductible_amount) : undefined,
-      annualLimit: row.annual_limit ? Number(row.annual_limit) : undefined,
-      coPayPercentage: row.co_pay_percentage ? Number(row.co_pay_percentage) : undefined,
+      deductibleAmount: row.deductible_amount !== undefined && row.deductible_amount !== null ? toCentsInt(row.deductible_amount) : undefined,
+      annualLimit: row.annual_limit !== undefined && row.annual_limit !== null ? toCentsInt(row.annual_limit) : undefined,
+      coPayPercentage: row.co_pay_percentage !== undefined && row.co_pay_percentage !== null ? toCentsInt(row.co_pay_percentage) : undefined,
       activeStatus: row.active_status ?? row.activeStatus,
       createdAt: row.created_at || row.createdAt,
       updatedAt: row.updated_at || row.updatedAt,
@@ -1492,7 +1584,8 @@ export const storage = {
     const token = await getToken();
     const clinicId = await resolveClinicId();
     if (!clinicId) return null;
-    const payload = {
+    // Convert cents/hundredths to wire decimals before sending.
+    const payload = toWireInsurancePolicy({
       clinicId,
       petId: policy.petId,
       providerName: policy.providerName,
@@ -1508,7 +1601,7 @@ export const storage = {
       annualLimit: policy.annualLimit,
       coPayPercentage: policy.coPayPercentage,
       activeStatus: policy.activeStatus !== false,
-    };
+    });
 
     const saved = policy.id
       ? await api.updateInsurancePolicy(token || '', policy.id, payload)
@@ -1526,9 +1619,9 @@ export const storage = {
       policyDocumentUrl: saved.policy_document_url || saved.policyDocumentUrl,
       attachments: normalizeArray(saved.attachments),
       notes: saved.notes,
-      deductibleAmount: saved.deductible_amount ? Number(saved.deductible_amount) : undefined,
-      annualLimit: saved.annual_limit ? Number(saved.annual_limit) : undefined,
-      coPayPercentage: saved.co_pay_percentage ? Number(saved.co_pay_percentage) : undefined,
+      deductibleAmount: saved.deductible_amount !== undefined && saved.deductible_amount !== null ? toCentsInt(saved.deductible_amount) : undefined,
+      annualLimit: saved.annual_limit !== undefined && saved.annual_limit !== null ? toCentsInt(saved.annual_limit) : undefined,
+      coPayPercentage: saved.co_pay_percentage !== undefined && saved.co_pay_percentage !== null ? toCentsInt(saved.co_pay_percentage) : undefined,
       activeStatus: saved.active_status ?? saved.activeStatus,
       createdAt: saved.created_at || saved.createdAt,
       updatedAt: saved.updated_at || saved.updatedAt,
@@ -1589,7 +1682,8 @@ export const storage = {
       insuranceId: row.insurance_id || row.insuranceId,
       billId: row.bill_id || row.billId,
       claimDate: row.claim_date || row.claimDate,
-      claimAmount: row.claim_amount ? Number(row.claim_amount) : 0,
+      // Server returns INTEGER cents.
+      claimAmount: row.claim_amount !== undefined && row.claim_amount !== null ? toCentsInt(row.claim_amount) : 0,
       claimStatus: row.claim_status || row.claimStatus,
       claimDocumentUrl: row.claim_document_url || row.claimDocumentUrl,
       createdAt: row.created_at || row.createdAt,

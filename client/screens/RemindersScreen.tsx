@@ -15,6 +15,7 @@ import { useTheme } from "@/hooks/useTheme";
 import { useTab } from "@/contexts/TabContext";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { storage } from "@/lib/storage";
+import { formatCents } from "@/lib/money";
 import type { Reminder, Appointment, Pet, Vaccination, DewormingRecord, Bill } from "@/types";
 
 export default function RemindersScreen() {
@@ -181,7 +182,7 @@ export default function RemindersScreen() {
         id: `bill_${b.id}`,
         petId: b.petId || 'general',
         type: 'billing' as const,
-        title: `Invoice due • ${b.petId ? (petIndex.get(b.petId)?.name || 'Patient') : 'Clinic'} - $${b.balanceAmount ?? 0}`,
+        title: `Invoice due • ${b.petId ? (petIndex.get(b.petId)?.name || 'Patient') : 'Clinic'} - $${formatCents(b.balanceAmount ?? 0)}`,
         amount: b.balanceAmount,
         dueDate: b.date || todayStr,
         completed: false,
@@ -682,7 +683,7 @@ export default function RemindersScreen() {
           )}
           {reminder.amount !== undefined && reminder.amount !== null && typeof Number(reminder.amount) === 'number' && !isNaN(Number(reminder.amount)) && (
             <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 2 }} numberOfLines={1}>
-              Amount: ${Number(reminder.amount).toFixed(2)}
+              Amount: ${formatCents(reminder.amount)}
             </ThemedText>
           )}
         </View>
@@ -741,7 +742,7 @@ export default function RemindersScreen() {
           )}
           {reminder.amount !== undefined && reminder.amount !== null && typeof Number(reminder.amount) === 'number' && !isNaN(Number(reminder.amount)) && (
             <ThemedText type="small" style={{ color: theme.textSecondary, marginTop: 2 }} numberOfLines={1}>
-              Amount: ${Number(reminder.amount).toFixed(2)}
+              Amount: ${formatCents(reminder.amount)}
             </ThemedText>
           )}
         </View>
